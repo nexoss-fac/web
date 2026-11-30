@@ -4,7 +4,7 @@
  */
 
 import React, { useEffect, useState, lazy, Suspense } from 'react';
-import { Camera } from 'lucide-react';
+import { Camera, Bot, ReceiptText, PackageSearch, ScanBarcode, ChevronUp, X } from 'lucide-react';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { Sidebar, Header, NavigationTab } from './components/Navbar';
 import { CompanyWorkspaceGate } from './components/companies/CompanyWorkspaceGate';
@@ -48,6 +48,8 @@ function AppContent() {
   // Escáner de gastos con cámara: se abre desde la barra inferior del teléfono.
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [isGlobalAleOpen, setIsGlobalAleOpen] = useState(false);
+  const [isAleMenuOpen, setIsAleMenuOpen] = useState(false);
+  const [inventoryAiAction, setInventoryAiAction] = useState<'purchase' | 'product' | null>(null);
   const [pendingAleReview, setPendingAleReview] = useState<{ aiData: ShoeAiResult; image: string } | null>(null);
   const [activeCompanyId, setActiveCompanyId] = useState<CompanyProfileId>(() => localStorage.getItem('nexoss_active_company_id') || '');
   const [selectedCompanyName, setSelectedCompanyName] = useState(() => localStorage.getItem('nexoss_active_company_name') || 'Empresa');
@@ -154,7 +156,7 @@ function AppContent() {
         <main className={`flex-1 overflow-y-auto pb-24 lg:pb-6 ${activeTab === 'pos' || activeTab === 'reports' ? 'p-0' : 'p-3 sm:p-6'}`}>
           <Suspense fallback={<ViewFallback />}>
             {activeTab === 'pos' && <PointOfSale key={activeCompanyId} industryTemplate={companyIndustry} onNavigateToLayaways={userRole === 'admin' ? () => setActiveTab('layaways') : undefined} />}
-            {activeTab === 'inventory' && <InventoryManager pendingAleReview={pendingAleReview} onAleReviewHandled={() => setPendingAleReview(null)} />}
+            {activeTab === 'inventory' && <InventoryManager pendingAleReview={pendingAleReview} onAleReviewHandled={() => setPendingAleReview(null)} inventoryAiAction={inventoryAiAction} onInventoryAiActionHandled={() => setInventoryAiAction(null)} />}
             {activeTab === 'production' && isCompanyAdmin && isManufacturingIndustry && <ProductionManager key={activeCompanyId} />}
             {activeTab === 'inventoryReport' && <InventoryMovementReport />}
             {activeTab === 'layaways' && (selectedCompanyName.toLowerCase().includes('macizo') ? <CustomerOrdersManager /> : <LayawaysManager />)}
@@ -171,24 +173,52 @@ function AppContent() {
           </Suspense>
         </main>
 
-        {/* ALE · compañera flotante global */}
-        <div className="fixed right-5 bottom-24 lg:bottom-7 z-[70] flex flex-col items-center gap-1.5">
+        {/* ALE · centro de herramientas inteligentes */}
+        {!(companyIndustry === 'health' && !isCompanyAdmin) && <div className="fixed right-5 bottom-24 lg:bottom-7 z-[80] flex flex-col items-end gap-3">
+          {isAleMenuOpen && <section role="menu" aria-label="Herramientas de ALE" className="w-[min(21rem,calc(100vw-2rem))] rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl shadow-slate-900/20">
+            <div className="flex items-center justify-between px-1 pb-2">
+              <div>
+                <p className="text-sm font-extrabold text-slate-900">¿Qué necesitas hacer?</p>
+                <p className="text-[11px] text-slate-500">Herramientas inteligentes de NEXOSS</p>
+              </div>
+              <span className="rounded-full bg-cyan-50 px-2 py-1 text-[10px] font-bold text-cyan-800">ALE · IA</span>
+            </div>
+            <div className="space-y-1">
+              <button role="menuitem" type="button" onClick={() => { setIsAleMenuOpen(false); setIsScannerOpen(true); }} className="flex w-full items-center gap-3 rounded-xl p-3 text-left hover:bg-indigo-50 transition">
+                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-50 text-rose-600"><ReceiptText className="h-5 w-5" /></span>
+                <span className="min-w-0 flex-1"><span className="block text-sm font-bold text-slate-800">Registrar gasto con IA</span><span className="block text-[11px] text-slate-500">Leer factura o comprobante y preparar el gasto</span></span>
+              </button>
+              <button role="menuitem" type="button" onClick={() => { setIsAleMenuOpen(false); setIsGlobalAleOpen(true); }} className="flex w-full items-center gap-3 rounded-xl p-3 text-left hover:bg-indigo-50 transition">
+                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700"><PackageSearch className="h-5 w-5" /></span>
+                <span className="min-w-0 flex-1"><span className="block text-sm font-bold text-slate-800">Analizar inventario con ALE</span><span className="block text-[11px] text-slate-500">Reconocer productos a partir de fotografías</span></span>
+              </button>
+              <button role="menuitem" type="button" onClick={() => { setIsAleMenuOpen(false); setInventoryAiAction('purchase'); setActiveTab('inventory'); }} className="flex w-full items-center gap-3 rounded-xl p-3 text-left hover:bg-indigo-50 transition">
+                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-700"><ReceiptText className="h-5 w-5" /></span>
+                <span className="min-w-0 flex-1"><span className="block text-sm font-bold text-slate-800">Escanear factura de compra</span><span className="block text-[11px] text-slate-500">Extraer productos, costos y datos del proveedor</span></span>
+              </button>
+              <button role="menuitem" type="button" onClick={() => { setIsAleMenuOpen(false); setInventoryAiAction('product'); setActiveTab('inventory'); }} className="flex w-full items-center gap-3 rounded-xl p-3 text-left hover:bg-indigo-50 transition">
+                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-violet-50 text-violet-700"><ScanBarcode className="h-5 w-5" /></span>
+                <span className="min-w-0 flex-1"><span className="block text-sm font-bold text-slate-800">Identificar producto por foto</span><span className="block text-[11px] text-slate-500">Detectar marca, modelo y características</span></span>
+              </button>
+            </div>
+          </section>}
           <button
             type="button"
             onClick={() => {
               if (companyIndustry === 'health' && !isCompanyAdmin) return;
-              setIsGlobalAleOpen(true);
+              setIsAleMenuOpen((open) => !open);
             }}
-            aria-label="Abrir asistente ALE"
-            title={companyIndustry === 'health' && !isCompanyAdmin ? 'ALE clínica estará disponible en el espacio clínico' : 'Hablar con ALE'}
-            className="group relative flex flex-col items-center gap-1.5 bg-transparent border-0 p-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-4 rounded-full"
+            aria-label={isAleMenuOpen ? 'Cerrar menú de ALE' : 'Abrir menú de ALE'}
+            aria-expanded={isAleMenuOpen}
+            title="Elegir herramienta de ALE"
+            className="group relative flex flex-col items-center gap-1.5 rounded-full border-0 bg-transparent p-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-4"
           >
             <span className="absolute inset-0 rounded-full bg-cyan-400/15 blur-xl scale-125 group-hover:bg-cyan-300/25 transition-colors" />
-            <AleAvatar size="md" className="transition-transform duration-300 group-hover:scale-110 group-hover:-translate-y-1" />
+            {isAleMenuOpen ? <span className="relative flex h-14 w-14 items-center justify-center rounded-full bg-slate-900 text-white shadow-lg ring-2 ring-cyan-300"><X className="h-6 w-6" /></span> : <AleAvatar size="md" className="transition-transform duration-300 group-hover:scale-110 group-hover:-translate-y-1" />}
             <span className="relative text-[10px] font-extrabold tracking-[0.18em] text-slate-700 drop-shadow-sm">ALE</span>
-            <span className="absolute top-0 right-0 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-white" />
+            {!isAleMenuOpen && <span className="absolute top-0 right-0 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-white" />}
           </button>
-        </div>
+        </div>}
         {!(companyIndustry === 'health' && !isCompanyAdmin) && <AleInventoryAssistant
           key={activeCompanyId}
           isOpen={isGlobalAleOpen}
