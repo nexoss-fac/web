@@ -2299,12 +2299,6 @@ export async function deleteLayawayFromDb(id: string): Promise<boolean> {
     return false;
   }
 }
-)
-       ), CASE WHEN $1::text = 'MN' THEN 100 ELSE 0 END) + 1, NOW())
-       ON CONFLICT (id) DO UPDATE SET
-         last_number = GREATEST(invoice_sequences.last_number, COALESCE((
-           SELECT MAX(CAST(SUBSTRING(numero_factura FROM '[0-9]+
-
 export async function saveSaleAndDeductStock(sale: any): Promise<{
   ok: boolean;
   alreadySaved?: boolean;
