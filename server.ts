@@ -2445,7 +2445,7 @@ async function startServer() {
       const remaining = await sql`
         SELECT COUNT(*)::INTEGER AS count
         FROM shoe_products
-        WHERE COALESCE(BTRIM(codigo_barras), '') = ''
+        WHERE COALESCE(BTRIM(codigo_barras), '') = '' OR codigo_barras ~ '^NX-AUTO(-|$)'
       `;
       return res.json({
         success: true,
