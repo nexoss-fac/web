@@ -530,13 +530,13 @@ async function startServer() {
     }, async () => {
       const sql = getNeonSql();
       if (!sql) throw new Error('Tenant database unavailable');
-      return await sql`SELECT id, nombre, marca, modelo, tipo, categoria, color, genero, talla,
+      return (await sql`SELECT id, nombre, marca, modelo, tipo, categoria, color, genero, talla,
         sku, precio, stock, imagen_url, descripcion, updated_at
         FROM shoe_products
         WHERE stock > 0
           AND COALESCE(clasificacion_inventario, 'Mercancía') = 'Mercancía'
         ORDER BY nombre ASC, talla ASC, color ASC
-        LIMIT 1000`;
+        LIMIT 1000`) as unknown as import('./server/routes/publicStorefrontRoutes.ts').StorefrontProductRow[];
     }),
   });
 
