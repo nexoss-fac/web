@@ -6,6 +6,7 @@ import fs from 'fs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { addMoney, subtractMoney } from './server/money.ts';
 import { registerSalesRoutes } from './server/routes/salesRoutes.ts';
+import { registerPublicStorefrontRoutes } from './server/routes/publicStorefrontRoutes.ts';
 import { registerCollectionsRoutes } from './server/routes/collectionsRoutes.ts';
 import { registerCustomerOrderRoutes } from './server/routes/customerOrderRoutes.ts';
 import { registerPurchaseInvoiceRoutes } from './server/routes/purchaseInvoiceRoutes.ts';
@@ -506,6 +507,37 @@ async function startServer() {
       logger.error('Error consultando cartelera fiscal pública:', error);
       return res.status(503).json({ error: 'No se pudo cargar la cartelera fiscal.' });
     }
+  });
+
+  // Catálogo público de la tienda: protegido por credencial servidor-a-servidor y ligado a un único tenant.
+  // Se monta antes del middleware Firebase porque la tienda externa no comparte la sesión del panel NEXOSS.
+  registerPublicStorefrontRoutes(app, {
+    getConfig: () => ({
+      token: process.env.MAKD_SHOP_STOREFRONT_TOKEN,
+      companyId: process.env.MAKD_SHOP_COMPANY_ID,
+    }),
+    findTenant: async (companyId) => usePostgresControlPlane()
+      ? getPostgresControlPlane().findPublicBoardTenant(companyId)
+      : null,
+    getConnectionString: (tenant) => new LocalEnvironmentTenantSecretProvider()
+      .getConnectionString(tenant.secretReference, tenant.encryptedConnectionSecret),
+    loadProductRows: async (tenant, connectionString) => tenantStorageContext.run({
+      companyId: tenant.companyId,
+      uid: 'makd-shop-storefront',
+      role: 'auditor',
+      industryTemplate: 'footwear',
+      connectionString,
+    }, async () => {
+      const sql = getNeonSql();
+      if (!sql) throw new Error('Tenant database unavailable');
+      return await sql`SELECT id, nombre, marca, modelo, tipo, categoria, color, genero, talla,
+        sku, precio, stock, imagen_url, descripcion, updated_at
+        FROM shoe_products
+        WHERE stock > 0
+          AND COALESCE(clasificacion_inventario, 'Mercancía') = 'Mercancía'
+        ORDER BY nombre ASC, talla ASC, color ASC
+        LIMIT 1000`;
+    }),
   });
 
   // Salud permanece pública. Todas las rutas API operativas declaradas debajo
