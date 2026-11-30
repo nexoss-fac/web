@@ -132,7 +132,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
   const productsWithoutBarcode = useMemo(
     () => products.filter((product) => {
       const code = String(product.codigo_barras || '').trim();
-      return !code || /^NX-AUTO(?:-|$)/i.test(code);
+      return !code;
     }).length,
     [products]
   );
