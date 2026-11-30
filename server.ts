@@ -2151,7 +2151,7 @@ async function startServer() {
         const submittedBarcode = String(p.codigo_barras || '').trim();
         const finalBarcode = submittedBarcode && !/^NX-AUTO(?:-|$)/i.test(submittedBarcode)
           ? submittedBarcode
-          : existingBarcode && !/^NX-AUTO(?:-|$)/i.test(existingBarcode)
+          : existingBarcode
             ? existingBarcode
             : await nextInternalBarcode(sql);
         p = { ...p, codigo_barras: finalBarcode };
@@ -2261,7 +2261,7 @@ async function startServer() {
           const submittedBarcode = String(incoming.codigo_barras || '').trim();
           const finalBarcode = submittedBarcode && !/^NX-AUTO(?:-|$)/i.test(submittedBarcode)
             ? submittedBarcode
-            : existingBarcode && !/^NX-AUTO(?:-|$)/i.test(existingBarcode)
+            : existingBarcode
               ? existingBarcode
               : await nextInternalBarcode(sql);
           const p = { ...incoming, codigo_barras: finalBarcode };
@@ -2280,7 +2280,7 @@ async function startServer() {
           if (submitted && !/^NX-AUTO(?:-|$)/i.test(submitted)) return incoming;
           const existing = current.find((item: any) => item.id === incoming.id);
           const oldCode = String(existing?.codigo_barras || '').trim();
-          if (oldCode && !/^NX-AUTO(?:-|$)/i.test(oldCode)) return { ...incoming, codigo_barras: oldCode };
+          if (oldCode) return { ...incoming, codigo_barras: oldCode };
           maxCode += 1; return { ...incoming, codigo_barras: `NX${String(maxCode).padStart(7, '0')}` };
         });
       }
