@@ -89,15 +89,8 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
   const todayIso = getTodayVenezuela();
   const [invoiceDate, setInvoiceDate] = useState<string>(() => getTodayVenezuela());
   const invoicePrefix = isMacizoNatural ? 'MN' : 'MK';
-  const getNextInvoiceNumber = React.useCallback(() => {
-    const max = sales.reduce((highest, sale) => {
-      const value = String(sale.numero_factura || '');
-      const m = value.match(new RegExp(`^(?:${invoicePrefix}[- ]?)?(\\d+)$`, 'i'));
-      return m ? Math.max(highest, Number(m[1]) || 0) : highest;
-    }, 0);
-    return `${invoicePrefix}-${String(Math.max(max + 1, invoicePrefix === 'MN' ? 101 : 1)).padStart(6, '0')}`;
-  }, [sales, invoicePrefix]);
-  const [invoiceNumber, setInvoiceNumber] = useState<string>(() => `${invoicePrefix}-000001`);
+  const [invoiceNumber, setInvoiceNumber] = useState<string>('');
+  const [invoiceNumberError, setInvoiceNumberError] = useState<string>('Reservando número de factura…');
   const [isFinalizing, setIsFinalizing] = useState(false);
   const finalizingRef = useRef(false);
   const [reservedInvoiceNumber, setReservedInvoiceNumber] = useState<string>('');
@@ -150,19 +143,30 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
   const [lastSale, setLastSale] = useState<Sale | null>(null);
   React.useEffect(() => {
     let cancelled = false;
+    setInvoiceNumber('');
+    setReservedInvoiceNumber('');
+    setInvoiceNumberError('Reservando número de factura…');
     fetch('/api/invoices/next', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prefix: invoicePrefix }) })
-      .then((r) => r.ok ? r.json() : null)
-      .then((j) => {
-        if (!cancelled && j?.numero_factura) {
-          setInvoiceNumber(j.numero_factura);
-          setReservedInvoiceNumber(j.numero_factura);
-        } else if (!cancelled) {
-          setInvoiceNumber(getNextInvoiceNumber());
+      .then(async (response) => {
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || typeof payload?.numero_factura !== 'string' || !payload.numero_factura) {
+          throw new Error(payload?.error || 'No se pudo reservar el número en Neon.');
+        }
+        if (!cancelled) {
+          setInvoiceNumber(payload.numero_factura);
+          setReservedInvoiceNumber(payload.numero_factura);
+          setInvoiceNumberError('');
         }
       })
-      .catch(() => { if (!cancelled) setInvoiceNumber(getNextInvoiceNumber()); });
+      .catch((error) => {
+        if (!cancelled) {
+          setInvoiceNumber('');
+          setReservedInvoiceNumber('');
+          setInvoiceNumberError(error instanceof Error ? error.message : 'No se pudo reservar el número de factura.');
+        }
+      });
     return () => { cancelled = true; };
-  }, [activeCompanyId]);
+  }, [activeCompanyId, invoicePrefix]);
 
   // Billing View Mode when cart has items: 'expanded' (wide principal workbench) | 'split' | 'fullscreen'
   const [billingViewMode, setBillingViewMode] = useState<'expanded' | 'split' | 'fullscreen'>('expanded');
@@ -594,10 +598,12 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
       };
     });
 
-    let finalInvoiceNumber = invoiceNumber.trim() || getNextInvoiceNumber();
-    // Si el número visible sigue siendo el reservado por Neon, es el correlativo
-    // oficial. Si la cajera lo cambió manualmente, respetamos su número.
-    if (!finalInvoiceNumber) finalInvoiceNumber = reservedInvoiceNumber || getNextInvoiceNumber();
+    const finalInvoiceNumber = invoiceNumber.trim();
+    if (!finalInvoiceNumber) {
+      alert(invoiceNumberError || 'Espera a que Neon reserve el número de factura antes de emitir.');
+      return;
+    }
+    // Se respeta el número reservado por Neon o el cambio manual del usuario.
 
     const finalSaleDate = createSaleTimestamp(invoiceDate);
 
@@ -667,9 +673,9 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
     setLastSale(newSale);
     finalizingRef.current = false;
     setIsFinalizing(false);
-    const localNextNumber = `${invoicePrefix}-${String(Math.max(Number((finalInvoiceNumber.match(/(\d+)$/) || [0, 0])[1]) + 1, invoicePrefix === 'MN' ? 101 : 1)).padStart(6, '0')}`;
-    setInvoiceNumber(localNextNumber);
+    setInvoiceNumber('');
     setReservedInvoiceNumber('');
+    setInvoiceNumberError('Reservando el siguiente número…');
     // Reserva exactamente una vez el siguiente número después de emitir la factura.
     void fetch('/api/invoices/next', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prefix: invoicePrefix }) })
       .then(async (response) => {
@@ -678,9 +684,15 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
         if (typeof payload?.numero_factura === 'string' && payload.numero_factura) {
           setInvoiceNumber(payload.numero_factura);
           setReservedInvoiceNumber(payload.numero_factura);
+          setInvoiceNumberError('');
         }
       })
-      .catch((error) => console.warn('No se pudo reservar el próximo número de factura:', error));
+      .catch((error) => {
+        setInvoiceNumber('');
+        setReservedInvoiceNumber('');
+        setInvoiceNumberError(error instanceof Error ? error.message : 'No se pudo reservar el próximo número de factura.');
+        console.warn('No se pudo reservar el próximo número de factura:', error);
+      });
   };
 
   return (
@@ -1555,10 +1567,11 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
                         type="text"
                         value={invoiceNumber}
                         onChange={(e) => setInvoiceNumber(e.target.value.toUpperCase().replace(/\s+/g, ''))}
-                        placeholder="MK-000001"
+                        placeholder="Esperando numeración de Neon…"
                         className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-slate-900 font-mono font-black focus:outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-500/20"
                       />
                       <p className="text-[10px] text-slate-400 mt-1">Numeración corrida automática. Puedes cambiarla antes de emitir la factura.</p>
+                      {invoiceNumberError && <p className="text-[10px] text-amber-700 mt-1">{invoiceNumberError}</p>}
                     </div>
 
                     {/* Fecha de Emisión Factura */}
