@@ -93,9 +93,10 @@ function AppContent() {
   useEffect(() => {
     if ((userRole === 'cajera' || !isCompanyAdmin) && activeTab === 'admin') setActiveTab(companyIndustry === 'health' ? 'health' : 'pos');
     if (!isManufacturingIndustry && activeTab === 'production') setActiveTab('pos');
+    if (isMakdCompany && activeTab === 'firmaContable') setActiveTab('pos');
     if (((userRole === 'cajera' && !['doctor', 'collector'].includes(companyRole)) || companyRole === 'cashier') && activeTab !== 'pos' && activeTab !== 'fiscal' && activeTab !== 'collections') setActiveTab('pos');
     if (activeTab === 'health' && companyIndustry === 'health' && !isClinicStaff) setActiveTab('pos');
-  }, [userRole, companyRole, isCompanyAdmin, isClinicStaff, isManufacturingIndustry, companyIndustry, activeTab]);
+  }, [userRole, companyRole, isCompanyAdmin, isClinicStaff, isManufacturingIndustry, companyIndustry, activeTab, isMakdCompany]);
   const handleCompanySelect = (companyId: string) => {
     setIsGlobalAleOpen(false);
     setPendingAleReview(null);
@@ -164,7 +165,7 @@ function AppContent() {
             {activeTab === 'contabilidad' && (companyIndustry === 'health' ? isCompanyAdmin : userRole === 'admin') && <AccountingManager />}
             {activeTab === 'admin' && isCompanyAdmin && <CompanyAdminPanel companyId={activeCompanyId} />}
             {activeTab === 'collections' && !isMakdCompany && <CollectionsPanel key={activeCompanyId} companyId={activeCompanyId} role={companyRole} />}
-            {activeTab === 'firmaContable' && isCompanyAdmin && <AccountingFirmDashboard companyId={activeCompanyId} companyName={selectedCompanyName} onOpenBilling={() => setActiveTab('pos')} onOpenAccounting={() => setActiveTab('contabilidad')} />}
+            {activeTab === 'firmaContable' && isCompanyAdmin && !isMakdCompany && <AccountingFirmDashboard companyId={activeCompanyId} companyName={selectedCompanyName} onOpenBilling={() => setActiveTab('pos')} onOpenAccounting={() => setActiveTab('contabilidad')} />}
             {activeTab === 'fiscal' && <FiscalFolder key={activeCompanyId} companyId={activeCompanyId} companyName={selectedCompanyName} />}
             {activeTab === 'health' && companyIndustry === 'health' && isClinicStaff && <HealthWorkspace key={activeCompanyId} canManagePayments={isCompanyAdmin} canManageInventory={isCompanyAdmin} />}
           </Suspense>

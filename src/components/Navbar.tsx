@@ -237,7 +237,7 @@ export const Sidebar: React.FC<{
               <span>Manufactura y trazabilidad</span>
             </button>
           )}
-          {isCompanyAdmin && !isHealthIndustry && <button
+          {isCompanyAdmin && !isHealthIndustry && !isMakdCompany && <button
             id="sidebar-nav-firma-contable"
             onClick={() => { setActiveTab('firmaContable'); setMobileOpen(false); }}
             className={`w-full p-2.5 rounded-md flex items-center gap-3 text-xs font-medium cursor-pointer transition-colors ${activeTab === 'firmaContable' ? 'bg-slate-800 text-white font-semibold shadow-xs' : 'text-slate-400 hover:bg-slate-800 hover:text-white'}`}
