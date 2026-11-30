@@ -767,10 +767,42 @@ export async function getNextInvoiceNumber(prefix: 'MK' | 'MN' = 'MK'): Promise<
   if (!sql) return null;
   try {
     await initDatabaseSchema();
+    const baseNumber = prefix === 'MN' ? 100 : 0;
     const rows = await (sql as any).query(
-      `INSERT INTO invoice_sequences (id, last_number, updated_at)
-       VALUES ($1::varchar(30), COALESCE((
-         SELECT MAX(CAST(SUBSTRING(numero_factura FROM '[0-9]+
+      \`INSERT INTO invoice_sequences (id, last_number, updated_at)
+       VALUES (
+         $1::varchar(30),
+         GREATEST(
+           $2::integer,
+           COALESCE((
+             SELECT MAX(NULLIF(SUBSTRING(numero_factura FROM '[0-9]+$'), '')::integer)
+             FROM sales_transactions
+             WHERE numero_factura::text LIKE ($1::text || '-%')
+           ), $2::integer)
+         ) + 1,
+         NOW()
+       )
+       ON CONFLICT (id) DO UPDATE SET
+         last_number = GREATEST(
+           invoice_sequences.last_number,
+           COALESCE((
+             SELECT MAX(NULLIF(SUBSTRING(numero_factura FROM '[0-9]+$'), '')::integer)
+             FROM sales_transactions
+             WHERE numero_factura::text LIKE ($1::text || '-%')
+           ), $2::integer)
+         ) + 1,
+         updated_at = NOW()
+       RETURNING last_number\`,
+      [prefix, baseNumber]
+    );
+    const next = Number(rows?.[0]?.last_number);
+    if (!Number.isSafeInteger(next) || next < 1) return null;
+    return \`\${prefix}-\${String(next).padStart(6, '0')}\`;
+  } catch (err) {
+    logger.error('Error generando número de factura:', err);
+    return null;
+  }
+}
 
 export async function saveSaleAndDeductStock(sale: any): Promise<{
   ok: boolean;
