@@ -3049,9 +3049,6 @@ export async function deleteLayawayFromDb(id: string): Promise<boolean> {
     return false;
   }
 }
-) AS INTEGER))
-           FROM sales_transactions
-           WHERE numero_factura::text ~* ('^' || $1::text || '-[0-9]+
 
 export async function saveSaleAndDeductStock(sale: any): Promise<{
   ok: boolean;
