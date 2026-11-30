@@ -43,9 +43,11 @@ import { AleInventoryAssistant } from './AleInventoryAssistant';
 interface InventoryManagerProps {
   pendingAleReview?: { aiData: ShoeAiResult; image: string } | null;
   onAleReviewHandled?: () => void;
+  inventoryAiAction?: 'purchase' | 'product' | null;
+  onInventoryAiActionHandled?: () => void;
 }
 
-export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleReview, onAleReviewHandled }) => {
+export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleReview, onAleReviewHandled, inventoryAiAction, onInventoryAiActionHandled }) => {
   const industry = COMPANY_INDUSTRIES[resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry'))];
   const isFootwear = resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry')) === 'footwear';
   const stockUnit = industry.unitLabel;
@@ -83,6 +85,13 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
   const [isAleOpen, setIsAleOpen] = useState(false);
   const [initialAiData, setInitialAiData] = useState<ShoeAiResult | null>(null);
   const [initialAiImage, setInitialAiImage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!inventoryAiAction) return;
+    if (inventoryAiAction === 'purchase') setIsPurchaseInvoiceOpen(true);
+    if (inventoryAiAction === 'product') setIsAiScannerOpen(true);
+    onInventoryAiActionHandled?.();
+  }, [inventoryAiAction, onInventoryAiActionHandled]);
 
   useEffect(() => {
     if (!pendingAleReview || isProductModalOpen) return;
