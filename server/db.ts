@@ -3800,20 +3800,6 @@ export async function deleteLayawayFromDb(id: string): Promise<boolean> {
     return false;
   }
 }
-)
-         ), CASE WHEN $1::text = 'MN' THEN 100 ELSE 0 END)) + 1,
-         updated_at = NOW()
-       RETURNING last_number`,
-      [prefix]
-    );
-    const n = Number(rows?.[0]?.last_number) || (prefix === 'MN' ? 101 : 1);
-    return `${prefix}-${String(n).padStart(6, '0')}`;
-  } catch (err) {
-    logger.error('Error generando número de factura:', err);
-    return null;
-  }
-}
-
 export async function saveSaleAndDeductStock(sale: any): Promise<{
   ok: boolean;
   alreadySaved?: boolean;
