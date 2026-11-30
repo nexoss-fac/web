@@ -2203,6 +2203,18 @@ async function startServer() {
     }
 
     const workspaceStore = await readServerStore();
+    if (!sql) {
+      const submitted = String(p.codigo_barras || '').trim();
+      const existing = workspaceStore.products.find((item: any) => item.id === p.id);
+      const oldCode = String(existing?.codigo_barras || '').trim();
+      if (!submitted || /^NX-AUTO(?:-|$)/i.test(submitted)) {
+        if (oldCode && !/^NX-AUTO(?:-|$)/i.test(oldCode)) p = { ...p, codigo_barras: oldCode };
+        else {
+          const maxCode = workspaceStore.products.reduce((max: number, item: any) => { const match = String(item.codigo_barras || '').match(/^NX(\d{7,})$/); return match ? Math.max(max, Number(match[1])) : max; }, 0);
+          p = { ...p, codigo_barras: `NX${String(maxCode + 1).padStart(7, '0')}` };
+        }
+      }
+    }
     const existingIndex = workspaceStore.products.findIndex((item: any) => item.id === p.id);
     if (existingIndex >= 0) workspaceStore.products[existingIndex] = { ...workspaceStore.products[existingIndex], ...p };
     else workspaceStore.products.unshift(p);
@@ -2262,7 +2274,7 @@ async function startServer() {
         }
         if (statements.length) await sql.transaction(statements);
       } else {
-        let maxCode = current.reduce((max: number, item: any) => { const match = String(item.codigo_barras || '').match(/^NX(\\d{7,})$/); return match ? Math.max(max, Number(match[1])) : max; }, 0);
+        let maxCode = current.reduce((max: number, item: any) => { const match = String(item.codigo_barras || '').match(/^NX(\d{7,})$/); return match ? Math.max(max, Number(match[1])) : max; }, 0);
         productsToSave = products.map((incoming: any) => {
           const submitted = String(incoming.codigo_barras || '').trim();
           if (submitted && !/^NX-AUTO(?:-|$)/i.test(submitted)) return incoming;
