@@ -2095,25 +2095,11 @@ async function startServer() {
   });
 
   // Directorio universal: identidad compartida y notas privadas por empresa.
-  // Secuencia interna Code 128 por empresa. getNeonSql() ya está limitado al tenant activo.
+  // Generador secuencial de códigos internos Code 128, aislado por base de datos de empresa.
   const nextInternalBarcode = async (sql: any): Promise<string> => {
-    await sql`CREATE TABLE IF NOT EXISTS nexoss_internal_barcode_counter (counter_key TEXT PRIMARY KEY, last_value BIGINT NOT NULL DEFAULT 0)`;
     const rows = await sql`
-      INSERT INTO nexoss_internal_barcode_counter (counter_key, last_value)
-      SELECT 'inventory', COALESCE(MAX(SUBSTRING(codigo_barras FROM 3)::BIGINT), 0) + 1
-      FROM shoe_products WHERE codigo_barras ~ '^NX[0-9]{7,}$'
-      ON CONFLICT (counter_key) DO UPDATE SET last_value = GREATEST(
-        nexoss_internal_barcode_counter.last_value,
-        (SELECT COALESCE(MAX(SUBSTRING(codigo_barras FROM 3)::BIGINT), 0) FROM shoe_products WHERE codigo_barras ~ '^NX[0-9]{7,}$')
-      ) + 1
-      RETURNING last_value
-    `;
-    const value = Number(rows[0]?.last_value);
-    if (!Number.isSafeInteger(value) || value < 1) throw new Error('No se pudo reservar el siguiente código interno.');
-    return `NX${String(value).padStart(7, '0')}`;
-  };
-  // Products API (Neon or Local JSON persistence)
-  app.get('/api/products', async (req, res) => {
+      SELECT COALESCE(MAX(SUBSTRING(codigo_barras FROM 3)::BIGINT), 0) AS last_value
+      FROM shoe_products WHERE codigo_barras ~ '^NX[0-9]{7,}  app.get('/api/products', async (req, res) => {
     const sql = getNeonSql();
     if (sql) {
       try {
@@ -2144,17 +2130,29 @@ async function startServer() {
     }
 
     const sql = getNeonSql();
+    const store = await readServerStore();
+    const existingLocal = store.products.find((item: any) => item.id === p.id);
+    if (sql) {
+      const existingRows = await sql`SELECT codigo_barras FROM shoe_products WHERE id = ${p.id} LIMIT 1`;
+      const existingBarcode = String(existingRows[0]?.codigo_barras || existingLocal?.codigo_barras || '').trim();
+      const submittedBarcode = String(p.codigo_barras || '').trim();
+      const finalBarcode = existingBarcode || submittedBarcode || await nextInternalBarcode(sql);
+      p = { ...p, codigo_barras: finalBarcode };
+    } else {
+      const existingBarcode = String(existingLocal?.codigo_barras || '').trim();
+      const submittedBarcode = String(p.codigo_barras || '').trim();
+      const maxCode = store.products.reduce((max: number, item: any) => { const match = String(item.codigo_barras || '').match(/^NX(\d{7,})$/); return match ? Math.max(max, Number(match[1])) : max; }, 0);
+      p = { ...p, codigo_barras: existingBarcode || submittedBarcode || `NX${String(maxCode + 1).padStart(7, '0')}` };
+    }
+    // Keep every existing product and its barcode intact.
+    const existingIndex = store.products.findIndex((item: any) => item.id === p.id);
+    if (existingIndex >= 0) {
+      store.products[existingIndex] = { ...store.products[existingIndex], ...p };
+    } else {
+      store.products.unshift(p);
+    }
     if (sql) {
       try {
-        const existingRows = await sql`SELECT codigo_barras FROM shoe_products WHERE id = ${p.id} LIMIT 1`;
-        const existingBarcode = String(existingRows[0]?.codigo_barras || '').trim();
-        const submittedBarcode = String(p.codigo_barras || '').trim();
-        const finalBarcode = submittedBarcode && !/^NX-AUTO(?:-|$)/i.test(submittedBarcode)
-          ? submittedBarcode
-          : existingBarcode
-            ? existingBarcode
-            : await nextInternalBarcode(sql);
-        p = { ...p, codigo_barras: finalBarcode };
         await sql`
           INSERT INTO shoe_products (
             id, nombre, marca, modelo, color, genero, categoria, clasificacion_inventario,
@@ -2202,23 +2200,8 @@ async function startServer() {
       }
     }
 
-    const workspaceStore = await readServerStore();
-    if (!sql) {
-      const submitted = String(p.codigo_barras || '').trim();
-      const existing = workspaceStore.products.find((item: any) => item.id === p.id);
-      const oldCode = String(existing?.codigo_barras || '').trim();
-      if (!submitted || /^NX-AUTO(?:-|$)/i.test(submitted)) {
-        if (oldCode && !/^NX-AUTO(?:-|$)/i.test(oldCode)) p = { ...p, codigo_barras: oldCode };
-        else {
-          const maxCode = workspaceStore.products.reduce((max: number, item: any) => { const match = String(item.codigo_barras || '').match(/^NX(\d{7,})$/); return match ? Math.max(max, Number(match[1])) : max; }, 0);
-          p = { ...p, codigo_barras: `NX${String(maxCode + 1).padStart(7, '0')}` };
-        }
-      }
-    }
-    const existingIndex = workspaceStore.products.findIndex((item: any) => item.id === p.id);
-    if (existingIndex >= 0) workspaceStore.products[existingIndex] = { ...workspaceStore.products[existingIndex], ...p };
-    else workspaceStore.products.unshift(p);
-    await writeServerStore(workspaceStore);
+    await writeServerStore(store);
+
     res.json({ saved: true, id: p.id, product: p });
   });
 
@@ -2244,56 +2227,63 @@ async function startServer() {
 
   // Bulk products import API
   app.post('/api/products/bulk', async (req, res) => {
-    const { products, replaceExisting } = req.body;
-    if (!Array.isArray(products)) return res.status(400).json({ success: false, error: 'Se esperaba un arreglo de productos' });
+    const { products } = req.body;
+    if (!Array.isArray(products)) {
+      return res.status(400).json({ success: false, error: 'Se esperaba un arreglo de productos' });
+    }
+
+    let finalProducts: any[] = [];
+    {
+      const current = await readLocalProducts();
+      const existingMap = new Map(current.map((item: any) => [item.id, item]));
+      products.forEach((p: any) => {
+        existingMap.set(p.id, p);
+      });
+      finalProducts = Array.from(existingMap.values());
+    }
     const sql = getNeonSql();
-    let current: any[] = [];
-    let productsToSave: any[] = [];
-    try {
-      current = await readLocalProducts();
-      if (sql) {
+    if (sql) {
+      try {
         await initDatabaseSchema();
         const statements: any[] = [];
-        // Nunca se borran productos existentes en esta operación; solo se insertan o actualizan por ID.
         for (const incoming of products) {
           const existingRows = await sql`SELECT codigo_barras FROM shoe_products WHERE id = ${incoming.id} LIMIT 1`;
-          const existingBarcode = String(existingRows[0]?.codigo_barras || '').trim();
+          const existingLocal = finalProducts.find((item: any) => item.id === incoming.id);
+          const existingBarcode = String(existingRows[0]?.codigo_barras || existingLocal?.codigo_barras || '').trim();
           const submittedBarcode = String(incoming.codigo_barras || '').trim();
-          const finalBarcode = submittedBarcode && !/^NX-AUTO(?:-|$)/i.test(submittedBarcode)
-            ? submittedBarcode
-            : existingBarcode
-              ? existingBarcode
-              : await nextInternalBarcode(sql);
-          const p = { ...incoming, codigo_barras: finalBarcode };
-          productsToSave.push(p);
+          const p = { ...incoming, codigo_barras: existingBarcode || submittedBarcode || await nextInternalBarcode(sql) };
           statements.push(sql`
-            INSERT INTO shoe_products (id, nombre, marca, modelo, color, genero, categoria, clasificacion_inventario, talla, sku, precio, costo, stock, stock_minimo, stock_maximo, imagen_url, ubicacion, descripcion, codigo_barras)
-            VALUES (${p.id}, ${p.nombre}, ${p.marca}, ${p.modelo || ''}, ${p.color || ''}, ${p.genero || 'Unisex'}, ${p.categoria || 'Casual'}, ${p.clasificacion_inventario || 'Mercancía'}, ${p.talla}, ${p.sku}, ${p.precio}, ${p.costo}, ${p.stock}, ${p.stock_minimo || 3}, ${p.stock_maximo || 30}, ${p.imagen_url || p.imagen || null}, ${p.ubicacion || 'Almacén'}, ${p.descripcion || ''}, ${p.codigo_barras})
-            ON CONFLICT (id) DO UPDATE SET stock = EXCLUDED.stock, precio = EXCLUDED.precio, costo = EXCLUDED.costo, clasificacion_inventario = EXCLUDED.clasificacion_inventario, nombre = EXCLUDED.nombre, codigo_barras = EXCLUDED.codigo_barras
+            INSERT INTO shoe_products (
+              id, nombre, marca, modelo, color, genero, categoria, clasificacion_inventario,
+              talla, sku, precio, costo, stock, stock_minimo, stock_maximo,
+              imagen_url, ubicacion, descripcion, codigo_barras
+            ) VALUES (
+              ${p.id}, ${p.nombre}, ${p.marca}, ${p.modelo || ''}, ${p.color || ''},
+              ${p.genero || 'Unisex'}, ${p.categoria || 'Casual'}, ${p.clasificacion_inventario || 'Mercancía'}, ${p.talla}, ${p.sku},
+              ${p.precio}, ${p.costo}, ${p.stock}, ${p.stock_minimo || 3}, ${p.stock_maximo || 30},
+              ${p.imagen_url || p.imagen || null}, ${p.ubicacion || 'Almacén'}, ${p.descripcion || ''}, ${p.codigo_barras || null}
+            )
+            ON CONFLICT (id) DO UPDATE SET
+              stock = EXCLUDED.stock,
+              precio = EXCLUDED.precio,
+              costo = EXCLUDED.costo,
+              clasificacion_inventario = EXCLUDED.clasificacion_inventario,
+              nombre = EXCLUDED.nombre,
+              codigo_barras = EXCLUDED.codigo_barras;
           `);
         }
         if (statements.length) await sql.transaction(statements);
-      } else {
-        let maxCode = current.reduce((max: number, item: any) => { const match = String(item.codigo_barras || '').match(/^NX(\d{7,})$/); return match ? Math.max(max, Number(match[1])) : max; }, 0);
-        productsToSave = products.map((incoming: any) => {
-          const submitted = String(incoming.codigo_barras || '').trim();
-          if (submitted && !/^NX-AUTO(?:-|$)/i.test(submitted)) return incoming;
-          const existing = current.find((item: any) => item.id === incoming.id);
-          const oldCode = String(existing?.codigo_barras || '').trim();
-          if (oldCode) return { ...incoming, codigo_barras: oldCode };
-          maxCode += 1; return { ...incoming, codigo_barras: `NX${String(maxCode).padStart(7, '0')}` };
-        });
+      } catch (err) {
+        logger.error('Error in bulk Neon insert:', err);
+        return res.status(503).json({ success: false, error: 'No se pudo guardar la importación de productos en Neon.' });
       }
-      const merged = new Map(current.map((item: any) => [item.id, item]));
-      productsToSave.forEach((item: any) => merged.set(item.id, item));
-      const finalProducts = Array.from(merged.values());
-      await writeLocalProducts(finalProducts);
-      return res.json({ success: true, count: productsToSave.length, total: finalProducts.length });
-    } catch (err) {
-      logger.error('Error in bulk product save:', err);
-      return res.status(503).json({ success: false, error: 'No se pudieron guardar los productos.' });
     }
+
+    await writeLocalProducts(finalProducts);
+
+    res.json({ success: true, count: products.length, total: finalProducts.length });
   });
+
   // Identificación de productos por EAN/UPC/GTIN. La consulta se hace desde el servidor
   // para no exponer servicios externos al navegador ni sobrescribir datos del fabricante.
   app.get('/api/products/lookup-barcode', adminOnly, async (req, res) => {
@@ -2406,6 +2396,7 @@ async function startServer() {
           SELECT COALESCE(MAX(SUBSTRING(codigo_barras FROM 3)::BIGINT), 0) AS last_value
           FROM shoe_products, lock
           WHERE codigo_barras ~ '^NX[0-9]{7,}
+        ),
         pending AS (
           SELECT id, ROW_NUMBER() OVER (ORDER BY created_at NULLS FIRST, id) AS row_num
           FROM shoe_products, lock
@@ -3228,41 +3219,294 @@ async function startServer() {
 
 startServer();
 
-        ),
-        pending AS (
-          SELECT id, ROW_NUMBER() OVER (ORDER BY created_at NULLS FIRST, id) AS row_num
-          FROM shoe_products, lock
-          WHERE COALESCE(BTRIM(codigo_barras), '') = ''
-        ),
-        assigned AS (
-          UPDATE shoe_products AS product
-          SET codigo_barras = 'NX' || LPAD((max_existing.last_value + pending.row_num)::TEXT, 7, '0')
-          FROM pending CROSS JOIN max_existing
-          WHERE product.id = pending.id
-          RETURNING product.id, product.codigo_barras
-        )
-        SELECT COUNT(*)::INTEGER AS assigned_count FROM assigned
-      `;
-      const assigned = Number(rows[0]?.assigned_count || 0);
-      const remaining = await sql`
-        SELECT COUNT(*)::INTEGER AS count
-        FROM shoe_products
-        WHERE COALESCE(BTRIM(codigo_barras), '') = ''
-      `;
-      return res.json({
-        success: true,
-        assigned,
-        remaining: Number(remaining[0]?.count || 0),
-        format: 'CODE128',
-        prefix: 'NX',
+    `;
+    const next = Number(rows[0]?.last_value || 0) + 1;
+    if (!Number.isSafeInteger(next) || next < 1) throw new Error('No se pudo calcular el siguiente código interno.');
+    return `NX${String(next).padStart(7, '0')}`;
+  };
+  // Products API (Neon or Local JSON persistence)
+  app.get('/api/products', async (req, res) => {
+    const sql = getNeonSql();
+    if (sql) {
+      try {
+        const rows = await sql`SELECT * FROM shoe_products ORDER BY nombre ASC`;
+        // Recupera clasificaciones originales guardadas en el estado del espacio de trabajo por versiones anteriores.
+        const workspace = await readServerStore();
+        const workspaceProducts = new Map((workspace.products || []).map((product: any) => [String(product.id), product]));
+        const normalized = normalizeProducts(rows as any[]).map((row: any) => {
+          const saved = workspaceProducts.get(String(row.id)) as any;
+          return saved?.clasificacion_inventario
+            ? { ...row, clasificacion_inventario: saved.clasificacion_inventario }
+            : { ...row, clasificacion_inventario: row.clasificacion_inventario || 'Mercancía' };
+        });
+        return res.json({ source: 'neon_postgres', data: normalized });
+      } catch (err) {
+        logger.error('Neon products fetch error, using local fallback:', err);
+        if (process.env.NODE_ENV === 'production') return res.status(503).json({ error: 'No se pudieron cargar los productos de esta empresa desde Neon.' });
+      }
+    }
+    const local = await readLocalProducts();
+    res.json({ source: 'local_file', data: local });
+  });
+
+  app.post('/api/products', async (req, res) => {
+    const p = req.body;
+    if (!p || !p.id) {
+      return res.status(400).json({ saved: false, error: 'Datos de producto inválidos' });
+    }
+
+    // Keep the workspace copy in step after Neon accepts the product.
+    const store = await readServerStore();
+    const existingIndex = store.products.findIndex((item: any) => item.id === p.id);
+    if (existingIndex >= 0) {
+      store.products[existingIndex] = { ...store.products[existingIndex], ...p };
+    } else {
+      store.products.unshift(p);
+    }
+    const sql = getNeonSql();
+    if (sql) {
+      try {
+        await sql`
+          INSERT INTO shoe_products (
+            id, nombre, marca, modelo, color, genero, categoria, clasificacion_inventario,
+            talla, sku, precio, costo, stock, stock_minimo, stock_maximo,
+            imagen_url, ubicacion, descripcion, es_original, codigo_barras
+          ) VALUES (
+            ${p.id}, ${p.nombre}, ${p.marca}, ${p.modelo || ''}, ${p.color || ''},
+            ${p.genero || 'Unisex'}, ${p.categoria || 'Casual'}, ${p.clasificacion_inventario || 'Mercancía'}, ${p.talla}, ${p.sku},
+            ${p.precio}, ${p.costo}, ${p.stock}, ${p.stock_minimo || 3}, ${p.stock_maximo || 30},
+            ${p.imagen_url || p.imagen || null}, ${p.ubicacion || 'Almacén'}, ${p.descripcion || ''},
+            ${p.es_original !== false}, ${p.codigo_barras || null}
+          )
+          ON CONFLICT (id) DO UPDATE SET
+            nombre = EXCLUDED.nombre,
+            marca = EXCLUDED.marca,
+            modelo = EXCLUDED.modelo,
+            color = EXCLUDED.color,
+            genero = EXCLUDED.genero,
+            categoria = EXCLUDED.categoria,
+            clasificacion_inventario = EXCLUDED.clasificacion_inventario,
+            talla = EXCLUDED.talla,
+            sku = EXCLUDED.sku,
+            precio = EXCLUDED.precio,
+            costo = EXCLUDED.costo,
+            stock = EXCLUDED.stock,
+            stock_minimo = EXCLUDED.stock_minimo,
+            stock_maximo = EXCLUDED.stock_maximo,
+            imagen_url = EXCLUDED.imagen_url,
+            ubicacion = EXCLUDED.ubicacion,
+            descripcion = EXCLUDED.descripcion,
+            es_original = EXCLUDED.es_original,
+            codigo_barras = EXCLUDED.codigo_barras;
+        `;
+      } catch (err: unknown) {
+        // Antes este error solo se registraba en el log del servidor y se le
+        // respondía "guardado" al navegador de todas formas. Eso hacía que un
+        // cambio de talla/precio pareciera guardarse pero en realidad nunca
+        // llegara a Neon, y volviera al valor anterior en la siguiente
+        // sincronización. Ahora se informa el fallo de verdad.
+        logger.error('Error saving product to Neon:', err);
+        return res.status(500).json({
+          saved: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    await writeServerStore(store);
+
+    res.json({ saved: true, id: p.id, product: p });
+  });
+
+  // Delete product API
+  app.delete('/api/products/:id', async (req, res) => {
+    const { id } = req.params;
+    const store = await readServerStore();
+    const sql = getNeonSql();
+    if (sql) {
+      try {
+        await sql`DELETE FROM shoe_products WHERE id = ${id}`;
+      } catch (err) {
+        logger.error('Error deleting product from Neon:', err);
+        return res.status(503).json({ success: false, error: 'No se pudo eliminar el producto de Neon.' });
+      }
+    }
+
+    store.products = store.products.filter((item: any) => item.id !== id);
+    await writeServerStore(store);
+
+    res.json({ success: true, id });
+  });
+
+  // Bulk products import API
+  app.post('/api/products/bulk', async (req, res) => {
+    const { products, replaceExisting } = req.body;
+    if (!Array.isArray(products)) {
+      return res.status(400).json({ success: false, error: 'Se esperaba un arreglo de productos' });
+    }
+
+    let finalProducts: any[] = [];
+    if (replaceExisting) {
+      finalProducts = products;
+    } else {
+      const current = await readLocalProducts();
+      const existingMap = new Map(current.map((item: any) => [item.id, item]));
+      products.forEach((p: any) => {
+        existingMap.set(p.id, p);
       });
+      finalProducts = Array.from(existingMap.values());
+    }
+    const sql = getNeonSql();
+    if (sql) {
+      try {
+        await initDatabaseSchema();
+        const statements: any[] = [];
+        if (replaceExisting) statements.push(sql`DELETE FROM shoe_products`);
+        for (const p of products) {
+          statements.push(sql`
+            INSERT INTO shoe_products (
+              id, nombre, marca, modelo, color, genero, categoria, clasificacion_inventario,
+              talla, sku, precio, costo, stock, stock_minimo, stock_maximo,
+              imagen_url, ubicacion, descripcion, codigo_barras
+            ) VALUES (
+              ${p.id}, ${p.nombre}, ${p.marca}, ${p.modelo || ''}, ${p.color || ''},
+              ${p.genero || 'Unisex'}, ${p.categoria || 'Casual'}, ${p.clasificacion_inventario || 'Mercancía'}, ${p.talla}, ${p.sku},
+              ${p.precio}, ${p.costo}, ${p.stock}, ${p.stock_minimo || 3}, ${p.stock_maximo || 30},
+              ${p.imagen_url || p.imagen || null}, ${p.ubicacion || 'Almacén'}, ${p.descripcion || ''}, ${p.codigo_barras || null}
+            )
+            ON CONFLICT (id) DO UPDATE SET
+              stock = EXCLUDED.stock,
+              precio = EXCLUDED.precio,
+              costo = EXCLUDED.costo,
+              clasificacion_inventario = EXCLUDED.clasificacion_inventario,
+              nombre = EXCLUDED.nombre,
+              codigo_barras = EXCLUDED.codigo_barras;
+          `);
+        }
+        if (statements.length) await sql.transaction(statements);
+      } catch (err) {
+        logger.error('Error in bulk Neon insert:', err);
+        return res.status(503).json({ success: false, error: 'No se pudo guardar la importación de productos en Neon.' });
+      }
+    }
+
+    await writeLocalProducts(finalProducts);
+
+    res.json({ success: true, count: products.length, total: finalProducts.length });
+  });
+
+  // Identificación de productos por EAN/UPC/GTIN. La consulta se hace desde el servidor
+  // para no exponer servicios externos al navegador ni sobrescribir datos del fabricante.
+  app.get('/api/products/lookup-barcode', adminOnly, async (req, res) => {
+    const code = String(req.query.code || '').replace(/\s+/g, '');
+    if (!/^(?:\d{8}|\d{12,14})$/.test(code)) {
+      return res.status(400).json({ success: false, error: 'Introduce un EAN-8, UPC-A, EAN-13 o GTIN-14 válido.' });
+    }
+
+    try {
+      const cached = productBarcodeLookupCache.get(code);
+      if (cached && cached.expiresAt > Date.now()) return res.json(cached.payload);
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 9000);
+      let response: Response;
+      try {
+        response = await fetch(`https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(code)}`, {
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+
+      if (response.status === 404) {
+        return res.status(404).json({ success: false, found: false, error: 'No encontramos una ficha para este código. Puedes completar los datos con la fotografía.' });
+      }
+      if (response.status === 429) {
+        const providerError = await response.json().catch(() => ({})) as { code?: unknown; message?: unknown };
+        const providerCode = typeof providerError.code === 'string' ? providerError.code : '';
+        const remaining = response.headers.get('X-RateLimit-Remaining');
+        const reset = response.headers.get('X-RateLimit-Reset');
+        const retryAfter = response.headers.get('Retry-After');
+        const resetAt = reset && Number.isFinite(Number(reset))
+          ? new Date(Number(reset) * 1000).toISOString()
+          : null;
+        const limitType = providerCode === 'TOO_FAST'
+          ? 'burst'
+          : providerCode === 'EXCEED_LIMIT' || remaining === '0'
+            ? 'daily'
+            : 'unknown';
+        logger.warn('[Barcode lookup] UPCitemdb aplicó un límite externo:', {
+          providerCode: providerCode || 'HTTP_TOO_MANY_REQUESTS',
+          limitType,
+          remaining,
+          resetAt,
+          retryAfter,
+        });
+        const message = limitType === 'burst'
+          ? 'El catálogo externo está limitando temporalmente las consultas por frecuencia. Espera un momento y vuelve a intentarlo. Tu código original se conserva.'
+          : limitType === 'daily'
+            ? 'El proveedor del catálogo agotó su cuota gratuita compartida por IP. No significa que hayas agotado búsquedas en NEXOSS. Tu código original se conserva; podrás reintentar cuando se restablezca la cuota.'
+            : 'El catálogo externo rechazó temporalmente la consulta por límite de uso. No es un límite de búsquedas de tu inventario. Tu código original se conserva; intenta más tarde.';
+        return res.status(429).json({
+          success: false,
+          error: message,
+          provider: 'UPCitemdb',
+          limitType,
+          ...(resetAt ? { resetAt } : {}),
+          ...(retryAfter ? { retryAfterSeconds: Number(retryAfter) || undefined } : {}),
+        });
+      }
+      if (!response.ok) {
+        return res.status(502).json({ success: false, error: 'El catálogo externo no está disponible en este momento.' });
+      }
+
+      const payload = await response.json() as { code?: string; items?: Array<Record<string, unknown>> };
+      const item = Array.isArray(payload.items) ? payload.items[0] : undefined;
+      if (!item) return res.status(404).json({ success: false, found: false, error: 'El código no tiene una ficha de producto disponible.' });
+
+      const result = {
+        success: true,
+        found: true,
+        source: 'UPCitemdb',
+        barcode: code,
+        product: {
+          title: typeof item.title === 'string' ? item.title : '',
+          brand: typeof item.brand === 'string' ? item.brand : '',
+          model: typeof item.model === 'string' ? item.model : '',
+          category: typeof item.category === 'string' ? item.category : '',
+          description: typeof item.description === 'string' ? item.description : '',
+          images: Array.isArray(item.images) ? item.images.filter((value): value is string => typeof value === 'string' && (value.startsWith('https://') || value.startsWith('http://'))).slice(0, 5) : [],
+          ean: typeof item.ean === 'string' ? item.ean : '',
+          upc: typeof item.upc === 'string' ? item.upc : '',
+          gtin: typeof item.gtin === 'string' ? item.gtin : '',
+        },
+      };
+      productBarcodeLookupCache.set(code, { expiresAt: Date.now() + 24 * 60 * 60 * 1000, payload: result });
+      return res.json(result);
     } catch (error) {
-      logger.error('No se pudieron generar los códigos internos del inventario:', error);
-      return res.status(503).json({ success: false, error: 'No se pudieron asignar los códigos. No se confirmó ningún cambio.' });
+      logger.warn('No se pudo consultar el catálogo por EAN/UPC:', error instanceof Error ? error.message : String(error));
+      return res.status(502).json({ success: false, error: 'No se pudo conectar con el catálogo de códigos. El código escaneado permanece en la ficha.' });
     }
   });
 
+  // Asignación masiva de códigos internos Code 128 para productos sin EAN/UPC.
+  // La operación se ejecuta dentro de la conexión del tenant ya autenticado,
+  // requiere rol propietario/administrador y conserva todos los códigos existentes.
+  app.post('/api/products/generate-internal-barcodes', adminOnly, async (_req, res) => {
+    const sql = getNeonSql();
+    if (!sql) return res.status(503).json({ success: false, error: 'No hay una base de datos operativa para esta empresa.' });
 
+    try {
+      await initDatabaseSchema();
+      const rows = await sql`
+        WITH lock AS MATERIALIZED (
+          SELECT pg_advisory_xact_lock(hashtext('nexoss:inventory:code128'))
+        ),
+        max_existing AS (
+          SELECT COALESCE(MAX(SUBSTRING(codigo_barras FROM 3)::BIGINT), 0) AS last_value
+          FROM shoe_products, lock
+          WHERE codigo_barras ~ '^NX[0-9]{9,}$'
         ),
         pending AS (
           SELECT id, ROW_NUMBER() OVER (ORDER BY created_at NULLS FIRST, id) AS row_num
@@ -3271,7 +3515,7 @@ startServer();
         ),
         assigned AS (
           UPDATE shoe_products AS product
-          SET codigo_barras = 'NX' || LPAD((max_existing.last_value + pending.row_num)::TEXT, 7, '0')
+          SET codigo_barras = 'NX' || LPAD((max_existing.last_value + pending.row_num)::TEXT, 9, '0')
           FROM pending CROSS JOIN max_existing
           WHERE product.id = pending.id
           RETURNING product.id, product.codigo_barras
