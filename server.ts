@@ -2250,11 +2250,11 @@ async function startServer() {
     let current: any[] = [];
     let productsToSave: any[] = [];
     try {
-      current = replaceExisting ? [] : await readLocalProducts();
+      current = await readLocalProducts();
       if (sql) {
         await initDatabaseSchema();
         const statements: any[] = [];
-        if (replaceExisting) statements.push(sql`DELETE FROM shoe_products`);
+        // Nunca se borran productos existentes en esta operación; solo se insertan o actualizan por ID.
         for (const incoming of products) {
           const existingRows = await sql`SELECT codigo_barras FROM shoe_products WHERE id = ${incoming.id} LIMIT 1`;
           const existingBarcode = String(existingRows[0]?.codigo_barras || '').trim();
@@ -2405,7 +2405,7 @@ async function startServer() {
         max_existing AS (
           SELECT COALESCE(MAX(SUBSTRING(codigo_barras FROM 3)::BIGINT), 0) AS last_value
           FROM shoe_products, lock
-          WHERE codigo_barras ~ '^NX[0-9]{9,}$'
+          WHERE codigo_barras ~ '^NX[0-9]{7,}
         ),
         pending AS (
           SELECT id, ROW_NUMBER() OVER (ORDER BY created_at NULLS FIRST, id) AS row_num
@@ -2414,7 +2414,42 @@ async function startServer() {
         ),
         assigned AS (
           UPDATE shoe_products AS product
-          SET codigo_barras = 'NX' || LPAD((max_existing.last_value + pending.row_num)::TEXT, 9, '0')
+          SET codigo_barras = 'NX' || LPAD((max_existing.last_value + pending.row_num)::TEXT, 7, '0')
+          FROM pending CROSS JOIN max_existing
+          WHERE product.id = pending.id
+          RETURNING product.id, product.codigo_barras
+        )
+        SELECT COUNT(*)::INTEGER AS assigned_count FROM assigned
+      `;
+      const assigned = Number(rows[0]?.assigned_count || 0);
+      const remaining = await sql`
+        SELECT COUNT(*)::INTEGER AS count
+        FROM shoe_products
+        WHERE COALESCE(BTRIM(codigo_barras), '') = ''
+      `;
+      return res.json({
+        success: true,
+        assigned,
+        remaining: Number(remaining[0]?.count || 0),
+        format: 'CODE128',
+        prefix: 'NX',
+      });
+    } catch (error) {
+      logger.error('No se pudieron generar los códigos internos del inventario:', error);
+      return res.status(503).json({ success: false, error: 'No se pudieron asignar los códigos. No se confirmó ningún cambio.' });
+    }
+  });
+
+
+        ),
+        pending AS (
+          SELECT id, ROW_NUMBER() OVER (ORDER BY created_at NULLS FIRST, id) AS row_num
+          FROM shoe_products, lock
+          WHERE COALESCE(BTRIM(codigo_barras), '') = ''
+        ),
+        assigned AS (
+          UPDATE shoe_products AS product
+          SET codigo_barras = 'NX' || LPAD((max_existing.last_value + pending.row_num)::TEXT, 7, '0')
           FROM pending CROSS JOIN max_existing
           WHERE product.id = pending.id
           RETURNING product.id, product.codigo_barras
