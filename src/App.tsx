@@ -56,6 +56,9 @@ function AppContent() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const { userRole, currentUser, isAuthLoading, products, criticalStockProducts, logoutUserAction } = useStore();
   const isCompanyAdmin = companyRole === 'owner' || companyRole === 'admin';
+  // MAKD SHOP no utiliza el flujo de cobranza/supervisión de anaqueles.
+  // La restricción es de presentación y navegación para esta empresa únicamente.
+  const isMakdCompany = selectedCompanyName.toLowerCase().includes('makd');
   const isClinicStaff = isCompanyAdmin || companyRole === 'doctor';
   // Producción y trazabilidad solo corresponden a empresas que transforman/fabrican productos.
   const isManufacturingIndustry = companyIndustry === 'manufacturing' || companyIndustry === 'food_manufacturing';
@@ -63,15 +66,16 @@ function AppContent() {
   // Al entrar a una empresa, el servidor arma el ciclo de recordatorios aunque
   // el usuario no abra manualmente el módulo de cobranza.
   useEffect(() => {
-    if (!activeCompanyId || !['owner', 'admin', 'collector'].includes(companyRole)) return;
+    if (!activeCompanyId || isMakdCompany || !['owner', 'admin', 'collector'].includes(companyRole)) return;
     void fetch('/api/collections/tasks').catch(() => undefined);
-  }, [activeCompanyId, companyRole]);
+  }, [activeCompanyId, companyRole, isMakdCompany]);
   useEffect(() => {
     const syncRole = () => {
       setCompanyRole(localStorage.getItem('nexoss_active_company_role') || '');
       const industry = localStorage.getItem('nexoss_active_company_industry') || 'other';
       setCompanyIndustry(industry);
-      setActiveTab(localStorage.getItem('nexoss_active_company_role') === 'collector' ? 'collections' : industry === 'health' ? 'health' : 'pos');
+      const companyName = localStorage.getItem('nexoss_active_company_name') || '';
+      setActiveTab(localStorage.getItem('nexoss_active_company_role') === 'collector' && !companyName.toLowerCase().includes('makd') ? 'collections' : industry === 'health' ? 'health' : 'pos');
     };
     window.addEventListener('nexoss:company-selected', syncRole);
     return () => window.removeEventListener('nexoss:company-selected', syncRole);
@@ -99,7 +103,8 @@ function AppContent() {
     setSelectedCompanyName(localStorage.getItem('nexoss_active_company_name') || 'Empresa');
     setCompanyRole(localStorage.getItem('nexoss_active_company_role') || '');
     setCompanyIndustry(localStorage.getItem('nexoss_active_company_industry') || 'other');
-    setActiveTab(localStorage.getItem('nexoss_active_company_role') === 'collector' ? 'collections' : localStorage.getItem('nexoss_active_company_industry') === 'health' ? 'health' : 'pos');
+    const companyName = localStorage.getItem('nexoss_active_company_name') || '';
+    setActiveTab(localStorage.getItem('nexoss_active_company_role') === 'collector' && !companyName.toLowerCase().includes('makd') ? 'collections' : localStorage.getItem('nexoss_active_company_industry') === 'health' ? 'health' : 'pos');
   };
 
   return (
@@ -126,6 +131,7 @@ function AppContent() {
         companyRole={companyRole}
         isManufacturingIndustry={isManufacturingIndustry}
         companyName={selectedCompanyName}
+        isMakdCompany={isMakdCompany}
       />
 
       {/* Main Content Area */}
@@ -157,7 +163,7 @@ function AppContent() {
             {activeTab === 'conciliacion' && <BankReconciliationView />}
             {activeTab === 'contabilidad' && (companyIndustry === 'health' ? isCompanyAdmin : userRole === 'admin') && <AccountingManager />}
             {activeTab === 'admin' && isCompanyAdmin && <CompanyAdminPanel companyId={activeCompanyId} />}
-            {activeTab === 'collections' && <CollectionsPanel key={activeCompanyId} companyId={activeCompanyId} role={companyRole} />}
+            {activeTab === 'collections' && !isMakdCompany && <CollectionsPanel key={activeCompanyId} companyId={activeCompanyId} role={companyRole} />}
             {activeTab === 'firmaContable' && isCompanyAdmin && <AccountingFirmDashboard companyId={activeCompanyId} companyName={selectedCompanyName} onOpenBilling={() => setActiveTab('pos')} onOpenAccounting={() => setActiveTab('contabilidad')} />}
             {activeTab === 'fiscal' && <FiscalFolder key={activeCompanyId} companyId={activeCompanyId} companyName={selectedCompanyName} />}
             {activeTab === 'health' && companyIndustry === 'health' && isClinicStaff && <HealthWorkspace key={activeCompanyId} canManagePayments={isCompanyAdmin} canManageInventory={isCompanyAdmin} />}
