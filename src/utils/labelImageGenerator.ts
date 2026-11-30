@@ -146,8 +146,10 @@ export function renderLabelToCanvas(
   ctx.fillRect(0, 0, width, height);
 
   const priceBs = product.precio * options.exchangeRate;
-  // Prioriza el EAN/UPC escaneado y guardado; usa SKU solo como respaldo temporal.
-  const barcodeValue = (product.codigo_barras || product.sku || '').trim();
+  // El lector debe recibir el código de barras interno/EAN guardado, nunca el SKU.
+  // Si no existe codigo_barras, se deja la zona sin barras para evitar imprimir
+  // un código que el sistema no pueda resolver al escanearlo.
+  const barcodeValue = (product.codigo_barras || '').trim();
   const showSizes = options.showAvailableSizes !== false && options.availableSizes && options.availableSizes.length > 0;
   const availableSizesList = options.availableSizes || (product.talla ? [product.talla] : []);
 
@@ -222,11 +224,11 @@ export function renderLabelToCanvas(
       ctx.font = 'bold 14px monospace';
       ctx.fillText(fitText(ctx, barcodeValue, logicalWidth - margin * 2), centerX, 215);
     } else {
-      ctx.fillStyle = '#050505';
+      ctx.fillStyle = '#b91c1c';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.font = 'bold 18px monospace';
-      ctx.fillText(fitText(ctx, product.sku, logicalWidth - margin * 2), centerX, 170);
+      ctx.font = 'bold 18px sans-serif';
+      ctx.fillText('SIN CÓDIGO DE BARRAS', centerX, 170);
     }
 
     // El precio utiliza el mismo ancho visual del código de barras.
@@ -305,12 +307,17 @@ export function renderLabelToCanvas(
       curY += 28;
     }
 
-    if (options.showBarcode) {
+    if (options.showBarcode && barcodeValue) {
       drawBarcode(ctx, barcodeValue, width / 2, curY, width - 80, 48);
       ctx.fillStyle = '#0f172a';
       ctx.font = 'bold 15px monospace';
       ctx.textAlign = 'center';
       ctx.fillText(fitText(ctx, barcodeValue, width - 36), width / 2, curY + 54);
+    } else if (options.showBarcode) {
+      ctx.fillStyle = '#b91c1c';
+      ctx.font = 'bold 15px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('SIN CÓDIGO DE BARRAS', width / 2, curY + 20);
     } else {
       ctx.fillStyle = '#0f172a';
       ctx.font = 'bold 22px monospace';
