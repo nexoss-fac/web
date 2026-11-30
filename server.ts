@@ -2097,18 +2097,24 @@ async function startServer() {
   // Directorio universal: identidad compartida y notas privadas por empresa.
   // Secuencia interna Code 128 por empresa (esta conexión ya está limitada al tenant activo).
   // El UPSERT serializa asignaciones concurrentes y toma como referencia los códigos NX numéricos existentes.
+  // Secuencia interna Code 128 por empresa. getNeonSql() ya está limitado al tenant activo.
   const nextInternalBarcode = async (sql: any): Promise<string> => {
-    await sql`
-      CREATE TABLE IF NOT EXISTS nexoss_internal_barcode_counter (
-        counter_key TEXT PRIMARY KEY,
-        last_value BIGINT NOT NULL DEFAULT 0
-      )
-    `;
+    await sql`CREATE TABLE IF NOT EXISTS nexoss_internal_barcode_counter (counter_key TEXT PRIMARY KEY, last_value BIGINT NOT NULL DEFAULT 0)`;
     const rows = await sql`
       INSERT INTO nexoss_internal_barcode_counter (counter_key, last_value)
       SELECT 'inventory', COALESCE(MAX(SUBSTRING(codigo_barras FROM 3)::BIGINT), 0) + 1
-      FROM shoe_products
-      WHERE codigo_barras ~ '^NX[0-9]{7,}  app.get('/api/products', async (req, res) => {
+      FROM shoe_products WHERE codigo_barras ~ '^NX[0-9]{7,}$'
+      ON CONFLICT (counter_key) DO UPDATE SET last_value = GREATEST(
+        nexoss_internal_barcode_counter.last_value,
+        (SELECT COALESCE(MAX(SUBSTRING(codigo_barras FROM 3)::BIGINT), 0) FROM shoe_products WHERE codigo_barras ~ '^NX[0-9]{7,}$')
+      ) + 1
+      RETURNING last_value
+    `;
+    const value = Number(rows[0]?.last_value);
+    if (!Number.isSafeInteger(value) || value < 1) throw new Error('No se pudo reservar el siguiente código interno.');
+    return `NX${String(value).padStart(7, '0')}`;
+  };
+  app.get('/api/products', async (req, res) => {
     const sql = getNeonSql();
     if (sql) {
       try {
@@ -2415,7 +2421,6 @@ async function startServer() {
   app.post('/api/products/generate-internal-barcodes', adminOnly, async (_req, res) => {
     const sql = getNeonSql();
     if (!sql) return res.status(503).json({ success: false, error: 'No hay una base de datos operativa para esta empresa.' });
-
     try {
       await initDatabaseSchema();
       const rows = await sql`
@@ -2425,7 +2430,7 @@ async function startServer() {
         max_existing AS (
           SELECT COALESCE(MAX(SUBSTRING(codigo_barras FROM 3)::BIGINT), 0) AS last_value
           FROM shoe_products, lock
-          WHERE codigo_barras ~ '^NX[0-9]{7,}
+          WHERE codigo_barras ~ '^NX[0-9]{7,}$'
         ),
         pending AS (
           SELECT id, ROW_NUMBER() OVER (ORDER BY created_at NULLS FIRST, id) AS row_num
@@ -2442,24 +2447,13 @@ async function startServer() {
         SELECT COUNT(*)::INTEGER AS assigned_count FROM assigned
       `;
       const assigned = Number(rows[0]?.assigned_count || 0);
-      const remaining = await sql`
-        SELECT COUNT(*)::INTEGER AS count
-        FROM shoe_products
-        WHERE COALESCE(BTRIM(codigo_barras), '') = '' OR codigo_barras ~ '^NX-AUTO(-|$)'
-      `;
-      return res.json({
-        success: true,
-        assigned,
-        remaining: Number(remaining[0]?.count || 0),
-        format: 'CODE128',
-        prefix: 'NX',
-      });
+      const remaining = await sql`SELECT COUNT(*)::INTEGER AS count FROM shoe_products WHERE COALESCE(BTRIM(codigo_barras), '') = '' OR codigo_barras ~ '^NX-AUTO(-|$)'`;
+      return res.json({ success: true, assigned, remaining: Number(remaining[0]?.count || 0), format: 'CODE128', prefix: 'NX' });
     } catch (error) {
       logger.error('No se pudieron generar los códigos internos del inventario:', error);
       return res.status(503).json({ success: false, error: 'No se pudieron asignar los códigos. No se confirmó ningún cambio.' });
     }
   });
-
   // 5. Sales API (Neon or Local JSON persistence)
   registerSalesRoutes(app, {
     readServerStore, writeServerStore, readLocalSales, getNeonSql, normalizeSales, updateSale, voidSale,
