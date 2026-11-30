@@ -2292,7 +2292,7 @@ async function startServer() {
       }
     } else {
       let maxCode = finalProducts.reduce((max: number, item: any) => {
-        const match = String(item.codigo_barras || '').match(/^NX(\\d{7,})$/);
+        const match = String(item.codigo_barras || '').match(/^NX(\d{7,})$/);
         return match ? Math.max(max, Number(match[1])) : max;
       }, 0);
       productsToSave = products.map((incoming: any) => {
@@ -2425,7 +2425,2948 @@ async function startServer() {
         max_existing AS (
           SELECT COALESCE(MAX(SUBSTRING(codigo_barras FROM 3)::BIGINT), 0) AS last_value
           FROM shoe_products, lock
+          WHERE codigo_barras ~ '^NX[0-9]{7,}
+        ),
+        pending AS (
+          SELECT id, ROW_NUMBER() OVER (ORDER BY created_at NULLS FIRST, id) AS row_num
+          FROM shoe_products, lock
+          WHERE COALESCE(BTRIM(codigo_barras), '') = '' OR codigo_barras ~ '^NX-AUTO(-|$)'
+        ),
+        assigned AS (
+          UPDATE shoe_products AS product
+          SET codigo_barras = 'NX' || LPAD((max_existing.last_value + pending.row_num)::TEXT, 7, '0')
+          FROM pending CROSS JOIN max_existing
+          WHERE product.id = pending.id
+          RETURNING product.id, product.codigo_barras
+        )
+        SELECT COUNT(*)::INTEGER AS assigned_count FROM assigned
+      `;
+      const assigned = Number(rows[0]?.assigned_count || 0);
+      const remaining = await sql`
+        SELECT COUNT(*)::INTEGER AS count
+        FROM shoe_products
+        WHERE COALESCE(BTRIM(codigo_barras), '') = ''
+      `;
+      return res.json({
+        success: true,
+        assigned,
+        remaining: Number(remaining[0]?.count || 0),
+        format: 'CODE128',
+        prefix: 'NX',
+      });
+    } catch (error) {
+      logger.error('No se pudieron generar los códigos internos del inventario:', error);
+      return res.status(503).json({ success: false, error: 'No se pudieron asignar los códigos. No se confirmó ningún cambio.' });
+    }
+  });
+
+  // 5. Sales API (Neon or Local JSON persistence)
+  registerSalesRoutes(app, {
+    readServerStore, writeServerStore, readLocalSales, getNeonSql, normalizeSales, updateSale, voidSale,
+    onSaleRegistered: (sale) => notifyInBackground((company) => buildSaleNotice(sale, company)),
+    getCompanyProfile: async () => {
+      const tenant = tenantStorageContext.getStore();
+      if (!tenant) return null;
+      if (usePostgresControlPlane()) {
+        // La identidad fiscal/comercial es visible para los miembros autorizados de la empresa,
+        // no solo para administradores: también cajeros pueden enviar facturas.
+        const profile = await getPostgresControlPlane().getCompanyIdentity(tenant.companyId);
+        if (!profile) return null;
+        return {
+          legalName: profile.legalName, tradeName: profile.tradeName, taxId: profile.taxId,
+          address: profile.address, phone: profile.phone, email: profile.email,
+          mainBranchName: String(profile.workspace?.mainBranchName || ''), mainBranchAddress: String(profile.workspace?.mainBranchAddress || ''),
+        };
+      }
+      const company = PLATFORM_STORE.readState().companies.find((item) => item.id === tenant.companyId);
+      if (!company) return null;
+      return {
+        legalName: company.legalName, tradeName: company.tradeName, taxId: company.taxId,
+        address: company.address, phone: company.phone, email: company.email,
+        mainBranchName: String(company.workspace?.mainBranchName || ''), mainBranchAddress: String(company.workspace?.mainBranchAddress || ''),
+      };
+    },
+  });
+
+  registerCustomerOrderRoutes(app, { getNeonSql, adminOnly });
+
+  registerCollectionsRoutes(app, {
+    getNeonSql,
+    adminOnly,
+    isActiveCollector: async (companyId, uid, actorUid) => {
+      if (usePostgresControlPlane()) {
+        const result = await getPostgresControlPlane().listForIdentity({ uid: actorUid });
+        return result.managedMembers.some((member) => member.companyId === companyId && member.userId === uid && member.role === 'collector');
+      }
+      const state = PLATFORM_STORE.readState();
+      const user = state.users.find((item) => item.id === uid);
+      return Boolean(user && state.memberships.some((item) => item.companyId === companyId && item.userId === user.id && item.role === 'collector' && item.status === 'active'));
+    },
+  });
+
+  // Reserva atómica del siguiente correlativo de factura en la base del tenant.
+  // La secuencia evita que dos terminales de la misma empresa reciban el mismo número.
+  app.post('/api/invoices/next', async (req, res) => {
+    try {
+      const prefix = req.body?.prefix === 'MN' ? 'MN' : 'MK';
+      const numero = await getNextInvoiceNumber(prefix);
+      if (!numero) return res.status(503).json({ error: 'No se pudo reservar el número de factura en la base de datos de esta empresa.' });
+      return res.json({ numero_factura: numero });
+    } catch (error) {
+      logger.error('Error reservando número de factura:', error);
+      return res.status(503).json({ error: 'No se pudo reservar el siguiente número de factura.' });
+    }
+  });
+
+  // Lector independiente de facturas de compra: solo devuelve borradores revisables.
+  registerPurchaseInvoiceRoutes(app, adminOnly);
+
+  // Layaways API (Sistema de Apartados)
+  app.get('/api/layaways', async (req, res) => {
+    const sql = getNeonSql();
+    if (sql) {
+      try {
+        const layaways = await getLayawaysFromDb();
+        if (process.env.NODE_ENV === 'production' || (Array.isArray(layaways) && layaways.length > 0)) {
+          return res.json({ success: true, data: layaways, source: 'neon_postgres' });
+        }
+      } catch (err) {
+        logger.error('Error fetching layaways from Neon:', err);
+        if (process.env.NODE_ENV === 'production') return res.status(503).json({ success: false, error: 'No se pudieron cargar los apartados de esta empresa.' });
+      }
+    }
+    const store = await readServerStore();
+    res.json({ success: true, data: store.layaways || [], source: 'server_store' });
+  });
+
+  app.post('/api/layaways', async (req, res) => {
+    const layaway = req.body;
+    if (!layaway || !layaway.id) {
+      return res.status(400).json({ success: false, error: 'Datos de apartado inválidos' });
+    }
+    const store = await readServerStore();
+    if (!store.layaways) store.layaways = [];
+    const existingIndex = store.layaways.findIndex((item: any) => item.id === layaway.id);
+    if (existingIndex >= 0) {
+      store.layaways[existingIndex] = { ...store.layaways[existingIndex], ...layaway };
+    } else {
+      store.layaways.unshift(layaway);
+    }
+    const sql = getNeonSql();
+    if (sql) {
+      const saved = await saveLayawayToDb(layaway);
+      if (!saved) return res.status(503).json({ success: false, error: 'No se pudo guardar el apartado en Neon.' });
+    }
+    await writeServerStore(store);
+
+    res.json({ success: true, layaway });
+  });
+
+  app.put('/api/layaways/:id', async (req, res) => {
+    const { id } = req.params;
+    const updates = req.body;
+    const store = await readServerStore();
+    if (!store.layaways) store.layaways = [];
+    const sql = getNeonSql();
+    let existing = store.layaways.find((item: any) => item.id === id);
+    if (!existing && sql) existing = (await getLayawaysFromDb()).find((item: any) => item.id === id);
+    if (!existing) return res.status(404).json({ success: false, error: 'Apartado no encontrado' });
+    const updated = { ...existing, ...updates };
+    if (sql && !await saveLayawayToDb(updated)) {
+      return res.status(503).json({ success: false, error: 'No se pudo actualizar el apartado en Neon.' });
+    }
+    const index = store.layaways.findIndex((item: any) => item.id === id);
+    if (index >= 0) store.layaways[index] = updated;
+    else store.layaways.unshift(updated);
+    await writeServerStore(store);
+    return res.json({ success: true, layaway: updated });
+  });
+
+  app.delete('/api/layaways/:id', async (req, res) => {
+    const { id } = req.params;
+    const store = await readServerStore();
+    if (!store.layaways) store.layaways = [];
+    const sql = getNeonSql();
+    if (sql && !await deleteLayawayFromDb(id)) {
+      return res.status(503).json({ success: false, error: 'No se pudo eliminar el apartado de Neon.' });
+    }
+    store.layaways = store.layaways.filter((item: any) => item.id !== id);
+    await writeServerStore(store);
+
+    res.json({ success: true, id });
+  });
+
+  // Movements API
+  app.get('/api/movements', async (req, res) => {
+    const store = await readServerStore();
+    res.json({ success: true, data: store.movements });
+  });
+
+  app.post('/api/movements', async (req, res) => {
+    const m = req.body;
+    if (m && m.id) {
+      const store = await readServerStore();
+      store.movements.unshift(m);
+      await writeServerStore(store);
+    }
+    res.json({ success: true });
+  });
+
+  // Accounts API
+  app.get('/api/accounts', async (req, res) => {
+    const store = await readServerStore();
+    res.json({ success: true, data: store.accounts });
+  });
+
+  app.post('/api/accounts', async (req, res) => {
+    const { accounts } = req.body;
+    if (Array.isArray(accounts)) {
+      const store = await readServerStore();
+      store.accounts = accounts;
+      await writeServerStore(store);
+    }
+    res.json({ success: true });
+  });
+
+  // Cash Closures API
+  // Arqueo de caja: se guarda en Neon (base de datos compartida), NO en un
+  // archivo local. El disco del hosting es temporal y se borra en cada
+  // redespliegue, así que un archivo local perdería todos los cierres.
+  app.get('/api/closures', async (req, res) => {
+    try {
+      const closures = await getSalesClosures();
+      res.json({ success: true, data: closures });
+    } catch (err) {
+      logger.error('Error leyendo cierres de caja:', err);
+      res.status(503).json({ success: false, error: 'No se pudo leer el arqueo. Tus datos no se borraron.', data: [] });
+    }
+  });
+
+  app.post('/api/closures', async (req, res) => {
+    const closure = req.body;
+    if (!closure || !closure.id) {
+      return res.status(400).json({ success: false, error: 'Datos de cierre inválidos' });
+    }
+    try {
+      await initDatabaseSchema();
+      await addSalesClosure(closure);
+      res.json({ success: true, id: closure.id });
+    } catch (err) {
+      logger.error('Error guardando cierre de caja:', err);
+      res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Anular una venta con error (no se borra: queda marcada como 'anulada'
+  // y el stock vendido se devuelve al inventario)
+  // 6. BDV Payment Verification API
+  app.get('/api/bdv/status', (req, res) => {
+    const config = getBdvApiConfig();
+    res.json(config);
+  });
+
+  app.post('/api/bdv/verificar', async (req, res) => {
+    try {
+      const { referencia, telefono_origen, cedula_cliente, banco_origen, monto_bs, monto_usd, fecha } = req.body;
+      const result = await verifyBdvPayment({
+        referencia,
+        telefono_origen,
+        cedula_cliente,
+        banco_origen,
+        monto_bs,
+        monto_usd,
+        fecha,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.status(400).json({
+        aprobado: false,
+        mensaje: message,
+      });
+    }
+  });
+
+  app.get('/api/bdv/historial', (req, res) => {
+    res.json(getRecentVerifications());
+  });
+
+  // 7. Expenses API (Gastos Operativos & Finanzas de Fin de Mes)
+  app.get('/api/expenses', async (req, res) => {
+    const sql = getNeonSql();
+    if (!sql) {
+      return res.json({ source: 'local_fallback', data: [] });
+    }
+    try {
+      await initDatabaseSchema();
+      const rows = await sql`SELECT * FROM expenses ORDER BY fecha DESC, created_at DESC`;
+      res.json({ source: 'neon_postgres', data: normalizeExpenses(rows as any[]) });
+    } catch (err: unknown) {
+      logger.error('Error al obtener gastos de Neon:', err);
+      res.json({ source: 'local_fallback', error: String(err), data: [] });
+    }
+  });
+
+  app.post('/api/expenses', async (req, res) => {
+    const sql = getNeonSql();
+    const exp = req.body;
+    if (!sql) {
+      return res.json({ saved: false, message: 'DATABASE_URL no configurada en Neon' });
+    }
+    try {
+      await initDatabaseSchema();
+      const written = await sql`
+        INSERT INTO expenses (
+          id, fecha, categoria, descripcion, beneficiario, beneficiario_rif,
+          cuenta_origen, moneda, monto, tasa_cambio, monto_usd, monto_bs,
+          comprobante_ref, registrado_por, notas, foto_factura
+        ) VALUES (
+          ${exp.id}, ${exp.fecha}, ${exp.categoria}, ${exp.descripcion}, ${exp.beneficiario || ''}, ${exp.beneficiario_rif || null},
+          ${exp.cuenta_origen}, ${exp.moneda}, ${exp.monto}, ${exp.tasa_cambio}, ${exp.monto_usd}, ${exp.monto_bs},
+          ${exp.comprobante_ref || null}, ${exp.registrado_por || 'Admin'}, ${exp.notas || ''}, ${exp.foto_factura || null}
+        )
+        ON CONFLICT (id) DO UPDATE SET
+          fecha = EXCLUDED.fecha,
+          categoria = EXCLUDED.categoria,
+          descripcion = EXCLUDED.descripcion,
+          beneficiario = EXCLUDED.beneficiario,
+          beneficiario_rif = EXCLUDED.beneficiario_rif,
+          cuenta_origen = EXCLUDED.cuenta_origen,
+          moneda = EXCLUDED.moneda,
+          tasa_cambio = EXCLUDED.tasa_cambio,
+          monto = EXCLUDED.monto,
+          monto_usd = EXCLUDED.monto_usd,
+          monto_bs = EXCLUDED.monto_bs,
+          foto_factura = COALESCE(EXCLUDED.foto_factura, expenses.foto_factura)
+        RETURNING (xmax = 0) AS inserted;
+      `;
+      // xmax = 0 solo ocurre cuando la fila es nueva: reenviar o editar un gasto no vuelve a avisar.
+      const inserted = Boolean((written as any[])[0]?.inserted);
+      if (inserted) notifyInBackground((company) => buildExpenseNotice(exp, company));
+
+      // Los tributos pagados se contabilizan automáticamente con clasificación ISAE
+      // y subclasificación MM-YYYY, conservando datos de la operación y evitando duplicados.
+      let accounting: { saved: boolean; error?: string } | undefined;
+      if (String(exp.categoria || '').trim().toLocaleLowerCase('es') === 'tributos pagados') {
+        const fecha = String(exp.fecha || new Date().toISOString()).slice(0, 10);
+        const parts = fecha.split('-');
+        const subclasificacion = parts.length >= 2 ? `${parts[1]}-${parts[0]}` : new Date().toLocaleDateString('es-VE', { month: '2-digit', year: 'numeric' });
+        const tasa = Number(exp.tasa_cambio || 0);
+        const montoBs = Number(exp.monto_bs || 0);
+        const cuentaOrigen = String(exp.cuenta_origen || '').toLocaleLowerCase('es');
+        const cuentaPago = cuentaOrigen.includes('pago móvil') || cuentaOrigen.includes('pago movil')
+          ? 'Banco / Pago Móvil BDV'
+          : cuentaOrigen.includes('punto de venta') ? 'Banco / Punto de Venta'
+          : cuentaOrigen.includes('zelle') ? 'Banco / Zelle'
+          : cuentaOrigen.includes('efectivo') && String(exp.moneda).toUpperCase() === 'USD' ? 'Caja / Efectivo USD'
+          : cuentaOrigen.includes('efectivo') ? 'Caja / Efectivo Bs'
+          : String(exp.cuenta_origen || 'Cuenta de pago');
+        try {
+          await saveAccountingEntry({
+            id: `asi-gasto-${String(exp.id)}`,
+            fecha,
+            tipo: 'egreso',
+            origen: 'gasto',
+            origen_id: String(exp.id),
+            documento: String(exp.comprobante_ref || exp.id),
+            tipo_documento: 'COMPROBANTE DE PAGO',
+            sujeto: String(exp.beneficiario || ''),
+            rif: String(exp.beneficiario_rif || ''),
+            metodo_pago: String(exp.cuenta_origen || ''),
+            tasa_dolar: tasa,
+            observaciones: [
+              String(exp.descripcion || 'Tributos pagados'),
+              exp.notas ? `Notas: ${exp.notas}` : '',
+              exp.registrado_por ? `Registrado por: ${exp.registrado_por}` : '',
+            ].filter(Boolean).join(' · '),
+            lineas: [
+              { partida: 'Egresos', cuenta: 'Gastos', subcuenta: 'Tributos Pagados', clasificacion: 'ISAE', subclasificacion, moneda: 'Bs', debe: montoBs, haber: 0, debe_usd: tasa > 0 ? Number((montoBs / tasa).toFixed(2)) : Number(exp.monto_usd || 0), haber_usd: 0, venta_compra: 'Gasto' },
+              { partida: 'Activos', cuenta: cuentaPago, subcuenta: 'Medio de pago', clasificacion: 'ISAE', subclasificacion, moneda: 'Bs', debe: 0, haber: montoBs, debe_usd: 0, haber_usd: tasa > 0 ? Number((montoBs / tasa).toFixed(2)) : Number(exp.monto_usd || 0), venta_compra: 'Gasto' },
+            ],
+          });
+          accounting = { saved: true };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'No se pudo crear el asiento automático.';
+          logger.error('No se pudo contabilizar automáticamente el tributo pagado:', { expenseId: exp.id, message });
+          accounting = { saved: false, error: message };
+        }
+      }
+      res.json({ saved: true, id: exp.id, ...(accounting ? { accounting } : {}) });
+    } catch (err: unknown) {
+      logger.error('Error guardando gasto en Neon:', err);
+      res.status(500).json({ saved: false, error: String(err) });
+    }
+  });
+
+  // 7.1 Invoice & Receipt Scanner AI (Gemini Vision with Lite/Flash Fallbacks)
+  const handleReceiptScan = async (req: express.Request, res: express.Response) => {
+    try {
+      const { imageBase64, exchangeRate, historicalRates } = req.body || {};
+      if (!imageBase64 || typeof imageBase64 !== 'string') {
+        return res.status(400).json({
+          success: false,
+          error: 'Se requiere una imagen en formato Base64 de la factura o comprobante.',
+        });
+      }
+
+      const rate = Number(exchangeRate) > 0 ? Number(exchangeRate) : 1;
+      // Optimizar el PDF antes de enviarlo a Gemini; conservar el original
+      // si está firmado, no se puede comprimir o el resultado pesa más.
+      const pdfOptimization = await compressFiscalPdfDataUrl(imageBase64);
+      const documentForAi = pdfOptimization?.dataUrl || imageBase64;
+      if (pdfOptimization?.compressed) {
+        logger.info('[PDF] Factura optimizada antes de Gemini:', {
+          originalBytes: pdfOptimization.originalBytes,
+          optimizedBytes: pdfOptimization.storedBytes,
+        });
+      }
+      const result = await analyzeReceiptImage(documentForAi, rate, historicalRates);
+      res.json(result);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error('[API scan-receipt error]:', msg);
+
+      let cleanError = msg;
+      const transientAiFailure = /503|high demand|UNAVAILABLE|429|RESOURCE_EXHAUSTED|fetch failed|ECONNRESET|ETIMEDOUT|timeout|socket|network/i.test(msg);
+      if (transientAiFailure) {
+        cleanError = 'El servicio de IA está temporalmente ocupado o perdió la conexión. La foto se conserva; vuelve a intentar o completa los datos manualmente.';
+        res.setHeader('Retry-After', '3');
+      }
+
+      // 503 comunica una indisponibilidad temporal real; no convertirla en 500
+      // evita que el cliente trate la saturación del proveedor como error interno.
+      res.status(transientAiFailure ? 503 : 500).json({
+        success: false,
+        error: cleanError,
+        retryable: transientAiFailure,
+      });
+    }
+  };
+
+  app.post('/api/expenses/scan-receipt', handleReceiptScan);
+  app.post('/api/ai/scan-receipt', handleReceiptScan);
+
+  // 7.2 Lector inteligente de comprobantes y efectivo para compra/venta de divisas.
+  app.post('/api/currency/scan-evidence', async (req, res) => {
+    try {
+      const { imageBase64, operation, currentRate } = req.body || {};
+      if (!imageBase64 || typeof imageBase64 !== 'string') {
+        return res.status(400).json({ success: false, error: 'Adjunta una foto o captura de la operación.' });
+      }
+      if (operation !== 'compra' && operation !== 'venta') {
+        return res.status(400).json({ success: false, error: 'Tipo de operación no válido.' });
+      }
+      const pdfOptimization = await compressFiscalPdfDataUrl(imageBase64);
+      const documentForAi = pdfOptimization?.dataUrl || imageBase64;
+      if (pdfOptimization?.compressed) {
+        logger.info('[PDF] Evidencia de divisas optimizada:', {
+          originalBytes: pdfOptimization.originalBytes,
+          optimizedBytes: pdfOptimization.storedBytes,
+        });
+      }
+      const result = await analyzeCurrencyOperation(documentForAi, operation, Number(currentRate) || 0);
+      return res.json(result);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      logger.error('[API currency scan error]:', message);
+      const retryable = /503|high demand|UNAVAILABLE|429|RESOURCE_EXHAUSTED|DEADLINE_EXCEEDED|deadline expired|fetch failed|ECONNRESET|ETIMEDOUT|timeout|socket|network/i.test(message);
+      return res.status(retryable ? 503 : 500).json({
+        success: false,
+        retryable,
+        error: retryable
+          ? 'Gemini está temporalmente ocupado o tardó demasiado. La evidencia se conserva; vuelve a intentar.'
+          : message,
+      });
+    }
+  });
+
+
+  app.delete('/api/expenses/:id', async (req, res) => {
+    const sql = getNeonSql();
+    const { id } = req.params;
+    if (!sql) {
+      return res.json({ deleted: false, message: 'DATABASE_URL no configurada' });
+    }
+    try {
+      await sql`DELETE FROM expenses WHERE id = ${id}`;
+      res.json({ deleted: true });
+    } catch (err: unknown) {
+      res.status(500).json({ deleted: false, error: String(err) });
+    }
+  });
+
+  // 8. Neon Database Explorer API (Para ver tablas e información previa de conciliación en Neon)
+  app.get('/api/db/tables', async (req, res) => {
+    try {
+      const tables = await getNeonTables();
+      res.json({ success: true, tables });
+    } catch (err: unknown) {
+      res.status(500).json({ success: false, error: String(err) });
+    }
+  });
+
+  app.get('/api/db/table-data', async (req, res) => {
+    const tableName = req.query.table as string;
+    const limit = Number(req.query.limit || 50);
+    if (!tableName) {
+      return res.status(400).json({ success: false, error: 'Parámetro table requerido' });
+    }
+    try {
+      const data = await getNeonTableData(tableName, limit);
+      res.json({ success: true, ...data });
+    } catch (err: unknown) {
+      res.status(500).json({ success: false, error: String(err) });
+    }
+  });
+
+  // 9. Bank Reconciliations API (Conciliación Bancaria con Neon)
+  app.get('/api/bank-reconciliations', async (req, res) => {
+    const sql = getNeonSql();
+    if (!sql) {
+      return res.json({ source: 'local_fallback', data: [] });
+    }
+    try {
+      await initDatabaseSchema();
+      const rows = await sql`SELECT * FROM bank_reconciliations ORDER BY fecha DESC, created_at DESC`;
+      res.json({ source: 'neon_postgres', data: normalizeBankReconciliations(rows as any[]) });
+    } catch (err: unknown) {
+      res.json({ source: 'local_fallback', error: String(err), data: [] });
+    }
+  });
+
+  app.post('/api/bank-reconciliations', async (req, res) => {
+    const sql = getNeonSql();
+    const item = req.body;
+    if (!sql) {
+      return res.json({ saved: false, message: 'DATABASE_URL no configurada' });
+    }
+    try {
+      await initDatabaseSchema();
+      await sql`
+        INSERT INTO bank_reconciliations (
+          id, fecha, banco, tipo, referencia, descripcion,
+          monto_bs, monto_usd, estado_conciliacion, vinculado_tipo, vinculado_id, notas
+        ) VALUES (
+          ${item.id}, ${item.fecha}, ${item.banco}, ${item.tipo}, ${item.referencia}, ${item.descripcion},
+          ${item.monto_bs}, ${item.monto_usd || null}, ${item.estado_conciliacion || 'pendiente'},
+          ${item.vinculado_tipo || null}, ${item.vinculado_id || null}, ${item.notas || ''}
+        )
+        ON CONFLICT (id) DO UPDATE SET
+          estado_conciliacion = EXCLUDED.estado_conciliacion,
+          vinculado_tipo = EXCLUDED.vinculado_tipo,
+          vinculado_id = EXCLUDED.vinculado_id,
+          notas = EXCLUDED.notas;
+      `;
+      res.json({ saved: true, id: item.id });
+    } catch (err: unknown) {
+      res.status(500).json({ saved: false, error: String(err) });
+    }
+  });
+
+  app.put('/api/bank-reconciliations/:id', async (req, res) => {
+    const sql = getNeonSql();
+    const { id } = req.params;
+    const { estado_conciliacion, notas, vinculado_tipo, vinculado_id } = req.body;
+    if (!sql) {
+      return res.json({ updated: false, message: 'DATABASE_URL no configurada' });
+    }
+    try {
+      await sql`
+        UPDATE bank_reconciliations
+        SET 
+          estado_conciliacion = COALESCE(${estado_conciliacion}, estado_conciliacion),
+          notas = COALESCE(${notas}, notas),
+          vinculado_tipo = COALESCE(${vinculado_tipo}, vinculado_tipo),
+          vinculado_id = COALESCE(${vinculado_id}, vinculado_id)
+        WHERE id = ${id};
+      `;
+      res.json({ updated: true });
+    } catch (err: unknown) {
+      res.status(500).json({ updated: false, error: String(err) });
+    }
+  });
+
+  // 10. Gemini AI Shoe Image Recognition & Merchandising API
+  const handleShoeAnalysis = async (req: express.Request, res: express.Response) => {
+    const requestStartedAt = Date.now();
+    // Log request metadata only; never log the image or API key.
+    logger.info(`[API analyze-product] Solicitud recibida: method=${req.method}, contentLength=${req.headers['content-length'] || 'unknown'}.`);
+    // Enable CORS & Preflight headers
+    res.header('Access-Control-Allow-Origin', req.headers.origin || '*');
+    res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, Accept');
+    res.header('Access-Control-Allow-Credentials', 'true');
+
+    if (req.method === 'OPTIONS') {
+      return res.status(200).end();
+    }
+
+    try {
+      const { imageBase64, userHint, industry } = req.body || {};
+      if (!imageBase64 || typeof imageBase64 !== 'string') {
+        return res.status(400).json({
+          success: false,
+          error: 'Se requiere una imagen en formato Base64 para analizar el producto.',
+        });
+      }
+
+      const analysis = await analyzeProductImage(imageBase64, userHint, typeof industry === 'string' ? industry.slice(0, 120) : 'comercio general');
+
+      // Response universal para inventarios de cualquier industria.
+      logger.info(`[API analyze-product] Respuesta lista en ${Date.now() - requestStartedAt} ms; modelo=${analysis.modelo_ia_usado}.`);
+      res.json({ ...analysis, marcaModelo: [analysis.marca, analysis.modelo].filter(Boolean).join(' '), estiloCategoria: analysis.tipo, colores: analysis.color, materiales: analysis.material, tituloComercial: analysis.nombre, descripcionTienda: analysis.descripcion_comercial });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error(`[API analyze-product error] tras ${Date.now() - requestStartedAt} ms:`, msg);
+      res.status(500).json({
+        success: false,
+        error: msg,
+      });
+    }
+  };
+
+  // Support multiple endpoint paths and any HTTP verb to ensure maximum compatibility
+  app.all('/api/ai/analyze-product', handleShoeAnalysis);
+  // Legacy aliases kept for older app versions; the analyzer is now universal.
+  app.all('/api/ai/analyze-shoe', handleShoeAnalysis);
+  app.all('/api/analyze-shoe', handleShoeAnalysis);
+  app.all('/api/shoe-ai', handleShoeAnalysis);
+  app.all('/api/ai/shoe', handleShoeAnalysis);
+
+  // 10. Catálogo local; publicación externa desactivada.
+  // Contabilidad local: evita enviar la petición al fallback HTML de Vite y
+  // mantiene los asientos en el mismo almacén local de la demostración.
+  app.get('/api/accounting', async (req, res) => {
+    // En el modo multiempresa con Neon, el contexto autorizado resuelve la BD
+    // propia del tenant. No leer el JSON local para una empresa conectada a Neon.
+    if (getNeonSql()) {
+      try {
+        const start = String(req.query.start || '') || undefined;
+        const end = String(req.query.end || '') || undefined;
+        const data = await getAccountingLedger(start, end);
+        return res.json({ source: 'neon_postgres', data });
+      } catch (error) {
+        logger.error('Error al consultar contabilidad en Neon:', error);
+        return res.status(503).json({ error: 'No se pudieron cargar los datos contables de esta empresa.' });
+      }
+    }
+    const state = await readServerStore();
+    const start = String(req.query.start || '');
+    const end = String(req.query.end || '');
+    const entries = (state.accountingEntries || []).filter((entry: any) => {
+      const date = String(entry.fecha || '').slice(0, 10);
+      return (!start || date >= start) && (!end || date <= end);
+    }).sort((a: any, b: any) => String(b.fecha || '').localeCompare(String(a.fecha || '')));
+    const ledgerMap = new Map<string, any>();
+    for (const entry of entries) {
+      for (const line of Array.isArray(entry.lineas) ? entry.lineas : []) {
+        const cuenta = String(line.cuenta || 'Sin cuenta');
+        const item = ledgerMap.get(cuenta) || { cuenta, debe: 0, haber: 0, movimientos: [] };
+        const debe = Number(line.debe || 0) * (String(line.moneda || 'Bs').toLowerCase() === 'usd' ? Number(entry.tasa_dolar || 0) : 1);
+        const haber = Number(line.haber || 0) * (String(line.moneda || 'Bs').toLowerCase() === 'usd' ? Number(entry.tasa_dolar || 0) : 1);
+        item.debe = addMoney(item.debe, debe);
+        item.haber = addMoney(item.haber, haber);
+        item.movimientos.push({ ...line, debe, haber, fecha: entry.fecha, documento: entry.documento, numero_asiento: entry.numero_asiento, origen: entry.origen, entry });
+        ledgerMap.set(cuenta, item);
+      }
+    }
+    const ledger = Array.from(ledgerMap.values()).map((item) => ({ ...item, saldo: subtractMoney(item.debe, item.haber) }));
+    res.json({ source: 'local_demo', data: { entries, ledger } });
+  });
+
+  app.post('/api/accounting/journal', async (req, res) => {
+    if (getNeonSql()) {
+      try {
+        const result = await saveAccountingEntry(req.body || {});
+        return res.json({ source: 'neon_postgres', data: result });
+      } catch (error) {
+        return res.status(400).json({ error: error instanceof Error ? error.message : 'No se pudo guardar el asiento.' });
+      }
+    }
+    const state = await readServerStore();
+    const entry = req.body || {};
+    const lines = Array.isArray(entry.lineas) ? entry.lineas : [];
+    const rate = Number(entry.tasa_dolar || 0);
+    const totalDebe = lines.reduce((sum: number, line: any) => addMoney(sum, Number(line.debe || 0) * (String(line.moneda || 'Bs').toLowerCase() === 'usd' ? rate : 1)), 0);
+    const totalHaber = lines.reduce((sum: number, line: any) => addMoney(sum, Number(line.haber || 0) * (String(line.moneda || 'Bs').toLowerCase() === 'usd' ? rate : 1)), 0);
+    if (!lines.length || Math.abs(totalDebe - totalHaber) > 0.01) {
+      return res.status(400).json({ error: 'El asiento debe estar cuadrado: Debe = Haber.' });
+    }
+    const entries = state.accountingEntries || [];
+    const existing = entry.id ? entries.find((item: any) => String(item.id) === String(entry.id)) : null;
+    const sequence = entries.reduce((max: number, item: any) => Math.max(max, Number(String(item.numero_asiento || '').replace(/^AS-/, '')) || 0), 0) + (existing ? 0 : 1);
+    const saved = {
+      ...entry,
+      id: String(existing?.id || entry.id || `asi-${Date.now()}`),
+      numero_asiento: String(existing?.numero_asiento || entry.numero_asiento || `AS-${String(sequence).padStart(6, '0')}`),
+      tipo: entry.tipo || 'manual',
+      origen: entry.origen || 'manual',
+      fecha: entry.fecha || new Date().toISOString(),
+      lineas: lines,
+      total_debe: totalDebe,
+      total_haber: totalHaber,
+    };
+    state.accountingEntries = existing
+      ? entries.map((item: any) => String(item.id) === saved.id ? saved : item)
+      : [...entries, saved];
+    await writeServerStore(state);
+    res.json({ source: 'local_demo', data: { id: saved.id, numeroAsiento: saved.numero_asiento, totalDebe, totalHaber } });
+  });
+
+  app.delete('/api/accounting/journal/:id', async (req, res) => {
+    if (getNeonSql()) {
+      try {
+        await deleteAccountingEntry(req.params.id);
+        return res.json({ ok: true });
+      } catch (error) {
+        logger.error('Error al eliminar asiento contable en Neon:', error);
+        return res.status(503).json({ error: 'No se pudo eliminar el asiento contable.' });
+      }
+    }
+    const state = await readServerStore();
+    const entries = state.accountingEntries || [];
+    const remaining = entries.filter((entry: any) => String(entry.id) !== String(req.params.id));
+    if (remaining.length === entries.length) return res.status(404).json({ error: 'No se encontró el asiento contable.' });
+    state.accountingEntries = remaining;
+    await writeServerStore(state);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/catalog/products', async (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+
+    const sql = getNeonSql();
+    if (sql) {
+      try {
+        const rows = await sql`SELECT * FROM shoe_products WHERE stock > 0 ORDER BY nombre ASC`;
+        const products = normalizeProducts(rows as any[]);
+        return res.json({
+          success: true,
+          count: products.length,
+          actualizado: new Date().toISOString(),
+          products,
+        });
+      } catch (err) {
+        logger.error('Error obteniendo productos de Neon para catálogo:', err);
+        if (process.env.NODE_ENV === 'production') return res.status(503).json({ success: false, error: 'No se pudo cargar el catálogo de esta empresa desde Neon.' });
+      }
+    }
+    const localProducts = (await readLocalProducts()).filter((p) => Number(p.stock) > 0);
+    res.json({ success: true, count: localProducts.length, products: localProducts });
+  });
+
+  app.post('/api/catalog/sync-github', (_req, res) => {
+    res.status(503).json({ success: false, error: 'La publicación en GitHub está desactivada en NEXOSS local.' });
+  });
+
+  app.use((req, res, next) => {
+    if (/^\/cartelera\/[0-9a-f-]{36}\/[0-9a-f]{64}\/?$/i.test(req.path)) {
+      res.set({
+        'Cache-Control': 'no-store, max-age=0',
+        'X-Robots-Tag': 'noindex, nofollow, noarchive',
+        'Referrer-Policy': 'no-referrer',
+      });
+    }
+    next();
+  });
+
+  // Never let an unknown API endpoint fall through to the SPA's index.html.
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'Ruta API no encontrada.' }));
+  app.use('/api', (err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    logger.error('Error no controlado en la API:', err);
+    if (res.headersSent) return next(err);
+    // Mensaje genérico: el detalle interno queda solo en el log.
+    return res.status(500).json({ error: 'No se pudo completar la operación. Revisa el registro del servidor.' });
+  });
+
+  // 11. Vite Middleware for Development / Static serving for Production
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        // Estas carpetas no forman parte de la pantalla: sin ignorarlas, guardar la carpeta fiscal
+        // o una venta (server/data) recargaba la página en pleno trabajo.
+        watch: { ignored: ['**/server/**', '**/emulator-data/**', '**/docs/**', '**/tests/**', '**/*.test.ts', '**/*.md'] },
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.join(process.cwd(), 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  const HOST = process.env.RENDER ? '0.0.0.0' : '127.0.0.1';
+  if (usePostgresControlPlane()) {
+    void retryTenantDatabaseProvisioning();
+    const provisioningTimer = setInterval(() => void retryTenantDatabaseProvisioning(), 30_000);
+    provisioningTimer.unref();
+  }
+  app.listen(PORT, HOST, () => {
+    logger.info(`NEXOSS iniciado en http://${HOST}:${PORT}`);
+  });
+}
+
+startServer();
+
+      ON CONFLICT (counter_key) DO UPDATE
+      SET last_value = GREATEST(
+        nexoss_internal_barcode_counter.last_value,
+        (SELECT COALESCE(MAX(SUBSTRING(codigo_barras FROM 3)::BIGINT), 0)
+         FROM shoe_products WHERE codigo_barras ~ '^NX[0-9]{7,}  app.get('/api/products', async (req, res) => {
+    const sql = getNeonSql();
+    if (sql) {
+      try {
+        const rows = await sql`SELECT * FROM shoe_products ORDER BY nombre ASC`;
+        // Recupera clasificaciones originales guardadas en el estado del espacio de trabajo por versiones anteriores.
+        const workspace = await readServerStore();
+        const workspaceProducts = new Map((workspace.products || []).map((product: any) => [String(product.id), product]));
+        const normalized = normalizeProducts(rows as any[]).map((row: any) => {
+          const saved = workspaceProducts.get(String(row.id)) as any;
+          return saved?.clasificacion_inventario
+            ? { ...row, clasificacion_inventario: saved.clasificacion_inventario }
+            : { ...row, clasificacion_inventario: row.clasificacion_inventario || 'Mercancía' };
+        });
+        return res.json({ source: 'neon_postgres', data: normalized });
+      } catch (err) {
+        logger.error('Neon products fetch error, using local fallback:', err);
+        if (process.env.NODE_ENV === 'production') return res.status(503).json({ error: 'No se pudieron cargar los productos de esta empresa desde Neon.' });
+      }
+    }
+    const local = await readLocalProducts();
+    res.json({ source: 'local_file', data: local });
+  });
+
+  app.post('/api/products', async (req, res) => {
+    const p = req.body;
+    if (!p || !p.id) {
+      return res.status(400).json({ saved: false, error: 'Datos de producto inválidos' });
+    }
+
+    // Keep the workspace copy in step after Neon accepts the product.
+    const store = await readServerStore();
+    const existingIndex = store.products.findIndex((item: any) => item.id === p.id);
+    if (existingIndex >= 0) {
+      store.products[existingIndex] = { ...store.products[existingIndex], ...p };
+    } else {
+      store.products.unshift(p);
+    }
+    const sql = getNeonSql();
+    if (sql) {
+      try {
+        await sql`
+          INSERT INTO shoe_products (
+            id, nombre, marca, modelo, color, genero, categoria, clasificacion_inventario,
+            talla, sku, precio, costo, stock, stock_minimo, stock_maximo,
+            imagen_url, ubicacion, descripcion, es_original, codigo_barras
+          ) VALUES (
+            ${p.id}, ${p.nombre}, ${p.marca}, ${p.modelo || ''}, ${p.color || ''},
+            ${p.genero || 'Unisex'}, ${p.categoria || 'Casual'}, ${p.clasificacion_inventario || 'Mercancía'}, ${p.talla}, ${p.sku},
+            ${p.precio}, ${p.costo}, ${p.stock}, ${p.stock_minimo || 3}, ${p.stock_maximo || 30},
+            ${p.imagen_url || p.imagen || null}, ${p.ubicacion || 'Almacén'}, ${p.descripcion || ''},
+            ${p.es_original !== false}, ${p.codigo_barras || null}
+          )
+          ON CONFLICT (id) DO UPDATE SET
+            nombre = EXCLUDED.nombre,
+            marca = EXCLUDED.marca,
+            modelo = EXCLUDED.modelo,
+            color = EXCLUDED.color,
+            genero = EXCLUDED.genero,
+            categoria = EXCLUDED.categoria,
+            clasificacion_inventario = EXCLUDED.clasificacion_inventario,
+            talla = EXCLUDED.talla,
+            sku = EXCLUDED.sku,
+            precio = EXCLUDED.precio,
+            costo = EXCLUDED.costo,
+            stock = EXCLUDED.stock,
+            stock_minimo = EXCLUDED.stock_minimo,
+            stock_maximo = EXCLUDED.stock_maximo,
+            imagen_url = EXCLUDED.imagen_url,
+            ubicacion = EXCLUDED.ubicacion,
+            descripcion = EXCLUDED.descripcion,
+            es_original = EXCLUDED.es_original,
+            codigo_barras = EXCLUDED.codigo_barras;
+        `;
+      } catch (err: unknown) {
+        // Antes este error solo se registraba en el log del servidor y se le
+        // respondía "guardado" al navegador de todas formas. Eso hacía que un
+        // cambio de talla/precio pareciera guardarse pero en realidad nunca
+        // llegara a Neon, y volviera al valor anterior en la siguiente
+        // sincronización. Ahora se informa el fallo de verdad.
+        logger.error('Error saving product to Neon:', err);
+        return res.status(500).json({
+          saved: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    await writeServerStore(store);
+
+    res.json({ saved: true, id: p.id, product: p });
+  });
+
+  // Delete product API
+  app.delete('/api/products/:id', async (req, res) => {
+    const { id } = req.params;
+    const store = await readServerStore();
+    const sql = getNeonSql();
+    if (sql) {
+      try {
+        await sql`DELETE FROM shoe_products WHERE id = ${id}`;
+      } catch (err) {
+        logger.error('Error deleting product from Neon:', err);
+        return res.status(503).json({ success: false, error: 'No se pudo eliminar el producto de Neon.' });
+      }
+    }
+
+    store.products = store.products.filter((item: any) => item.id !== id);
+    await writeServerStore(store);
+
+    res.json({ success: true, id });
+  });
+
+  // Bulk products import API
+  app.post('/api/products/bulk', async (req, res) => {
+    const { products, replaceExisting } = req.body;
+    if (!Array.isArray(products)) {
+      return res.status(400).json({ success: false, error: 'Se esperaba un arreglo de productos' });
+    }
+
+    let finalProducts: any[] = [];
+    if (replaceExisting) {
+      finalProducts = products;
+    } else {
+      const current = await readLocalProducts();
+      const existingMap = new Map(current.map((item: any) => [item.id, item]));
+      products.forEach((p: any) => {
+        existingMap.set(p.id, p);
+      });
+      finalProducts = Array.from(existingMap.values());
+    }
+    const sql = getNeonSql();
+    if (sql) {
+      try {
+        await initDatabaseSchema();
+        const statements: any[] = [];
+        if (replaceExisting) statements.push(sql`DELETE FROM shoe_products`);
+        for (const p of products) {
+          statements.push(sql`
+            INSERT INTO shoe_products (
+              id, nombre, marca, modelo, color, genero, categoria, clasificacion_inventario,
+              talla, sku, precio, costo, stock, stock_minimo, stock_maximo,
+              imagen_url, ubicacion, descripcion, codigo_barras
+            ) VALUES (
+              ${p.id}, ${p.nombre}, ${p.marca}, ${p.modelo || ''}, ${p.color || ''},
+              ${p.genero || 'Unisex'}, ${p.categoria || 'Casual'}, ${p.clasificacion_inventario || 'Mercancía'}, ${p.talla}, ${p.sku},
+              ${p.precio}, ${p.costo}, ${p.stock}, ${p.stock_minimo || 3}, ${p.stock_maximo || 30},
+              ${p.imagen_url || p.imagen || null}, ${p.ubicacion || 'Almacén'}, ${p.descripcion || ''}, ${p.codigo_barras || null}
+            )
+            ON CONFLICT (id) DO UPDATE SET
+              stock = EXCLUDED.stock,
+              precio = EXCLUDED.precio,
+              costo = EXCLUDED.costo,
+              clasificacion_inventario = EXCLUDED.clasificacion_inventario,
+              nombre = EXCLUDED.nombre,
+              codigo_barras = EXCLUDED.codigo_barras;
+          `);
+        }
+        if (statements.length) await sql.transaction(statements);
+      } catch (err) {
+        logger.error('Error in bulk Neon insert:', err);
+        return res.status(503).json({ success: false, error: 'No se pudo guardar la importación de productos en Neon.' });
+      }
+    }
+
+    await writeLocalProducts(finalProducts);
+
+    res.json({ success: true, count: products.length, total: finalProducts.length });
+  });
+
+  // Identificación de productos por EAN/UPC/GTIN. La consulta se hace desde el servidor
+  // para no exponer servicios externos al navegador ni sobrescribir datos del fabricante.
+  app.get('/api/products/lookup-barcode', adminOnly, async (req, res) => {
+    const code = String(req.query.code || '').replace(/\s+/g, '');
+    if (!/^(?:\d{8}|\d{12,14})$/.test(code)) {
+      return res.status(400).json({ success: false, error: 'Introduce un EAN-8, UPC-A, EAN-13 o GTIN-14 válido.' });
+    }
+
+    try {
+      const cached = productBarcodeLookupCache.get(code);
+      if (cached && cached.expiresAt > Date.now()) return res.json(cached.payload);
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 9000);
+      let response: Response;
+      try {
+        response = await fetch(`https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(code)}`, {
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+
+      if (response.status === 404) {
+        return res.status(404).json({ success: false, found: false, error: 'No encontramos una ficha para este código. Puedes completar los datos con la fotografía.' });
+      }
+      if (response.status === 429) {
+        const providerError = await response.json().catch(() => ({})) as { code?: unknown; message?: unknown };
+        const providerCode = typeof providerError.code === 'string' ? providerError.code : '';
+        const remaining = response.headers.get('X-RateLimit-Remaining');
+        const reset = response.headers.get('X-RateLimit-Reset');
+        const retryAfter = response.headers.get('Retry-After');
+        const resetAt = reset && Number.isFinite(Number(reset))
+          ? new Date(Number(reset) * 1000).toISOString()
+          : null;
+        const limitType = providerCode === 'TOO_FAST'
+          ? 'burst'
+          : providerCode === 'EXCEED_LIMIT' || remaining === '0'
+            ? 'daily'
+            : 'unknown';
+        logger.warn('[Barcode lookup] UPCitemdb aplicó un límite externo:', {
+          providerCode: providerCode || 'HTTP_TOO_MANY_REQUESTS',
+          limitType,
+          remaining,
+          resetAt,
+          retryAfter,
+        });
+        const message = limitType === 'burst'
+          ? 'El catálogo externo está limitando temporalmente las consultas por frecuencia. Espera un momento y vuelve a intentarlo. Tu código original se conserva.'
+          : limitType === 'daily'
+            ? 'El proveedor del catálogo agotó su cuota gratuita compartida por IP. No significa que hayas agotado búsquedas en NEXOSS. Tu código original se conserva; podrás reintentar cuando se restablezca la cuota.'
+            : 'El catálogo externo rechazó temporalmente la consulta por límite de uso. No es un límite de búsquedas de tu inventario. Tu código original se conserva; intenta más tarde.';
+        return res.status(429).json({
+          success: false,
+          error: message,
+          provider: 'UPCitemdb',
+          limitType,
+          ...(resetAt ? { resetAt } : {}),
+          ...(retryAfter ? { retryAfterSeconds: Number(retryAfter) || undefined } : {}),
+        });
+      }
+      if (!response.ok) {
+        return res.status(502).json({ success: false, error: 'El catálogo externo no está disponible en este momento.' });
+      }
+
+      const payload = await response.json() as { code?: string; items?: Array<Record<string, unknown>> };
+      const item = Array.isArray(payload.items) ? payload.items[0] : undefined;
+      if (!item) return res.status(404).json({ success: false, found: false, error: 'El código no tiene una ficha de producto disponible.' });
+
+      const result = {
+        success: true,
+        found: true,
+        source: 'UPCitemdb',
+        barcode: code,
+        product: {
+          title: typeof item.title === 'string' ? item.title : '',
+          brand: typeof item.brand === 'string' ? item.brand : '',
+          model: typeof item.model === 'string' ? item.model : '',
+          category: typeof item.category === 'string' ? item.category : '',
+          description: typeof item.description === 'string' ? item.description : '',
+          images: Array.isArray(item.images) ? item.images.filter((value): value is string => typeof value === 'string' && (value.startsWith('https://') || value.startsWith('http://'))).slice(0, 5) : [],
+          ean: typeof item.ean === 'string' ? item.ean : '',
+          upc: typeof item.upc === 'string' ? item.upc : '',
+          gtin: typeof item.gtin === 'string' ? item.gtin : '',
+        },
+      };
+      productBarcodeLookupCache.set(code, { expiresAt: Date.now() + 24 * 60 * 60 * 1000, payload: result });
+      return res.json(result);
+    } catch (error) {
+      logger.warn('No se pudo consultar el catálogo por EAN/UPC:', error instanceof Error ? error.message : String(error));
+      return res.status(502).json({ success: false, error: 'No se pudo conectar con el catálogo de códigos. El código escaneado permanece en la ficha.' });
+    }
+  });
+
+  // Asignación masiva de códigos internos Code 128 para productos sin EAN/UPC.
+  // La operación se ejecuta dentro de la conexión del tenant ya autenticado,
+  // requiere rol propietario/administrador y conserva todos los códigos existentes.
+  app.post('/api/products/generate-internal-barcodes', adminOnly, async (_req, res) => {
+    const sql = getNeonSql();
+    if (!sql) return res.status(503).json({ success: false, error: 'No hay una base de datos operativa para esta empresa.' });
+
+    try {
+      await initDatabaseSchema();
+      const rows = await sql`
+        WITH lock AS MATERIALIZED (
+          SELECT pg_advisory_xact_lock(hashtext('nexoss:inventory:code128'))
+        ),
+        max_existing AS (
+          SELECT COALESCE(MAX(SUBSTRING(codigo_barras FROM 3)::BIGINT), 0) AS last_value
+          FROM shoe_products, lock
           WHERE codigo_barras ~ '^NX[0-9]{9,}$'
+        ),
+        pending AS (
+          SELECT id, ROW_NUMBER() OVER (ORDER BY created_at NULLS FIRST, id) AS row_num
+          FROM shoe_products, lock
+          WHERE COALESCE(BTRIM(codigo_barras), '') = ''
+        ),
+        assigned AS (
+          UPDATE shoe_products AS product
+          SET codigo_barras = 'NX' || LPAD((max_existing.last_value + pending.row_num)::TEXT, 9, '0')
+          FROM pending CROSS JOIN max_existing
+          WHERE product.id = pending.id
+          RETURNING product.id, product.codigo_barras
+        )
+        SELECT COUNT(*)::INTEGER AS assigned_count FROM assigned
+      `;
+      const assigned = Number(rows[0]?.assigned_count || 0);
+      const remaining = await sql`
+        SELECT COUNT(*)::INTEGER AS count
+        FROM shoe_products
+        WHERE COALESCE(BTRIM(codigo_barras), '') = ''
+      `;
+      return res.json({
+        success: true,
+        assigned,
+        remaining: Number(remaining[0]?.count || 0),
+        format: 'CODE128',
+        prefix: 'NX',
+      });
+    } catch (error) {
+      logger.error('No se pudieron generar los códigos internos del inventario:', error);
+      return res.status(503).json({ success: false, error: 'No se pudieron asignar los códigos. No se confirmó ningún cambio.' });
+    }
+  });
+
+  // 5. Sales API (Neon or Local JSON persistence)
+  registerSalesRoutes(app, {
+    readServerStore, writeServerStore, readLocalSales, getNeonSql, normalizeSales, updateSale, voidSale,
+    onSaleRegistered: (sale) => notifyInBackground((company) => buildSaleNotice(sale, company)),
+    getCompanyProfile: async () => {
+      const tenant = tenantStorageContext.getStore();
+      if (!tenant) return null;
+      if (usePostgresControlPlane()) {
+        // La identidad fiscal/comercial es visible para los miembros autorizados de la empresa,
+        // no solo para administradores: también cajeros pueden enviar facturas.
+        const profile = await getPostgresControlPlane().getCompanyIdentity(tenant.companyId);
+        if (!profile) return null;
+        return {
+          legalName: profile.legalName, tradeName: profile.tradeName, taxId: profile.taxId,
+          address: profile.address, phone: profile.phone, email: profile.email,
+          mainBranchName: String(profile.workspace?.mainBranchName || ''), mainBranchAddress: String(profile.workspace?.mainBranchAddress || ''),
+        };
+      }
+      const company = PLATFORM_STORE.readState().companies.find((item) => item.id === tenant.companyId);
+      if (!company) return null;
+      return {
+        legalName: company.legalName, tradeName: company.tradeName, taxId: company.taxId,
+        address: company.address, phone: company.phone, email: company.email,
+        mainBranchName: String(company.workspace?.mainBranchName || ''), mainBranchAddress: String(company.workspace?.mainBranchAddress || ''),
+      };
+    },
+  });
+
+  registerCustomerOrderRoutes(app, { getNeonSql, adminOnly });
+
+  registerCollectionsRoutes(app, {
+    getNeonSql,
+    adminOnly,
+    isActiveCollector: async (companyId, uid, actorUid) => {
+      if (usePostgresControlPlane()) {
+        const result = await getPostgresControlPlane().listForIdentity({ uid: actorUid });
+        return result.managedMembers.some((member) => member.companyId === companyId && member.userId === uid && member.role === 'collector');
+      }
+      const state = PLATFORM_STORE.readState();
+      const user = state.users.find((item) => item.id === uid);
+      return Boolean(user && state.memberships.some((item) => item.companyId === companyId && item.userId === user.id && item.role === 'collector' && item.status === 'active'));
+    },
+  });
+
+  // Reserva atómica del siguiente correlativo de factura en la base del tenant.
+  // La secuencia evita que dos terminales de la misma empresa reciban el mismo número.
+  app.post('/api/invoices/next', async (req, res) => {
+    try {
+      const prefix = req.body?.prefix === 'MN' ? 'MN' : 'MK';
+      const numero = await getNextInvoiceNumber(prefix);
+      if (!numero) return res.status(503).json({ error: 'No se pudo reservar el número de factura en la base de datos de esta empresa.' });
+      return res.json({ numero_factura: numero });
+    } catch (error) {
+      logger.error('Error reservando número de factura:', error);
+      return res.status(503).json({ error: 'No se pudo reservar el siguiente número de factura.' });
+    }
+  });
+
+  // Lector independiente de facturas de compra: solo devuelve borradores revisables.
+  registerPurchaseInvoiceRoutes(app, adminOnly);
+
+  // Layaways API (Sistema de Apartados)
+  app.get('/api/layaways', async (req, res) => {
+    const sql = getNeonSql();
+    if (sql) {
+      try {
+        const layaways = await getLayawaysFromDb();
+        if (process.env.NODE_ENV === 'production' || (Array.isArray(layaways) && layaways.length > 0)) {
+          return res.json({ success: true, data: layaways, source: 'neon_postgres' });
+        }
+      } catch (err) {
+        logger.error('Error fetching layaways from Neon:', err);
+        if (process.env.NODE_ENV === 'production') return res.status(503).json({ success: false, error: 'No se pudieron cargar los apartados de esta empresa.' });
+      }
+    }
+    const store = await readServerStore();
+    res.json({ success: true, data: store.layaways || [], source: 'server_store' });
+  });
+
+  app.post('/api/layaways', async (req, res) => {
+    const layaway = req.body;
+    if (!layaway || !layaway.id) {
+      return res.status(400).json({ success: false, error: 'Datos de apartado inválidos' });
+    }
+    const store = await readServerStore();
+    if (!store.layaways) store.layaways = [];
+    const existingIndex = store.layaways.findIndex((item: any) => item.id === layaway.id);
+    if (existingIndex >= 0) {
+      store.layaways[existingIndex] = { ...store.layaways[existingIndex], ...layaway };
+    } else {
+      store.layaways.unshift(layaway);
+    }
+    const sql = getNeonSql();
+    if (sql) {
+      const saved = await saveLayawayToDb(layaway);
+      if (!saved) return res.status(503).json({ success: false, error: 'No se pudo guardar el apartado en Neon.' });
+    }
+    await writeServerStore(store);
+
+    res.json({ success: true, layaway });
+  });
+
+  app.put('/api/layaways/:id', async (req, res) => {
+    const { id } = req.params;
+    const updates = req.body;
+    const store = await readServerStore();
+    if (!store.layaways) store.layaways = [];
+    const sql = getNeonSql();
+    let existing = store.layaways.find((item: any) => item.id === id);
+    if (!existing && sql) existing = (await getLayawaysFromDb()).find((item: any) => item.id === id);
+    if (!existing) return res.status(404).json({ success: false, error: 'Apartado no encontrado' });
+    const updated = { ...existing, ...updates };
+    if (sql && !await saveLayawayToDb(updated)) {
+      return res.status(503).json({ success: false, error: 'No se pudo actualizar el apartado en Neon.' });
+    }
+    const index = store.layaways.findIndex((item: any) => item.id === id);
+    if (index >= 0) store.layaways[index] = updated;
+    else store.layaways.unshift(updated);
+    await writeServerStore(store);
+    return res.json({ success: true, layaway: updated });
+  });
+
+  app.delete('/api/layaways/:id', async (req, res) => {
+    const { id } = req.params;
+    const store = await readServerStore();
+    if (!store.layaways) store.layaways = [];
+    const sql = getNeonSql();
+    if (sql && !await deleteLayawayFromDb(id)) {
+      return res.status(503).json({ success: false, error: 'No se pudo eliminar el apartado de Neon.' });
+    }
+    store.layaways = store.layaways.filter((item: any) => item.id !== id);
+    await writeServerStore(store);
+
+    res.json({ success: true, id });
+  });
+
+  // Movements API
+  app.get('/api/movements', async (req, res) => {
+    const store = await readServerStore();
+    res.json({ success: true, data: store.movements });
+  });
+
+  app.post('/api/movements', async (req, res) => {
+    const m = req.body;
+    if (m && m.id) {
+      const store = await readServerStore();
+      store.movements.unshift(m);
+      await writeServerStore(store);
+    }
+    res.json({ success: true });
+  });
+
+  // Accounts API
+  app.get('/api/accounts', async (req, res) => {
+    const store = await readServerStore();
+    res.json({ success: true, data: store.accounts });
+  });
+
+  app.post('/api/accounts', async (req, res) => {
+    const { accounts } = req.body;
+    if (Array.isArray(accounts)) {
+      const store = await readServerStore();
+      store.accounts = accounts;
+      await writeServerStore(store);
+    }
+    res.json({ success: true });
+  });
+
+  // Cash Closures API
+  // Arqueo de caja: se guarda en Neon (base de datos compartida), NO en un
+  // archivo local. El disco del hosting es temporal y se borra en cada
+  // redespliegue, así que un archivo local perdería todos los cierres.
+  app.get('/api/closures', async (req, res) => {
+    try {
+      const closures = await getSalesClosures();
+      res.json({ success: true, data: closures });
+    } catch (err) {
+      logger.error('Error leyendo cierres de caja:', err);
+      res.status(503).json({ success: false, error: 'No se pudo leer el arqueo. Tus datos no se borraron.', data: [] });
+    }
+  });
+
+  app.post('/api/closures', async (req, res) => {
+    const closure = req.body;
+    if (!closure || !closure.id) {
+      return res.status(400).json({ success: false, error: 'Datos de cierre inválidos' });
+    }
+    try {
+      await initDatabaseSchema();
+      await addSalesClosure(closure);
+      res.json({ success: true, id: closure.id });
+    } catch (err) {
+      logger.error('Error guardando cierre de caja:', err);
+      res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Anular una venta con error (no se borra: queda marcada como 'anulada'
+  // y el stock vendido se devuelve al inventario)
+  // 6. BDV Payment Verification API
+  app.get('/api/bdv/status', (req, res) => {
+    const config = getBdvApiConfig();
+    res.json(config);
+  });
+
+  app.post('/api/bdv/verificar', async (req, res) => {
+    try {
+      const { referencia, telefono_origen, cedula_cliente, banco_origen, monto_bs, monto_usd, fecha } = req.body;
+      const result = await verifyBdvPayment({
+        referencia,
+        telefono_origen,
+        cedula_cliente,
+        banco_origen,
+        monto_bs,
+        monto_usd,
+        fecha,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.status(400).json({
+        aprobado: false,
+        mensaje: message,
+      });
+    }
+  });
+
+  app.get('/api/bdv/historial', (req, res) => {
+    res.json(getRecentVerifications());
+  });
+
+  // 7. Expenses API (Gastos Operativos & Finanzas de Fin de Mes)
+  app.get('/api/expenses', async (req, res) => {
+    const sql = getNeonSql();
+    if (!sql) {
+      return res.json({ source: 'local_fallback', data: [] });
+    }
+    try {
+      await initDatabaseSchema();
+      const rows = await sql`SELECT * FROM expenses ORDER BY fecha DESC, created_at DESC`;
+      res.json({ source: 'neon_postgres', data: normalizeExpenses(rows as any[]) });
+    } catch (err: unknown) {
+      logger.error('Error al obtener gastos de Neon:', err);
+      res.json({ source: 'local_fallback', error: String(err), data: [] });
+    }
+  });
+
+  app.post('/api/expenses', async (req, res) => {
+    const sql = getNeonSql();
+    const exp = req.body;
+    if (!sql) {
+      return res.json({ saved: false, message: 'DATABASE_URL no configurada en Neon' });
+    }
+    try {
+      await initDatabaseSchema();
+      const written = await sql`
+        INSERT INTO expenses (
+          id, fecha, categoria, descripcion, beneficiario, beneficiario_rif,
+          cuenta_origen, moneda, monto, tasa_cambio, monto_usd, monto_bs,
+          comprobante_ref, registrado_por, notas, foto_factura
+        ) VALUES (
+          ${exp.id}, ${exp.fecha}, ${exp.categoria}, ${exp.descripcion}, ${exp.beneficiario || ''}, ${exp.beneficiario_rif || null},
+          ${exp.cuenta_origen}, ${exp.moneda}, ${exp.monto}, ${exp.tasa_cambio}, ${exp.monto_usd}, ${exp.monto_bs},
+          ${exp.comprobante_ref || null}, ${exp.registrado_por || 'Admin'}, ${exp.notas || ''}, ${exp.foto_factura || null}
+        )
+        ON CONFLICT (id) DO UPDATE SET
+          fecha = EXCLUDED.fecha,
+          categoria = EXCLUDED.categoria,
+          descripcion = EXCLUDED.descripcion,
+          beneficiario = EXCLUDED.beneficiario,
+          beneficiario_rif = EXCLUDED.beneficiario_rif,
+          cuenta_origen = EXCLUDED.cuenta_origen,
+          moneda = EXCLUDED.moneda,
+          tasa_cambio = EXCLUDED.tasa_cambio,
+          monto = EXCLUDED.monto,
+          monto_usd = EXCLUDED.monto_usd,
+          monto_bs = EXCLUDED.monto_bs,
+          foto_factura = COALESCE(EXCLUDED.foto_factura, expenses.foto_factura)
+        RETURNING (xmax = 0) AS inserted;
+      `;
+      // xmax = 0 solo ocurre cuando la fila es nueva: reenviar o editar un gasto no vuelve a avisar.
+      const inserted = Boolean((written as any[])[0]?.inserted);
+      if (inserted) notifyInBackground((company) => buildExpenseNotice(exp, company));
+
+      // Los tributos pagados se contabilizan automáticamente con clasificación ISAE
+      // y subclasificación MM-YYYY, conservando datos de la operación y evitando duplicados.
+      let accounting: { saved: boolean; error?: string } | undefined;
+      if (String(exp.categoria || '').trim().toLocaleLowerCase('es') === 'tributos pagados') {
+        const fecha = String(exp.fecha || new Date().toISOString()).slice(0, 10);
+        const parts = fecha.split('-');
+        const subclasificacion = parts.length >= 2 ? `${parts[1]}-${parts[0]}` : new Date().toLocaleDateString('es-VE', { month: '2-digit', year: 'numeric' });
+        const tasa = Number(exp.tasa_cambio || 0);
+        const montoBs = Number(exp.monto_bs || 0);
+        const cuentaOrigen = String(exp.cuenta_origen || '').toLocaleLowerCase('es');
+        const cuentaPago = cuentaOrigen.includes('pago móvil') || cuentaOrigen.includes('pago movil')
+          ? 'Banco / Pago Móvil BDV'
+          : cuentaOrigen.includes('punto de venta') ? 'Banco / Punto de Venta'
+          : cuentaOrigen.includes('zelle') ? 'Banco / Zelle'
+          : cuentaOrigen.includes('efectivo') && String(exp.moneda).toUpperCase() === 'USD' ? 'Caja / Efectivo USD'
+          : cuentaOrigen.includes('efectivo') ? 'Caja / Efectivo Bs'
+          : String(exp.cuenta_origen || 'Cuenta de pago');
+        try {
+          await saveAccountingEntry({
+            id: `asi-gasto-${String(exp.id)}`,
+            fecha,
+            tipo: 'egreso',
+            origen: 'gasto',
+            origen_id: String(exp.id),
+            documento: String(exp.comprobante_ref || exp.id),
+            tipo_documento: 'COMPROBANTE DE PAGO',
+            sujeto: String(exp.beneficiario || ''),
+            rif: String(exp.beneficiario_rif || ''),
+            metodo_pago: String(exp.cuenta_origen || ''),
+            tasa_dolar: tasa,
+            observaciones: [
+              String(exp.descripcion || 'Tributos pagados'),
+              exp.notas ? `Notas: ${exp.notas}` : '',
+              exp.registrado_por ? `Registrado por: ${exp.registrado_por}` : '',
+            ].filter(Boolean).join(' · '),
+            lineas: [
+              { partida: 'Egresos', cuenta: 'Gastos', subcuenta: 'Tributos Pagados', clasificacion: 'ISAE', subclasificacion, moneda: 'Bs', debe: montoBs, haber: 0, debe_usd: tasa > 0 ? Number((montoBs / tasa).toFixed(2)) : Number(exp.monto_usd || 0), haber_usd: 0, venta_compra: 'Gasto' },
+              { partida: 'Activos', cuenta: cuentaPago, subcuenta: 'Medio de pago', clasificacion: 'ISAE', subclasificacion, moneda: 'Bs', debe: 0, haber: montoBs, debe_usd: 0, haber_usd: tasa > 0 ? Number((montoBs / tasa).toFixed(2)) : Number(exp.monto_usd || 0), venta_compra: 'Gasto' },
+            ],
+          });
+          accounting = { saved: true };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'No se pudo crear el asiento automático.';
+          logger.error('No se pudo contabilizar automáticamente el tributo pagado:', { expenseId: exp.id, message });
+          accounting = { saved: false, error: message };
+        }
+      }
+      res.json({ saved: true, id: exp.id, ...(accounting ? { accounting } : {}) });
+    } catch (err: unknown) {
+      logger.error('Error guardando gasto en Neon:', err);
+      res.status(500).json({ saved: false, error: String(err) });
+    }
+  });
+
+  // 7.1 Invoice & Receipt Scanner AI (Gemini Vision with Lite/Flash Fallbacks)
+  const handleReceiptScan = async (req: express.Request, res: express.Response) => {
+    try {
+      const { imageBase64, exchangeRate, historicalRates } = req.body || {};
+      if (!imageBase64 || typeof imageBase64 !== 'string') {
+        return res.status(400).json({
+          success: false,
+          error: 'Se requiere una imagen en formato Base64 de la factura o comprobante.',
+        });
+      }
+
+      const rate = Number(exchangeRate) > 0 ? Number(exchangeRate) : 1;
+      // Optimizar el PDF antes de enviarlo a Gemini; conservar el original
+      // si está firmado, no se puede comprimir o el resultado pesa más.
+      const pdfOptimization = await compressFiscalPdfDataUrl(imageBase64);
+      const documentForAi = pdfOptimization?.dataUrl || imageBase64;
+      if (pdfOptimization?.compressed) {
+        logger.info('[PDF] Factura optimizada antes de Gemini:', {
+          originalBytes: pdfOptimization.originalBytes,
+          optimizedBytes: pdfOptimization.storedBytes,
+        });
+      }
+      const result = await analyzeReceiptImage(documentForAi, rate, historicalRates);
+      res.json(result);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error('[API scan-receipt error]:', msg);
+
+      let cleanError = msg;
+      const transientAiFailure = /503|high demand|UNAVAILABLE|429|RESOURCE_EXHAUSTED|fetch failed|ECONNRESET|ETIMEDOUT|timeout|socket|network/i.test(msg);
+      if (transientAiFailure) {
+        cleanError = 'El servicio de IA está temporalmente ocupado o perdió la conexión. La foto se conserva; vuelve a intentar o completa los datos manualmente.';
+        res.setHeader('Retry-After', '3');
+      }
+
+      // 503 comunica una indisponibilidad temporal real; no convertirla en 500
+      // evita que el cliente trate la saturación del proveedor como error interno.
+      res.status(transientAiFailure ? 503 : 500).json({
+        success: false,
+        error: cleanError,
+        retryable: transientAiFailure,
+      });
+    }
+  };
+
+  app.post('/api/expenses/scan-receipt', handleReceiptScan);
+  app.post('/api/ai/scan-receipt', handleReceiptScan);
+
+  // 7.2 Lector inteligente de comprobantes y efectivo para compra/venta de divisas.
+  app.post('/api/currency/scan-evidence', async (req, res) => {
+    try {
+      const { imageBase64, operation, currentRate } = req.body || {};
+      if (!imageBase64 || typeof imageBase64 !== 'string') {
+        return res.status(400).json({ success: false, error: 'Adjunta una foto o captura de la operación.' });
+      }
+      if (operation !== 'compra' && operation !== 'venta') {
+        return res.status(400).json({ success: false, error: 'Tipo de operación no válido.' });
+      }
+      const pdfOptimization = await compressFiscalPdfDataUrl(imageBase64);
+      const documentForAi = pdfOptimization?.dataUrl || imageBase64;
+      if (pdfOptimization?.compressed) {
+        logger.info('[PDF] Evidencia de divisas optimizada:', {
+          originalBytes: pdfOptimization.originalBytes,
+          optimizedBytes: pdfOptimization.storedBytes,
+        });
+      }
+      const result = await analyzeCurrencyOperation(documentForAi, operation, Number(currentRate) || 0);
+      return res.json(result);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      logger.error('[API currency scan error]:', message);
+      const retryable = /503|high demand|UNAVAILABLE|429|RESOURCE_EXHAUSTED|DEADLINE_EXCEEDED|deadline expired|fetch failed|ECONNRESET|ETIMEDOUT|timeout|socket|network/i.test(message);
+      return res.status(retryable ? 503 : 500).json({
+        success: false,
+        retryable,
+        error: retryable
+          ? 'Gemini está temporalmente ocupado o tardó demasiado. La evidencia se conserva; vuelve a intentar.'
+          : message,
+      });
+    }
+  });
+
+
+  app.delete('/api/expenses/:id', async (req, res) => {
+    const sql = getNeonSql();
+    const { id } = req.params;
+    if (!sql) {
+      return res.json({ deleted: false, message: 'DATABASE_URL no configurada' });
+    }
+    try {
+      await sql`DELETE FROM expenses WHERE id = ${id}`;
+      res.json({ deleted: true });
+    } catch (err: unknown) {
+      res.status(500).json({ deleted: false, error: String(err) });
+    }
+  });
+
+  // 8. Neon Database Explorer API (Para ver tablas e información previa de conciliación en Neon)
+  app.get('/api/db/tables', async (req, res) => {
+    try {
+      const tables = await getNeonTables();
+      res.json({ success: true, tables });
+    } catch (err: unknown) {
+      res.status(500).json({ success: false, error: String(err) });
+    }
+  });
+
+  app.get('/api/db/table-data', async (req, res) => {
+    const tableName = req.query.table as string;
+    const limit = Number(req.query.limit || 50);
+    if (!tableName) {
+      return res.status(400).json({ success: false, error: 'Parámetro table requerido' });
+    }
+    try {
+      const data = await getNeonTableData(tableName, limit);
+      res.json({ success: true, ...data });
+    } catch (err: unknown) {
+      res.status(500).json({ success: false, error: String(err) });
+    }
+  });
+
+  // 9. Bank Reconciliations API (Conciliación Bancaria con Neon)
+  app.get('/api/bank-reconciliations', async (req, res) => {
+    const sql = getNeonSql();
+    if (!sql) {
+      return res.json({ source: 'local_fallback', data: [] });
+    }
+    try {
+      await initDatabaseSchema();
+      const rows = await sql`SELECT * FROM bank_reconciliations ORDER BY fecha DESC, created_at DESC`;
+      res.json({ source: 'neon_postgres', data: normalizeBankReconciliations(rows as any[]) });
+    } catch (err: unknown) {
+      res.json({ source: 'local_fallback', error: String(err), data: [] });
+    }
+  });
+
+  app.post('/api/bank-reconciliations', async (req, res) => {
+    const sql = getNeonSql();
+    const item = req.body;
+    if (!sql) {
+      return res.json({ saved: false, message: 'DATABASE_URL no configurada' });
+    }
+    try {
+      await initDatabaseSchema();
+      await sql`
+        INSERT INTO bank_reconciliations (
+          id, fecha, banco, tipo, referencia, descripcion,
+          monto_bs, monto_usd, estado_conciliacion, vinculado_tipo, vinculado_id, notas
+        ) VALUES (
+          ${item.id}, ${item.fecha}, ${item.banco}, ${item.tipo}, ${item.referencia}, ${item.descripcion},
+          ${item.monto_bs}, ${item.monto_usd || null}, ${item.estado_conciliacion || 'pendiente'},
+          ${item.vinculado_tipo || null}, ${item.vinculado_id || null}, ${item.notas || ''}
+        )
+        ON CONFLICT (id) DO UPDATE SET
+          estado_conciliacion = EXCLUDED.estado_conciliacion,
+          vinculado_tipo = EXCLUDED.vinculado_tipo,
+          vinculado_id = EXCLUDED.vinculado_id,
+          notas = EXCLUDED.notas;
+      `;
+      res.json({ saved: true, id: item.id });
+    } catch (err: unknown) {
+      res.status(500).json({ saved: false, error: String(err) });
+    }
+  });
+
+  app.put('/api/bank-reconciliations/:id', async (req, res) => {
+    const sql = getNeonSql();
+    const { id } = req.params;
+    const { estado_conciliacion, notas, vinculado_tipo, vinculado_id } = req.body;
+    if (!sql) {
+      return res.json({ updated: false, message: 'DATABASE_URL no configurada' });
+    }
+    try {
+      await sql`
+        UPDATE bank_reconciliations
+        SET 
+          estado_conciliacion = COALESCE(${estado_conciliacion}, estado_conciliacion),
+          notas = COALESCE(${notas}, notas),
+          vinculado_tipo = COALESCE(${vinculado_tipo}, vinculado_tipo),
+          vinculado_id = COALESCE(${vinculado_id}, vinculado_id)
+        WHERE id = ${id};
+      `;
+      res.json({ updated: true });
+    } catch (err: unknown) {
+      res.status(500).json({ updated: false, error: String(err) });
+    }
+  });
+
+  // 10. Gemini AI Shoe Image Recognition & Merchandising API
+  const handleShoeAnalysis = async (req: express.Request, res: express.Response) => {
+    const requestStartedAt = Date.now();
+    // Log request metadata only; never log the image or API key.
+    logger.info(`[API analyze-product] Solicitud recibida: method=${req.method}, contentLength=${req.headers['content-length'] || 'unknown'}.`);
+    // Enable CORS & Preflight headers
+    res.header('Access-Control-Allow-Origin', req.headers.origin || '*');
+    res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, Accept');
+    res.header('Access-Control-Allow-Credentials', 'true');
+
+    if (req.method === 'OPTIONS') {
+      return res.status(200).end();
+    }
+
+    try {
+      const { imageBase64, userHint, industry } = req.body || {};
+      if (!imageBase64 || typeof imageBase64 !== 'string') {
+        return res.status(400).json({
+          success: false,
+          error: 'Se requiere una imagen en formato Base64 para analizar el producto.',
+        });
+      }
+
+      const analysis = await analyzeProductImage(imageBase64, userHint, typeof industry === 'string' ? industry.slice(0, 120) : 'comercio general');
+
+      // Response universal para inventarios de cualquier industria.
+      logger.info(`[API analyze-product] Respuesta lista en ${Date.now() - requestStartedAt} ms; modelo=${analysis.modelo_ia_usado}.`);
+      res.json({ ...analysis, marcaModelo: [analysis.marca, analysis.modelo].filter(Boolean).join(' '), estiloCategoria: analysis.tipo, colores: analysis.color, materiales: analysis.material, tituloComercial: analysis.nombre, descripcionTienda: analysis.descripcion_comercial });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error(`[API analyze-product error] tras ${Date.now() - requestStartedAt} ms:`, msg);
+      res.status(500).json({
+        success: false,
+        error: msg,
+      });
+    }
+  };
+
+  // Support multiple endpoint paths and any HTTP verb to ensure maximum compatibility
+  app.all('/api/ai/analyze-product', handleShoeAnalysis);
+  // Legacy aliases kept for older app versions; the analyzer is now universal.
+  app.all('/api/ai/analyze-shoe', handleShoeAnalysis);
+  app.all('/api/analyze-shoe', handleShoeAnalysis);
+  app.all('/api/shoe-ai', handleShoeAnalysis);
+  app.all('/api/ai/shoe', handleShoeAnalysis);
+
+  // 10. Catálogo local; publicación externa desactivada.
+  // Contabilidad local: evita enviar la petición al fallback HTML de Vite y
+  // mantiene los asientos en el mismo almacén local de la demostración.
+  app.get('/api/accounting', async (req, res) => {
+    // En el modo multiempresa con Neon, el contexto autorizado resuelve la BD
+    // propia del tenant. No leer el JSON local para una empresa conectada a Neon.
+    if (getNeonSql()) {
+      try {
+        const start = String(req.query.start || '') || undefined;
+        const end = String(req.query.end || '') || undefined;
+        const data = await getAccountingLedger(start, end);
+        return res.json({ source: 'neon_postgres', data });
+      } catch (error) {
+        logger.error('Error al consultar contabilidad en Neon:', error);
+        return res.status(503).json({ error: 'No se pudieron cargar los datos contables de esta empresa.' });
+      }
+    }
+    const state = await readServerStore();
+    const start = String(req.query.start || '');
+    const end = String(req.query.end || '');
+    const entries = (state.accountingEntries || []).filter((entry: any) => {
+      const date = String(entry.fecha || '').slice(0, 10);
+      return (!start || date >= start) && (!end || date <= end);
+    }).sort((a: any, b: any) => String(b.fecha || '').localeCompare(String(a.fecha || '')));
+    const ledgerMap = new Map<string, any>();
+    for (const entry of entries) {
+      for (const line of Array.isArray(entry.lineas) ? entry.lineas : []) {
+        const cuenta = String(line.cuenta || 'Sin cuenta');
+        const item = ledgerMap.get(cuenta) || { cuenta, debe: 0, haber: 0, movimientos: [] };
+        const debe = Number(line.debe || 0) * (String(line.moneda || 'Bs').toLowerCase() === 'usd' ? Number(entry.tasa_dolar || 0) : 1);
+        const haber = Number(line.haber || 0) * (String(line.moneda || 'Bs').toLowerCase() === 'usd' ? Number(entry.tasa_dolar || 0) : 1);
+        item.debe = addMoney(item.debe, debe);
+        item.haber = addMoney(item.haber, haber);
+        item.movimientos.push({ ...line, debe, haber, fecha: entry.fecha, documento: entry.documento, numero_asiento: entry.numero_asiento, origen: entry.origen, entry });
+        ledgerMap.set(cuenta, item);
+      }
+    }
+    const ledger = Array.from(ledgerMap.values()).map((item) => ({ ...item, saldo: subtractMoney(item.debe, item.haber) }));
+    res.json({ source: 'local_demo', data: { entries, ledger } });
+  });
+
+  app.post('/api/accounting/journal', async (req, res) => {
+    if (getNeonSql()) {
+      try {
+        const result = await saveAccountingEntry(req.body || {});
+        return res.json({ source: 'neon_postgres', data: result });
+      } catch (error) {
+        return res.status(400).json({ error: error instanceof Error ? error.message : 'No se pudo guardar el asiento.' });
+      }
+    }
+    const state = await readServerStore();
+    const entry = req.body || {};
+    const lines = Array.isArray(entry.lineas) ? entry.lineas : [];
+    const rate = Number(entry.tasa_dolar || 0);
+    const totalDebe = lines.reduce((sum: number, line: any) => addMoney(sum, Number(line.debe || 0) * (String(line.moneda || 'Bs').toLowerCase() === 'usd' ? rate : 1)), 0);
+    const totalHaber = lines.reduce((sum: number, line: any) => addMoney(sum, Number(line.haber || 0) * (String(line.moneda || 'Bs').toLowerCase() === 'usd' ? rate : 1)), 0);
+    if (!lines.length || Math.abs(totalDebe - totalHaber) > 0.01) {
+      return res.status(400).json({ error: 'El asiento debe estar cuadrado: Debe = Haber.' });
+    }
+    const entries = state.accountingEntries || [];
+    const existing = entry.id ? entries.find((item: any) => String(item.id) === String(entry.id)) : null;
+    const sequence = entries.reduce((max: number, item: any) => Math.max(max, Number(String(item.numero_asiento || '').replace(/^AS-/, '')) || 0), 0) + (existing ? 0 : 1);
+    const saved = {
+      ...entry,
+      id: String(existing?.id || entry.id || `asi-${Date.now()}`),
+      numero_asiento: String(existing?.numero_asiento || entry.numero_asiento || `AS-${String(sequence).padStart(6, '0')}`),
+      tipo: entry.tipo || 'manual',
+      origen: entry.origen || 'manual',
+      fecha: entry.fecha || new Date().toISOString(),
+      lineas: lines,
+      total_debe: totalDebe,
+      total_haber: totalHaber,
+    };
+    state.accountingEntries = existing
+      ? entries.map((item: any) => String(item.id) === saved.id ? saved : item)
+      : [...entries, saved];
+    await writeServerStore(state);
+    res.json({ source: 'local_demo', data: { id: saved.id, numeroAsiento: saved.numero_asiento, totalDebe, totalHaber } });
+  });
+
+  app.delete('/api/accounting/journal/:id', async (req, res) => {
+    if (getNeonSql()) {
+      try {
+        await deleteAccountingEntry(req.params.id);
+        return res.json({ ok: true });
+      } catch (error) {
+        logger.error('Error al eliminar asiento contable en Neon:', error);
+        return res.status(503).json({ error: 'No se pudo eliminar el asiento contable.' });
+      }
+    }
+    const state = await readServerStore();
+    const entries = state.accountingEntries || [];
+    const remaining = entries.filter((entry: any) => String(entry.id) !== String(req.params.id));
+    if (remaining.length === entries.length) return res.status(404).json({ error: 'No se encontró el asiento contable.' });
+    state.accountingEntries = remaining;
+    await writeServerStore(state);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/catalog/products', async (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+
+    const sql = getNeonSql();
+    if (sql) {
+      try {
+        const rows = await sql`SELECT * FROM shoe_products WHERE stock > 0 ORDER BY nombre ASC`;
+        const products = normalizeProducts(rows as any[]);
+        return res.json({
+          success: true,
+          count: products.length,
+          actualizado: new Date().toISOString(),
+          products,
+        });
+      } catch (err) {
+        logger.error('Error obteniendo productos de Neon para catálogo:', err);
+        if (process.env.NODE_ENV === 'production') return res.status(503).json({ success: false, error: 'No se pudo cargar el catálogo de esta empresa desde Neon.' });
+      }
+    }
+    const localProducts = (await readLocalProducts()).filter((p) => Number(p.stock) > 0);
+    res.json({ success: true, count: localProducts.length, products: localProducts });
+  });
+
+  app.post('/api/catalog/sync-github', (_req, res) => {
+    res.status(503).json({ success: false, error: 'La publicación en GitHub está desactivada en NEXOSS local.' });
+  });
+
+  app.use((req, res, next) => {
+    if (/^\/cartelera\/[0-9a-f-]{36}\/[0-9a-f]{64}\/?$/i.test(req.path)) {
+      res.set({
+        'Cache-Control': 'no-store, max-age=0',
+        'X-Robots-Tag': 'noindex, nofollow, noarchive',
+        'Referrer-Policy': 'no-referrer',
+      });
+    }
+    next();
+  });
+
+  // Never let an unknown API endpoint fall through to the SPA's index.html.
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'Ruta API no encontrada.' }));
+  app.use('/api', (err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    logger.error('Error no controlado en la API:', err);
+    if (res.headersSent) return next(err);
+    // Mensaje genérico: el detalle interno queda solo en el log.
+    return res.status(500).json({ error: 'No se pudo completar la operación. Revisa el registro del servidor.' });
+  });
+
+  // 11. Vite Middleware for Development / Static serving for Production
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        // Estas carpetas no forman parte de la pantalla: sin ignorarlas, guardar la carpeta fiscal
+        // o una venta (server/data) recargaba la página en pleno trabajo.
+        watch: { ignored: ['**/server/**', '**/emulator-data/**', '**/docs/**', '**/tests/**', '**/*.test.ts', '**/*.md'] },
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.join(process.cwd(), 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  const HOST = process.env.RENDER ? '0.0.0.0' : '127.0.0.1';
+  if (usePostgresControlPlane()) {
+    void retryTenantDatabaseProvisioning();
+    const provisioningTimer = setInterval(() => void retryTenantDatabaseProvisioning(), 30_000);
+    provisioningTimer.unref();
+  }
+  app.listen(PORT, HOST, () => {
+    logger.info(`NEXOSS iniciado en http://${HOST}:${PORT}`);
+  });
+}
+
+startServer();
+)
+      ) + 1
+      RETURNING last_value
+    `;
+    const value = Number(rows[0]?.last_value);
+    if (!Number.isSafeInteger(value) || value < 1) throw new Error('No se pudo reservar el siguiente código interno.');
+    return `NX${String(value).padStart(7, '0')}`;
+  };
+
+  // Products API (Neon or Local JSON persistence)
+  app.get('/api/products', async (req, res) => {
+    const sql = getNeonSql();
+    if (sql) {
+      try {
+        const rows = await sql`SELECT * FROM shoe_products ORDER BY nombre ASC`;
+        // Recupera clasificaciones originales guardadas en el estado del espacio de trabajo por versiones anteriores.
+        const workspace = await readServerStore();
+        const workspaceProducts = new Map((workspace.products || []).map((product: any) => [String(product.id), product]));
+        const normalized = normalizeProducts(rows as any[]).map((row: any) => {
+          const saved = workspaceProducts.get(String(row.id)) as any;
+          return saved?.clasificacion_inventario
+            ? { ...row, clasificacion_inventario: saved.clasificacion_inventario }
+            : { ...row, clasificacion_inventario: row.clasificacion_inventario || 'Mercancía' };
+        });
+        return res.json({ source: 'neon_postgres', data: normalized });
+      } catch (err) {
+        logger.error('Neon products fetch error, using local fallback:', err);
+        if (process.env.NODE_ENV === 'production') return res.status(503).json({ error: 'No se pudieron cargar los productos de esta empresa desde Neon.' });
+      }
+    }
+    const local = await readLocalProducts();
+    res.json({ source: 'local_file', data: local });
+  });
+
+  app.post('/api/products', async (req, res) => {
+    const p = req.body;
+    if (!p || !p.id) {
+      return res.status(400).json({ saved: false, error: 'Datos de producto inválidos' });
+    }
+
+    // Keep the workspace copy in step after Neon accepts the product.
+    const store = await readServerStore();
+    const existingIndex = store.products.findIndex((item: any) => item.id === p.id);
+    if (existingIndex >= 0) {
+      store.products[existingIndex] = { ...store.products[existingIndex], ...p };
+    } else {
+      store.products.unshift(p);
+    }
+    const sql = getNeonSql();
+    if (sql) {
+      try {
+        await sql`
+          INSERT INTO shoe_products (
+            id, nombre, marca, modelo, color, genero, categoria, clasificacion_inventario,
+            talla, sku, precio, costo, stock, stock_minimo, stock_maximo,
+            imagen_url, ubicacion, descripcion, es_original, codigo_barras
+          ) VALUES (
+            ${p.id}, ${p.nombre}, ${p.marca}, ${p.modelo || ''}, ${p.color || ''},
+            ${p.genero || 'Unisex'}, ${p.categoria || 'Casual'}, ${p.clasificacion_inventario || 'Mercancía'}, ${p.talla}, ${p.sku},
+            ${p.precio}, ${p.costo}, ${p.stock}, ${p.stock_minimo || 3}, ${p.stock_maximo || 30},
+            ${p.imagen_url || p.imagen || null}, ${p.ubicacion || 'Almacén'}, ${p.descripcion || ''},
+            ${p.es_original !== false}, ${p.codigo_barras || null}
+          )
+          ON CONFLICT (id) DO UPDATE SET
+            nombre = EXCLUDED.nombre,
+            marca = EXCLUDED.marca,
+            modelo = EXCLUDED.modelo,
+            color = EXCLUDED.color,
+            genero = EXCLUDED.genero,
+            categoria = EXCLUDED.categoria,
+            clasificacion_inventario = EXCLUDED.clasificacion_inventario,
+            talla = EXCLUDED.talla,
+            sku = EXCLUDED.sku,
+            precio = EXCLUDED.precio,
+            costo = EXCLUDED.costo,
+            stock = EXCLUDED.stock,
+            stock_minimo = EXCLUDED.stock_minimo,
+            stock_maximo = EXCLUDED.stock_maximo,
+            imagen_url = EXCLUDED.imagen_url,
+            ubicacion = EXCLUDED.ubicacion,
+            descripcion = EXCLUDED.descripcion,
+            es_original = EXCLUDED.es_original,
+            codigo_barras = EXCLUDED.codigo_barras;
+        `;
+      } catch (err: unknown) {
+        // Antes este error solo se registraba en el log del servidor y se le
+        // respondía "guardado" al navegador de todas formas. Eso hacía que un
+        // cambio de talla/precio pareciera guardarse pero en realidad nunca
+        // llegara a Neon, y volviera al valor anterior en la siguiente
+        // sincronización. Ahora se informa el fallo de verdad.
+        logger.error('Error saving product to Neon:', err);
+        return res.status(500).json({
+          saved: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    await writeServerStore(store);
+
+    res.json({ saved: true, id: p.id, product: p });
+  });
+
+  // Delete product API
+  app.delete('/api/products/:id', async (req, res) => {
+    const { id } = req.params;
+    const store = await readServerStore();
+    const sql = getNeonSql();
+    if (sql) {
+      try {
+        await sql`DELETE FROM shoe_products WHERE id = ${id}`;
+      } catch (err) {
+        logger.error('Error deleting product from Neon:', err);
+        return res.status(503).json({ success: false, error: 'No se pudo eliminar el producto de Neon.' });
+      }
+    }
+
+    store.products = store.products.filter((item: any) => item.id !== id);
+    await writeServerStore(store);
+
+    res.json({ success: true, id });
+  });
+
+  // Bulk products import API
+  app.post('/api/products/bulk', async (req, res) => {
+    const { products, replaceExisting } = req.body;
+    if (!Array.isArray(products)) {
+      return res.status(400).json({ success: false, error: 'Se esperaba un arreglo de productos' });
+    }
+
+    let finalProducts: any[] = [];
+    if (replaceExisting) {
+      finalProducts = products;
+    } else {
+      const current = await readLocalProducts();
+      const existingMap = new Map(current.map((item: any) => [item.id, item]));
+      products.forEach((p: any) => {
+        existingMap.set(p.id, p);
+      });
+      finalProducts = Array.from(existingMap.values());
+    }
+    const sql = getNeonSql();
+    if (sql) {
+      try {
+        await initDatabaseSchema();
+        const statements: any[] = [];
+        if (replaceExisting) statements.push(sql`DELETE FROM shoe_products`);
+        for (const p of products) {
+          statements.push(sql`
+            INSERT INTO shoe_products (
+              id, nombre, marca, modelo, color, genero, categoria, clasificacion_inventario,
+              talla, sku, precio, costo, stock, stock_minimo, stock_maximo,
+              imagen_url, ubicacion, descripcion, codigo_barras
+            ) VALUES (
+              ${p.id}, ${p.nombre}, ${p.marca}, ${p.modelo || ''}, ${p.color || ''},
+              ${p.genero || 'Unisex'}, ${p.categoria || 'Casual'}, ${p.clasificacion_inventario || 'Mercancía'}, ${p.talla}, ${p.sku},
+              ${p.precio}, ${p.costo}, ${p.stock}, ${p.stock_minimo || 3}, ${p.stock_maximo || 30},
+              ${p.imagen_url || p.imagen || null}, ${p.ubicacion || 'Almacén'}, ${p.descripcion || ''}, ${p.codigo_barras || null}
+            )
+            ON CONFLICT (id) DO UPDATE SET
+              stock = EXCLUDED.stock,
+              precio = EXCLUDED.precio,
+              costo = EXCLUDED.costo,
+              clasificacion_inventario = EXCLUDED.clasificacion_inventario,
+              nombre = EXCLUDED.nombre,
+              codigo_barras = EXCLUDED.codigo_barras;
+          `);
+        }
+        if (statements.length) await sql.transaction(statements);
+      } catch (err) {
+        logger.error('Error in bulk Neon insert:', err);
+        return res.status(503).json({ success: false, error: 'No se pudo guardar la importación de productos en Neon.' });
+      }
+    }
+
+    await writeLocalProducts(finalProducts);
+
+    res.json({ success: true, count: products.length, total: finalProducts.length });
+  });
+
+  // Identificación de productos por EAN/UPC/GTIN. La consulta se hace desde el servidor
+  // para no exponer servicios externos al navegador ni sobrescribir datos del fabricante.
+  app.get('/api/products/lookup-barcode', adminOnly, async (req, res) => {
+    const code = String(req.query.code || '').replace(/\s+/g, '');
+    if (!/^(?:\d{8}|\d{12,14})$/.test(code)) {
+      return res.status(400).json({ success: false, error: 'Introduce un EAN-8, UPC-A, EAN-13 o GTIN-14 válido.' });
+    }
+
+    try {
+      const cached = productBarcodeLookupCache.get(code);
+      if (cached && cached.expiresAt > Date.now()) return res.json(cached.payload);
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 9000);
+      let response: Response;
+      try {
+        response = await fetch(`https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(code)}`, {
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+
+      if (response.status === 404) {
+        return res.status(404).json({ success: false, found: false, error: 'No encontramos una ficha para este código. Puedes completar los datos con la fotografía.' });
+      }
+      if (response.status === 429) {
+        const providerError = await response.json().catch(() => ({})) as { code?: unknown; message?: unknown };
+        const providerCode = typeof providerError.code === 'string' ? providerError.code : '';
+        const remaining = response.headers.get('X-RateLimit-Remaining');
+        const reset = response.headers.get('X-RateLimit-Reset');
+        const retryAfter = response.headers.get('Retry-After');
+        const resetAt = reset && Number.isFinite(Number(reset))
+          ? new Date(Number(reset) * 1000).toISOString()
+          : null;
+        const limitType = providerCode === 'TOO_FAST'
+          ? 'burst'
+          : providerCode === 'EXCEED_LIMIT' || remaining === '0'
+            ? 'daily'
+            : 'unknown';
+        logger.warn('[Barcode lookup] UPCitemdb aplicó un límite externo:', {
+          providerCode: providerCode || 'HTTP_TOO_MANY_REQUESTS',
+          limitType,
+          remaining,
+          resetAt,
+          retryAfter,
+        });
+        const message = limitType === 'burst'
+          ? 'El catálogo externo está limitando temporalmente las consultas por frecuencia. Espera un momento y vuelve a intentarlo. Tu código original se conserva.'
+          : limitType === 'daily'
+            ? 'El proveedor del catálogo agotó su cuota gratuita compartida por IP. No significa que hayas agotado búsquedas en NEXOSS. Tu código original se conserva; podrás reintentar cuando se restablezca la cuota.'
+            : 'El catálogo externo rechazó temporalmente la consulta por límite de uso. No es un límite de búsquedas de tu inventario. Tu código original se conserva; intenta más tarde.';
+        return res.status(429).json({
+          success: false,
+          error: message,
+          provider: 'UPCitemdb',
+          limitType,
+          ...(resetAt ? { resetAt } : {}),
+          ...(retryAfter ? { retryAfterSeconds: Number(retryAfter) || undefined } : {}),
+        });
+      }
+      if (!response.ok) {
+        return res.status(502).json({ success: false, error: 'El catálogo externo no está disponible en este momento.' });
+      }
+
+      const payload = await response.json() as { code?: string; items?: Array<Record<string, unknown>> };
+      const item = Array.isArray(payload.items) ? payload.items[0] : undefined;
+      if (!item) return res.status(404).json({ success: false, found: false, error: 'El código no tiene una ficha de producto disponible.' });
+
+      const result = {
+        success: true,
+        found: true,
+        source: 'UPCitemdb',
+        barcode: code,
+        product: {
+          title: typeof item.title === 'string' ? item.title : '',
+          brand: typeof item.brand === 'string' ? item.brand : '',
+          model: typeof item.model === 'string' ? item.model : '',
+          category: typeof item.category === 'string' ? item.category : '',
+          description: typeof item.description === 'string' ? item.description : '',
+          images: Array.isArray(item.images) ? item.images.filter((value): value is string => typeof value === 'string' && (value.startsWith('https://') || value.startsWith('http://'))).slice(0, 5) : [],
+          ean: typeof item.ean === 'string' ? item.ean : '',
+          upc: typeof item.upc === 'string' ? item.upc : '',
+          gtin: typeof item.gtin === 'string' ? item.gtin : '',
+        },
+      };
+      productBarcodeLookupCache.set(code, { expiresAt: Date.now() + 24 * 60 * 60 * 1000, payload: result });
+      return res.json(result);
+    } catch (error) {
+      logger.warn('No se pudo consultar el catálogo por EAN/UPC:', error instanceof Error ? error.message : String(error));
+      return res.status(502).json({ success: false, error: 'No se pudo conectar con el catálogo de códigos. El código escaneado permanece en la ficha.' });
+    }
+  });
+
+  // Asignación masiva de códigos internos Code 128 para productos sin EAN/UPC.
+  // La operación se ejecuta dentro de la conexión del tenant ya autenticado,
+  // requiere rol propietario/administrador y conserva todos los códigos existentes.
+  app.post('/api/products/generate-internal-barcodes', adminOnly, async (_req, res) => {
+    const sql = getNeonSql();
+    if (!sql) return res.status(503).json({ success: false, error: 'No hay una base de datos operativa para esta empresa.' });
+
+    try {
+      await initDatabaseSchema();
+      const rows = await sql`
+        WITH lock AS MATERIALIZED (
+          SELECT pg_advisory_xact_lock(hashtext('nexoss:inventory:code128'))
+        ),
+        max_existing AS (
+          SELECT COALESCE(MAX(SUBSTRING(codigo_barras FROM 3)::BIGINT), 0) AS last_value
+          FROM shoe_products, lock
+          WHERE codigo_barras ~ '^NX[0-9]{9,}$'
+        ),
+        pending AS (
+          SELECT id, ROW_NUMBER() OVER (ORDER BY created_at NULLS FIRST, id) AS row_num
+          FROM shoe_products, lock
+          WHERE COALESCE(BTRIM(codigo_barras), '') = ''
+        ),
+        assigned AS (
+          UPDATE shoe_products AS product
+          SET codigo_barras = 'NX' || LPAD((max_existing.last_value + pending.row_num)::TEXT, 9, '0')
+          FROM pending CROSS JOIN max_existing
+          WHERE product.id = pending.id
+          RETURNING product.id, product.codigo_barras
+        )
+        SELECT COUNT(*)::INTEGER AS assigned_count FROM assigned
+      `;
+      const assigned = Number(rows[0]?.assigned_count || 0);
+      const remaining = await sql`
+        SELECT COUNT(*)::INTEGER AS count
+        FROM shoe_products
+        WHERE COALESCE(BTRIM(codigo_barras), '') = ''
+      `;
+      return res.json({
+        success: true,
+        assigned,
+        remaining: Number(remaining[0]?.count || 0),
+        format: 'CODE128',
+        prefix: 'NX',
+      });
+    } catch (error) {
+      logger.error('No se pudieron generar los códigos internos del inventario:', error);
+      return res.status(503).json({ success: false, error: 'No se pudieron asignar los códigos. No se confirmó ningún cambio.' });
+    }
+  });
+
+  // 5. Sales API (Neon or Local JSON persistence)
+  registerSalesRoutes(app, {
+    readServerStore, writeServerStore, readLocalSales, getNeonSql, normalizeSales, updateSale, voidSale,
+    onSaleRegistered: (sale) => notifyInBackground((company) => buildSaleNotice(sale, company)),
+    getCompanyProfile: async () => {
+      const tenant = tenantStorageContext.getStore();
+      if (!tenant) return null;
+      if (usePostgresControlPlane()) {
+        // La identidad fiscal/comercial es visible para los miembros autorizados de la empresa,
+        // no solo para administradores: también cajeros pueden enviar facturas.
+        const profile = await getPostgresControlPlane().getCompanyIdentity(tenant.companyId);
+        if (!profile) return null;
+        return {
+          legalName: profile.legalName, tradeName: profile.tradeName, taxId: profile.taxId,
+          address: profile.address, phone: profile.phone, email: profile.email,
+          mainBranchName: String(profile.workspace?.mainBranchName || ''), mainBranchAddress: String(profile.workspace?.mainBranchAddress || ''),
+        };
+      }
+      const company = PLATFORM_STORE.readState().companies.find((item) => item.id === tenant.companyId);
+      if (!company) return null;
+      return {
+        legalName: company.legalName, tradeName: company.tradeName, taxId: company.taxId,
+        address: company.address, phone: company.phone, email: company.email,
+        mainBranchName: String(company.workspace?.mainBranchName || ''), mainBranchAddress: String(company.workspace?.mainBranchAddress || ''),
+      };
+    },
+  });
+
+  registerCustomerOrderRoutes(app, { getNeonSql, adminOnly });
+
+  registerCollectionsRoutes(app, {
+    getNeonSql,
+    adminOnly,
+    isActiveCollector: async (companyId, uid, actorUid) => {
+      if (usePostgresControlPlane()) {
+        const result = await getPostgresControlPlane().listForIdentity({ uid: actorUid });
+        return result.managedMembers.some((member) => member.companyId === companyId && member.userId === uid && member.role === 'collector');
+      }
+      const state = PLATFORM_STORE.readState();
+      const user = state.users.find((item) => item.id === uid);
+      return Boolean(user && state.memberships.some((item) => item.companyId === companyId && item.userId === user.id && item.role === 'collector' && item.status === 'active'));
+    },
+  });
+
+  // Reserva atómica del siguiente correlativo de factura en la base del tenant.
+  // La secuencia evita que dos terminales de la misma empresa reciban el mismo número.
+  app.post('/api/invoices/next', async (req, res) => {
+    try {
+      const prefix = req.body?.prefix === 'MN' ? 'MN' : 'MK';
+      const numero = await getNextInvoiceNumber(prefix);
+      if (!numero) return res.status(503).json({ error: 'No se pudo reservar el número de factura en la base de datos de esta empresa.' });
+      return res.json({ numero_factura: numero });
+    } catch (error) {
+      logger.error('Error reservando número de factura:', error);
+      return res.status(503).json({ error: 'No se pudo reservar el siguiente número de factura.' });
+    }
+  });
+
+  // Lector independiente de facturas de compra: solo devuelve borradores revisables.
+  registerPurchaseInvoiceRoutes(app, adminOnly);
+
+  // Layaways API (Sistema de Apartados)
+  app.get('/api/layaways', async (req, res) => {
+    const sql = getNeonSql();
+    if (sql) {
+      try {
+        const layaways = await getLayawaysFromDb();
+        if (process.env.NODE_ENV === 'production' || (Array.isArray(layaways) && layaways.length > 0)) {
+          return res.json({ success: true, data: layaways, source: 'neon_postgres' });
+        }
+      } catch (err) {
+        logger.error('Error fetching layaways from Neon:', err);
+        if (process.env.NODE_ENV === 'production') return res.status(503).json({ success: false, error: 'No se pudieron cargar los apartados de esta empresa.' });
+      }
+    }
+    const store = await readServerStore();
+    res.json({ success: true, data: store.layaways || [], source: 'server_store' });
+  });
+
+  app.post('/api/layaways', async (req, res) => {
+    const layaway = req.body;
+    if (!layaway || !layaway.id) {
+      return res.status(400).json({ success: false, error: 'Datos de apartado inválidos' });
+    }
+    const store = await readServerStore();
+    if (!store.layaways) store.layaways = [];
+    const existingIndex = store.layaways.findIndex((item: any) => item.id === layaway.id);
+    if (existingIndex >= 0) {
+      store.layaways[existingIndex] = { ...store.layaways[existingIndex], ...layaway };
+    } else {
+      store.layaways.unshift(layaway);
+    }
+    const sql = getNeonSql();
+    if (sql) {
+      const saved = await saveLayawayToDb(layaway);
+      if (!saved) return res.status(503).json({ success: false, error: 'No se pudo guardar el apartado en Neon.' });
+    }
+    await writeServerStore(store);
+
+    res.json({ success: true, layaway });
+  });
+
+  app.put('/api/layaways/:id', async (req, res) => {
+    const { id } = req.params;
+    const updates = req.body;
+    const store = await readServerStore();
+    if (!store.layaways) store.layaways = [];
+    const sql = getNeonSql();
+    let existing = store.layaways.find((item: any) => item.id === id);
+    if (!existing && sql) existing = (await getLayawaysFromDb()).find((item: any) => item.id === id);
+    if (!existing) return res.status(404).json({ success: false, error: 'Apartado no encontrado' });
+    const updated = { ...existing, ...updates };
+    if (sql && !await saveLayawayToDb(updated)) {
+      return res.status(503).json({ success: false, error: 'No se pudo actualizar el apartado en Neon.' });
+    }
+    const index = store.layaways.findIndex((item: any) => item.id === id);
+    if (index >= 0) store.layaways[index] = updated;
+    else store.layaways.unshift(updated);
+    await writeServerStore(store);
+    return res.json({ success: true, layaway: updated });
+  });
+
+  app.delete('/api/layaways/:id', async (req, res) => {
+    const { id } = req.params;
+    const store = await readServerStore();
+    if (!store.layaways) store.layaways = [];
+    const sql = getNeonSql();
+    if (sql && !await deleteLayawayFromDb(id)) {
+      return res.status(503).json({ success: false, error: 'No se pudo eliminar el apartado de Neon.' });
+    }
+    store.layaways = store.layaways.filter((item: any) => item.id !== id);
+    await writeServerStore(store);
+
+    res.json({ success: true, id });
+  });
+
+  // Movements API
+  app.get('/api/movements', async (req, res) => {
+    const store = await readServerStore();
+    res.json({ success: true, data: store.movements });
+  });
+
+  app.post('/api/movements', async (req, res) => {
+    const m = req.body;
+    if (m && m.id) {
+      const store = await readServerStore();
+      store.movements.unshift(m);
+      await writeServerStore(store);
+    }
+    res.json({ success: true });
+  });
+
+  // Accounts API
+  app.get('/api/accounts', async (req, res) => {
+    const store = await readServerStore();
+    res.json({ success: true, data: store.accounts });
+  });
+
+  app.post('/api/accounts', async (req, res) => {
+    const { accounts } = req.body;
+    if (Array.isArray(accounts)) {
+      const store = await readServerStore();
+      store.accounts = accounts;
+      await writeServerStore(store);
+    }
+    res.json({ success: true });
+  });
+
+  // Cash Closures API
+  // Arqueo de caja: se guarda en Neon (base de datos compartida), NO en un
+  // archivo local. El disco del hosting es temporal y se borra en cada
+  // redespliegue, así que un archivo local perdería todos los cierres.
+  app.get('/api/closures', async (req, res) => {
+    try {
+      const closures = await getSalesClosures();
+      res.json({ success: true, data: closures });
+    } catch (err) {
+      logger.error('Error leyendo cierres de caja:', err);
+      res.status(503).json({ success: false, error: 'No se pudo leer el arqueo. Tus datos no se borraron.', data: [] });
+    }
+  });
+
+  app.post('/api/closures', async (req, res) => {
+    const closure = req.body;
+    if (!closure || !closure.id) {
+      return res.status(400).json({ success: false, error: 'Datos de cierre inválidos' });
+    }
+    try {
+      await initDatabaseSchema();
+      await addSalesClosure(closure);
+      res.json({ success: true, id: closure.id });
+    } catch (err) {
+      logger.error('Error guardando cierre de caja:', err);
+      res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Anular una venta con error (no se borra: queda marcada como 'anulada'
+  // y el stock vendido se devuelve al inventario)
+  // 6. BDV Payment Verification API
+  app.get('/api/bdv/status', (req, res) => {
+    const config = getBdvApiConfig();
+    res.json(config);
+  });
+
+  app.post('/api/bdv/verificar', async (req, res) => {
+    try {
+      const { referencia, telefono_origen, cedula_cliente, banco_origen, monto_bs, monto_usd, fecha } = req.body;
+      const result = await verifyBdvPayment({
+        referencia,
+        telefono_origen,
+        cedula_cliente,
+        banco_origen,
+        monto_bs,
+        monto_usd,
+        fecha,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.status(400).json({
+        aprobado: false,
+        mensaje: message,
+      });
+    }
+  });
+
+  app.get('/api/bdv/historial', (req, res) => {
+    res.json(getRecentVerifications());
+  });
+
+  // 7. Expenses API (Gastos Operativos & Finanzas de Fin de Mes)
+  app.get('/api/expenses', async (req, res) => {
+    const sql = getNeonSql();
+    if (!sql) {
+      return res.json({ source: 'local_fallback', data: [] });
+    }
+    try {
+      await initDatabaseSchema();
+      const rows = await sql`SELECT * FROM expenses ORDER BY fecha DESC, created_at DESC`;
+      res.json({ source: 'neon_postgres', data: normalizeExpenses(rows as any[]) });
+    } catch (err: unknown) {
+      logger.error('Error al obtener gastos de Neon:', err);
+      res.json({ source: 'local_fallback', error: String(err), data: [] });
+    }
+  });
+
+  app.post('/api/expenses', async (req, res) => {
+    const sql = getNeonSql();
+    const exp = req.body;
+    if (!sql) {
+      return res.json({ saved: false, message: 'DATABASE_URL no configurada en Neon' });
+    }
+    try {
+      await initDatabaseSchema();
+      const written = await sql`
+        INSERT INTO expenses (
+          id, fecha, categoria, descripcion, beneficiario, beneficiario_rif,
+          cuenta_origen, moneda, monto, tasa_cambio, monto_usd, monto_bs,
+          comprobante_ref, registrado_por, notas, foto_factura
+        ) VALUES (
+          ${exp.id}, ${exp.fecha}, ${exp.categoria}, ${exp.descripcion}, ${exp.beneficiario || ''}, ${exp.beneficiario_rif || null},
+          ${exp.cuenta_origen}, ${exp.moneda}, ${exp.monto}, ${exp.tasa_cambio}, ${exp.monto_usd}, ${exp.monto_bs},
+          ${exp.comprobante_ref || null}, ${exp.registrado_por || 'Admin'}, ${exp.notas || ''}, ${exp.foto_factura || null}
+        )
+        ON CONFLICT (id) DO UPDATE SET
+          fecha = EXCLUDED.fecha,
+          categoria = EXCLUDED.categoria,
+          descripcion = EXCLUDED.descripcion,
+          beneficiario = EXCLUDED.beneficiario,
+          beneficiario_rif = EXCLUDED.beneficiario_rif,
+          cuenta_origen = EXCLUDED.cuenta_origen,
+          moneda = EXCLUDED.moneda,
+          tasa_cambio = EXCLUDED.tasa_cambio,
+          monto = EXCLUDED.monto,
+          monto_usd = EXCLUDED.monto_usd,
+          monto_bs = EXCLUDED.monto_bs,
+          foto_factura = COALESCE(EXCLUDED.foto_factura, expenses.foto_factura)
+        RETURNING (xmax = 0) AS inserted;
+      `;
+      // xmax = 0 solo ocurre cuando la fila es nueva: reenviar o editar un gasto no vuelve a avisar.
+      const inserted = Boolean((written as any[])[0]?.inserted);
+      if (inserted) notifyInBackground((company) => buildExpenseNotice(exp, company));
+
+      // Los tributos pagados se contabilizan automáticamente con clasificación ISAE
+      // y subclasificación MM-YYYY, conservando datos de la operación y evitando duplicados.
+      let accounting: { saved: boolean; error?: string } | undefined;
+      if (String(exp.categoria || '').trim().toLocaleLowerCase('es') === 'tributos pagados') {
+        const fecha = String(exp.fecha || new Date().toISOString()).slice(0, 10);
+        const parts = fecha.split('-');
+        const subclasificacion = parts.length >= 2 ? `${parts[1]}-${parts[0]}` : new Date().toLocaleDateString('es-VE', { month: '2-digit', year: 'numeric' });
+        const tasa = Number(exp.tasa_cambio || 0);
+        const montoBs = Number(exp.monto_bs || 0);
+        const cuentaOrigen = String(exp.cuenta_origen || '').toLocaleLowerCase('es');
+        const cuentaPago = cuentaOrigen.includes('pago móvil') || cuentaOrigen.includes('pago movil')
+          ? 'Banco / Pago Móvil BDV'
+          : cuentaOrigen.includes('punto de venta') ? 'Banco / Punto de Venta'
+          : cuentaOrigen.includes('zelle') ? 'Banco / Zelle'
+          : cuentaOrigen.includes('efectivo') && String(exp.moneda).toUpperCase() === 'USD' ? 'Caja / Efectivo USD'
+          : cuentaOrigen.includes('efectivo') ? 'Caja / Efectivo Bs'
+          : String(exp.cuenta_origen || 'Cuenta de pago');
+        try {
+          await saveAccountingEntry({
+            id: `asi-gasto-${String(exp.id)}`,
+            fecha,
+            tipo: 'egreso',
+            origen: 'gasto',
+            origen_id: String(exp.id),
+            documento: String(exp.comprobante_ref || exp.id),
+            tipo_documento: 'COMPROBANTE DE PAGO',
+            sujeto: String(exp.beneficiario || ''),
+            rif: String(exp.beneficiario_rif || ''),
+            metodo_pago: String(exp.cuenta_origen || ''),
+            tasa_dolar: tasa,
+            observaciones: [
+              String(exp.descripcion || 'Tributos pagados'),
+              exp.notas ? `Notas: ${exp.notas}` : '',
+              exp.registrado_por ? `Registrado por: ${exp.registrado_por}` : '',
+            ].filter(Boolean).join(' · '),
+            lineas: [
+              { partida: 'Egresos', cuenta: 'Gastos', subcuenta: 'Tributos Pagados', clasificacion: 'ISAE', subclasificacion, moneda: 'Bs', debe: montoBs, haber: 0, debe_usd: tasa > 0 ? Number((montoBs / tasa).toFixed(2)) : Number(exp.monto_usd || 0), haber_usd: 0, venta_compra: 'Gasto' },
+              { partida: 'Activos', cuenta: cuentaPago, subcuenta: 'Medio de pago', clasificacion: 'ISAE', subclasificacion, moneda: 'Bs', debe: 0, haber: montoBs, debe_usd: 0, haber_usd: tasa > 0 ? Number((montoBs / tasa).toFixed(2)) : Number(exp.monto_usd || 0), venta_compra: 'Gasto' },
+            ],
+          });
+          accounting = { saved: true };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'No se pudo crear el asiento automático.';
+          logger.error('No se pudo contabilizar automáticamente el tributo pagado:', { expenseId: exp.id, message });
+          accounting = { saved: false, error: message };
+        }
+      }
+      res.json({ saved: true, id: exp.id, ...(accounting ? { accounting } : {}) });
+    } catch (err: unknown) {
+      logger.error('Error guardando gasto en Neon:', err);
+      res.status(500).json({ saved: false, error: String(err) });
+    }
+  });
+
+  // 7.1 Invoice & Receipt Scanner AI (Gemini Vision with Lite/Flash Fallbacks)
+  const handleReceiptScan = async (req: express.Request, res: express.Response) => {
+    try {
+      const { imageBase64, exchangeRate, historicalRates } = req.body || {};
+      if (!imageBase64 || typeof imageBase64 !== 'string') {
+        return res.status(400).json({
+          success: false,
+          error: 'Se requiere una imagen en formato Base64 de la factura o comprobante.',
+        });
+      }
+
+      const rate = Number(exchangeRate) > 0 ? Number(exchangeRate) : 1;
+      // Optimizar el PDF antes de enviarlo a Gemini; conservar el original
+      // si está firmado, no se puede comprimir o el resultado pesa más.
+      const pdfOptimization = await compressFiscalPdfDataUrl(imageBase64);
+      const documentForAi = pdfOptimization?.dataUrl || imageBase64;
+      if (pdfOptimization?.compressed) {
+        logger.info('[PDF] Factura optimizada antes de Gemini:', {
+          originalBytes: pdfOptimization.originalBytes,
+          optimizedBytes: pdfOptimization.storedBytes,
+        });
+      }
+      const result = await analyzeReceiptImage(documentForAi, rate, historicalRates);
+      res.json(result);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error('[API scan-receipt error]:', msg);
+
+      let cleanError = msg;
+      const transientAiFailure = /503|high demand|UNAVAILABLE|429|RESOURCE_EXHAUSTED|fetch failed|ECONNRESET|ETIMEDOUT|timeout|socket|network/i.test(msg);
+      if (transientAiFailure) {
+        cleanError = 'El servicio de IA está temporalmente ocupado o perdió la conexión. La foto se conserva; vuelve a intentar o completa los datos manualmente.';
+        res.setHeader('Retry-After', '3');
+      }
+
+      // 503 comunica una indisponibilidad temporal real; no convertirla en 500
+      // evita que el cliente trate la saturación del proveedor como error interno.
+      res.status(transientAiFailure ? 503 : 500).json({
+        success: false,
+        error: cleanError,
+        retryable: transientAiFailure,
+      });
+    }
+  };
+
+  app.post('/api/expenses/scan-receipt', handleReceiptScan);
+  app.post('/api/ai/scan-receipt', handleReceiptScan);
+
+  // 7.2 Lector inteligente de comprobantes y efectivo para compra/venta de divisas.
+  app.post('/api/currency/scan-evidence', async (req, res) => {
+    try {
+      const { imageBase64, operation, currentRate } = req.body || {};
+      if (!imageBase64 || typeof imageBase64 !== 'string') {
+        return res.status(400).json({ success: false, error: 'Adjunta una foto o captura de la operación.' });
+      }
+      if (operation !== 'compra' && operation !== 'venta') {
+        return res.status(400).json({ success: false, error: 'Tipo de operación no válido.' });
+      }
+      const pdfOptimization = await compressFiscalPdfDataUrl(imageBase64);
+      const documentForAi = pdfOptimization?.dataUrl || imageBase64;
+      if (pdfOptimization?.compressed) {
+        logger.info('[PDF] Evidencia de divisas optimizada:', {
+          originalBytes: pdfOptimization.originalBytes,
+          optimizedBytes: pdfOptimization.storedBytes,
+        });
+      }
+      const result = await analyzeCurrencyOperation(documentForAi, operation, Number(currentRate) || 0);
+      return res.json(result);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      logger.error('[API currency scan error]:', message);
+      const retryable = /503|high demand|UNAVAILABLE|429|RESOURCE_EXHAUSTED|DEADLINE_EXCEEDED|deadline expired|fetch failed|ECONNRESET|ETIMEDOUT|timeout|socket|network/i.test(message);
+      return res.status(retryable ? 503 : 500).json({
+        success: false,
+        retryable,
+        error: retryable
+          ? 'Gemini está temporalmente ocupado o tardó demasiado. La evidencia se conserva; vuelve a intentar.'
+          : message,
+      });
+    }
+  });
+
+
+  app.delete('/api/expenses/:id', async (req, res) => {
+    const sql = getNeonSql();
+    const { id } = req.params;
+    if (!sql) {
+      return res.json({ deleted: false, message: 'DATABASE_URL no configurada' });
+    }
+    try {
+      await sql`DELETE FROM expenses WHERE id = ${id}`;
+      res.json({ deleted: true });
+    } catch (err: unknown) {
+      res.status(500).json({ deleted: false, error: String(err) });
+    }
+  });
+
+  // 8. Neon Database Explorer API (Para ver tablas e información previa de conciliación en Neon)
+  app.get('/api/db/tables', async (req, res) => {
+    try {
+      const tables = await getNeonTables();
+      res.json({ success: true, tables });
+    } catch (err: unknown) {
+      res.status(500).json({ success: false, error: String(err) });
+    }
+  });
+
+  app.get('/api/db/table-data', async (req, res) => {
+    const tableName = req.query.table as string;
+    const limit = Number(req.query.limit || 50);
+    if (!tableName) {
+      return res.status(400).json({ success: false, error: 'Parámetro table requerido' });
+    }
+    try {
+      const data = await getNeonTableData(tableName, limit);
+      res.json({ success: true, ...data });
+    } catch (err: unknown) {
+      res.status(500).json({ success: false, error: String(err) });
+    }
+  });
+
+  // 9. Bank Reconciliations API (Conciliación Bancaria con Neon)
+  app.get('/api/bank-reconciliations', async (req, res) => {
+    const sql = getNeonSql();
+    if (!sql) {
+      return res.json({ source: 'local_fallback', data: [] });
+    }
+    try {
+      await initDatabaseSchema();
+      const rows = await sql`SELECT * FROM bank_reconciliations ORDER BY fecha DESC, created_at DESC`;
+      res.json({ source: 'neon_postgres', data: normalizeBankReconciliations(rows as any[]) });
+    } catch (err: unknown) {
+      res.json({ source: 'local_fallback', error: String(err), data: [] });
+    }
+  });
+
+  app.post('/api/bank-reconciliations', async (req, res) => {
+    const sql = getNeonSql();
+    const item = req.body;
+    if (!sql) {
+      return res.json({ saved: false, message: 'DATABASE_URL no configurada' });
+    }
+    try {
+      await initDatabaseSchema();
+      await sql`
+        INSERT INTO bank_reconciliations (
+          id, fecha, banco, tipo, referencia, descripcion,
+          monto_bs, monto_usd, estado_conciliacion, vinculado_tipo, vinculado_id, notas
+        ) VALUES (
+          ${item.id}, ${item.fecha}, ${item.banco}, ${item.tipo}, ${item.referencia}, ${item.descripcion},
+          ${item.monto_bs}, ${item.monto_usd || null}, ${item.estado_conciliacion || 'pendiente'},
+          ${item.vinculado_tipo || null}, ${item.vinculado_id || null}, ${item.notas || ''}
+        )
+        ON CONFLICT (id) DO UPDATE SET
+          estado_conciliacion = EXCLUDED.estado_conciliacion,
+          vinculado_tipo = EXCLUDED.vinculado_tipo,
+          vinculado_id = EXCLUDED.vinculado_id,
+          notas = EXCLUDED.notas;
+      `;
+      res.json({ saved: true, id: item.id });
+    } catch (err: unknown) {
+      res.status(500).json({ saved: false, error: String(err) });
+    }
+  });
+
+  app.put('/api/bank-reconciliations/:id', async (req, res) => {
+    const sql = getNeonSql();
+    const { id } = req.params;
+    const { estado_conciliacion, notas, vinculado_tipo, vinculado_id } = req.body;
+    if (!sql) {
+      return res.json({ updated: false, message: 'DATABASE_URL no configurada' });
+    }
+    try {
+      await sql`
+        UPDATE bank_reconciliations
+        SET 
+          estado_conciliacion = COALESCE(${estado_conciliacion}, estado_conciliacion),
+          notas = COALESCE(${notas}, notas),
+          vinculado_tipo = COALESCE(${vinculado_tipo}, vinculado_tipo),
+          vinculado_id = COALESCE(${vinculado_id}, vinculado_id)
+        WHERE id = ${id};
+      `;
+      res.json({ updated: true });
+    } catch (err: unknown) {
+      res.status(500).json({ updated: false, error: String(err) });
+    }
+  });
+
+  // 10. Gemini AI Shoe Image Recognition & Merchandising API
+  const handleShoeAnalysis = async (req: express.Request, res: express.Response) => {
+    const requestStartedAt = Date.now();
+    // Log request metadata only; never log the image or API key.
+    logger.info(`[API analyze-product] Solicitud recibida: method=${req.method}, contentLength=${req.headers['content-length'] || 'unknown'}.`);
+    // Enable CORS & Preflight headers
+    res.header('Access-Control-Allow-Origin', req.headers.origin || '*');
+    res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, Accept');
+    res.header('Access-Control-Allow-Credentials', 'true');
+
+    if (req.method === 'OPTIONS') {
+      return res.status(200).end();
+    }
+
+    try {
+      const { imageBase64, userHint, industry } = req.body || {};
+      if (!imageBase64 || typeof imageBase64 !== 'string') {
+        return res.status(400).json({
+          success: false,
+          error: 'Se requiere una imagen en formato Base64 para analizar el producto.',
+        });
+      }
+
+      const analysis = await analyzeProductImage(imageBase64, userHint, typeof industry === 'string' ? industry.slice(0, 120) : 'comercio general');
+
+      // Response universal para inventarios de cualquier industria.
+      logger.info(`[API analyze-product] Respuesta lista en ${Date.now() - requestStartedAt} ms; modelo=${analysis.modelo_ia_usado}.`);
+      res.json({ ...analysis, marcaModelo: [analysis.marca, analysis.modelo].filter(Boolean).join(' '), estiloCategoria: analysis.tipo, colores: analysis.color, materiales: analysis.material, tituloComercial: analysis.nombre, descripcionTienda: analysis.descripcion_comercial });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error(`[API analyze-product error] tras ${Date.now() - requestStartedAt} ms:`, msg);
+      res.status(500).json({
+        success: false,
+        error: msg,
+      });
+    }
+  };
+
+  // Support multiple endpoint paths and any HTTP verb to ensure maximum compatibility
+  app.all('/api/ai/analyze-product', handleShoeAnalysis);
+  // Legacy aliases kept for older app versions; the analyzer is now universal.
+  app.all('/api/ai/analyze-shoe', handleShoeAnalysis);
+  app.all('/api/analyze-shoe', handleShoeAnalysis);
+  app.all('/api/shoe-ai', handleShoeAnalysis);
+  app.all('/api/ai/shoe', handleShoeAnalysis);
+
+  // 10. Catálogo local; publicación externa desactivada.
+  // Contabilidad local: evita enviar la petición al fallback HTML de Vite y
+  // mantiene los asientos en el mismo almacén local de la demostración.
+  app.get('/api/accounting', async (req, res) => {
+    // En el modo multiempresa con Neon, el contexto autorizado resuelve la BD
+    // propia del tenant. No leer el JSON local para una empresa conectada a Neon.
+    if (getNeonSql()) {
+      try {
+        const start = String(req.query.start || '') || undefined;
+        const end = String(req.query.end || '') || undefined;
+        const data = await getAccountingLedger(start, end);
+        return res.json({ source: 'neon_postgres', data });
+      } catch (error) {
+        logger.error('Error al consultar contabilidad en Neon:', error);
+        return res.status(503).json({ error: 'No se pudieron cargar los datos contables de esta empresa.' });
+      }
+    }
+    const state = await readServerStore();
+    const start = String(req.query.start || '');
+    const end = String(req.query.end || '');
+    const entries = (state.accountingEntries || []).filter((entry: any) => {
+      const date = String(entry.fecha || '').slice(0, 10);
+      return (!start || date >= start) && (!end || date <= end);
+    }).sort((a: any, b: any) => String(b.fecha || '').localeCompare(String(a.fecha || '')));
+    const ledgerMap = new Map<string, any>();
+    for (const entry of entries) {
+      for (const line of Array.isArray(entry.lineas) ? entry.lineas : []) {
+        const cuenta = String(line.cuenta || 'Sin cuenta');
+        const item = ledgerMap.get(cuenta) || { cuenta, debe: 0, haber: 0, movimientos: [] };
+        const debe = Number(line.debe || 0) * (String(line.moneda || 'Bs').toLowerCase() === 'usd' ? Number(entry.tasa_dolar || 0) : 1);
+        const haber = Number(line.haber || 0) * (String(line.moneda || 'Bs').toLowerCase() === 'usd' ? Number(entry.tasa_dolar || 0) : 1);
+        item.debe = addMoney(item.debe, debe);
+        item.haber = addMoney(item.haber, haber);
+        item.movimientos.push({ ...line, debe, haber, fecha: entry.fecha, documento: entry.documento, numero_asiento: entry.numero_asiento, origen: entry.origen, entry });
+        ledgerMap.set(cuenta, item);
+      }
+    }
+    const ledger = Array.from(ledgerMap.values()).map((item) => ({ ...item, saldo: subtractMoney(item.debe, item.haber) }));
+    res.json({ source: 'local_demo', data: { entries, ledger } });
+  });
+
+  app.post('/api/accounting/journal', async (req, res) => {
+    if (getNeonSql()) {
+      try {
+        const result = await saveAccountingEntry(req.body || {});
+        return res.json({ source: 'neon_postgres', data: result });
+      } catch (error) {
+        return res.status(400).json({ error: error instanceof Error ? error.message : 'No se pudo guardar el asiento.' });
+      }
+    }
+    const state = await readServerStore();
+    const entry = req.body || {};
+    const lines = Array.isArray(entry.lineas) ? entry.lineas : [];
+    const rate = Number(entry.tasa_dolar || 0);
+    const totalDebe = lines.reduce((sum: number, line: any) => addMoney(sum, Number(line.debe || 0) * (String(line.moneda || 'Bs').toLowerCase() === 'usd' ? rate : 1)), 0);
+    const totalHaber = lines.reduce((sum: number, line: any) => addMoney(sum, Number(line.haber || 0) * (String(line.moneda || 'Bs').toLowerCase() === 'usd' ? rate : 1)), 0);
+    if (!lines.length || Math.abs(totalDebe - totalHaber) > 0.01) {
+      return res.status(400).json({ error: 'El asiento debe estar cuadrado: Debe = Haber.' });
+    }
+    const entries = state.accountingEntries || [];
+    const existing = entry.id ? entries.find((item: any) => String(item.id) === String(entry.id)) : null;
+    const sequence = entries.reduce((max: number, item: any) => Math.max(max, Number(String(item.numero_asiento || '').replace(/^AS-/, '')) || 0), 0) + (existing ? 0 : 1);
+    const saved = {
+      ...entry,
+      id: String(existing?.id || entry.id || `asi-${Date.now()}`),
+      numero_asiento: String(existing?.numero_asiento || entry.numero_asiento || `AS-${String(sequence).padStart(6, '0')}`),
+      tipo: entry.tipo || 'manual',
+      origen: entry.origen || 'manual',
+      fecha: entry.fecha || new Date().toISOString(),
+      lineas: lines,
+      total_debe: totalDebe,
+      total_haber: totalHaber,
+    };
+    state.accountingEntries = existing
+      ? entries.map((item: any) => String(item.id) === saved.id ? saved : item)
+      : [...entries, saved];
+    await writeServerStore(state);
+    res.json({ source: 'local_demo', data: { id: saved.id, numeroAsiento: saved.numero_asiento, totalDebe, totalHaber } });
+  });
+
+  app.delete('/api/accounting/journal/:id', async (req, res) => {
+    if (getNeonSql()) {
+      try {
+        await deleteAccountingEntry(req.params.id);
+        return res.json({ ok: true });
+      } catch (error) {
+        logger.error('Error al eliminar asiento contable en Neon:', error);
+        return res.status(503).json({ error: 'No se pudo eliminar el asiento contable.' });
+      }
+    }
+    const state = await readServerStore();
+    const entries = state.accountingEntries || [];
+    const remaining = entries.filter((entry: any) => String(entry.id) !== String(req.params.id));
+    if (remaining.length === entries.length) return res.status(404).json({ error: 'No se encontró el asiento contable.' });
+    state.accountingEntries = remaining;
+    await writeServerStore(state);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/catalog/products', async (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+
+    const sql = getNeonSql();
+    if (sql) {
+      try {
+        const rows = await sql`SELECT * FROM shoe_products WHERE stock > 0 ORDER BY nombre ASC`;
+        const products = normalizeProducts(rows as any[]);
+        return res.json({
+          success: true,
+          count: products.length,
+          actualizado: new Date().toISOString(),
+          products,
+        });
+      } catch (err) {
+        logger.error('Error obteniendo productos de Neon para catálogo:', err);
+        if (process.env.NODE_ENV === 'production') return res.status(503).json({ success: false, error: 'No se pudo cargar el catálogo de esta empresa desde Neon.' });
+      }
+    }
+    const localProducts = (await readLocalProducts()).filter((p) => Number(p.stock) > 0);
+    res.json({ success: true, count: localProducts.length, products: localProducts });
+  });
+
+  app.post('/api/catalog/sync-github', (_req, res) => {
+    res.status(503).json({ success: false, error: 'La publicación en GitHub está desactivada en NEXOSS local.' });
+  });
+
+  app.use((req, res, next) => {
+    if (/^\/cartelera\/[0-9a-f-]{36}\/[0-9a-f]{64}\/?$/i.test(req.path)) {
+      res.set({
+        'Cache-Control': 'no-store, max-age=0',
+        'X-Robots-Tag': 'noindex, nofollow, noarchive',
+        'Referrer-Policy': 'no-referrer',
+      });
+    }
+    next();
+  });
+
+  // Never let an unknown API endpoint fall through to the SPA's index.html.
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'Ruta API no encontrada.' }));
+  app.use('/api', (err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    logger.error('Error no controlado en la API:', err);
+    if (res.headersSent) return next(err);
+    // Mensaje genérico: el detalle interno queda solo en el log.
+    return res.status(500).json({ error: 'No se pudo completar la operación. Revisa el registro del servidor.' });
+  });
+
+  // 11. Vite Middleware for Development / Static serving for Production
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        // Estas carpetas no forman parte de la pantalla: sin ignorarlas, guardar la carpeta fiscal
+        // o una venta (server/data) recargaba la página en pleno trabajo.
+        watch: { ignored: ['**/server/**', '**/emulator-data/**', '**/docs/**', '**/tests/**', '**/*.test.ts', '**/*.md'] },
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.join(process.cwd(), 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  const HOST = process.env.RENDER ? '0.0.0.0' : '127.0.0.1';
+  if (usePostgresControlPlane()) {
+    void retryTenantDatabaseProvisioning();
+    const provisioningTimer = setInterval(() => void retryTenantDatabaseProvisioning(), 30_000);
+    provisioningTimer.unref();
+  }
+  app.listen(PORT, HOST, () => {
+    logger.info(`NEXOSS iniciado en http://${HOST}:${PORT}`);
+  });
+}
+
+startServer();
+
         ),
         pending AS (
           SELECT id, ROW_NUMBER() OVER (ORDER BY created_at NULLS FIRST, id) AS row_num
