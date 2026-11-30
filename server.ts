@@ -2236,6 +2236,7 @@ async function startServer() {
     }
 
     let finalProducts: any[] = [];
+    let productsToSave: any[] = [];
     if (replaceExisting) {
       finalProducts = products;
     } else {
@@ -2252,7 +2253,18 @@ async function startServer() {
         await initDatabaseSchema();
         const statements: any[] = [];
         if (replaceExisting) statements.push(sql`DELETE FROM shoe_products`);
-        for (const p of products) {
+        for (const incoming of products) {
+          const existingRows = await sql`SELECT codigo_barras FROM shoe_products WHERE id = ${incoming.id} LIMIT 1`;
+          const existingBarcode = String(existingRows[0]?.codigo_barras || '').trim();
+          const submittedBarcode = String(incoming.codigo_barras || '').trim();
+          const isLegacyAuto = /^NX-AUTO(?:-|$)/i.test(submittedBarcode);
+          const finalBarcode = submittedBarcode && !isLegacyAuto
+            ? submittedBarcode
+            : existingBarcode && !/^NX-AUTO(?:-|$)/i.test(existingBarcode)
+              ? existingBarcode
+              : await nextInternalBarcode(sql);
+          const p = { ...incoming, codigo_barras: finalBarcode };
+          productsToSave.push(p);
           statements.push(sql`
             INSERT INTO shoe_products (
               id, nombre, marca, modelo, color, genero, categoria, clasificacion_inventario,
@@ -2278,11 +2290,28 @@ async function startServer() {
         logger.error('Error in bulk Neon insert:', err);
         return res.status(503).json({ success: false, error: 'No se pudo guardar la importación de productos en Neon.' });
       }
+    } else {
+      let maxCode = finalProducts.reduce((max: number, item: any) => {
+        const match = String(item.codigo_barras || '').match(/^NX(\\d{7,})$/);
+        return match ? Math.max(max, Number(match[1])) : max;
+      }, 0);
+      productsToSave = products.map((incoming: any) => {
+        const code = String(incoming.codigo_barras || '').trim();
+        if (code && !/^NX-AUTO(?:-|$)/i.test(code)) return incoming;
+        const existing = finalProducts.find((item: any) => item.id === incoming.id);
+        const existingCode = String(existing?.codigo_barras || '').trim();
+        if (existingCode && !/^NX-AUTO(?:-|$)/i.test(existingCode)) return { ...incoming, codigo_barras: existingCode };
+        maxCode += 1;
+        return { ...incoming, codigo_barras: `NX${String(maxCode).padStart(7, '0')}` };
+      });
     }
 
+    const mergedProducts = new Map(finalProducts.map((item: any) => [item.id, item]));
+    productsToSave.forEach((item: any) => mergedProducts.set(item.id, item));
+    finalProducts = Array.from(mergedProducts.values());
     await writeLocalProducts(finalProducts);
 
-    res.json({ success: true, count: products.length, total: finalProducts.length });
+    res.json({ success: true, count: productsToSave.length, total: finalProducts.length });
   });
 
   // Identificación de productos por EAN/UPC/GTIN. La consulta se hace desde el servidor
