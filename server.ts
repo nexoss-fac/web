@@ -2235,7 +2235,12 @@ async function startServer() {
       const current = await readLocalProducts();
       const existingMap = new Map(current.map((item: any) => [item.id, item]));
       products.forEach((p: any) => {
-        existingMap.set(p.id, p);
+        const existing = existingMap.get(p.id);
+        existingMap.set(p.id, {
+          ...existing,
+          ...p,
+          codigo_barras: String(existing?.codigo_barras || '').trim() || p.codigo_barras || undefined,
+        });
       });
       finalProducts = Array.from(existingMap.values());
     }
