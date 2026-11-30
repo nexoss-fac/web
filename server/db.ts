@@ -767,13 +767,33 @@ export async function getNextInvoiceNumber(prefix: 'MK' | 'MN' = 'MK'): Promise<
   if (!sql) return null;
   try {
     await initDatabaseSchema();
-    // Cast explícito: el parámetro del driver llega como TEXT, mientras que
-    // invoice_sequences.id es VARCHAR. Mantener el tipo alineado evita el
-    // error "operator does not exist: text = character varying" en el UPSERT.
+    // invoice_sequences.id is VARCHAR(30). Cast the bound prefix explicitly
+    // wherever PostgreSQL compares it with the sequence key, and to TEXT in
+    // regex construction, avoiding text/varchar operator-resolution errors.
     const rows = await (sql as any).query(
       `INSERT INTO invoice_sequences (id, last_number, updated_at)
        VALUES ($1::varchar(30), COALESCE((
-         SELECT MAX(CAST(SUBSTRING(numero_factura FROM '[0-9]+
+         SELECT MAX(CAST(SUBSTRING(numero_factura FROM '[0-9]+$') AS INTEGER))
+         FROM sales_transactions
+         WHERE numero_factura::text ~* ('^' || $1::text || '-[0-9]+$')
+       ), CASE WHEN $1::text = 'MN' THEN 100 ELSE 0 END) + 1, NOW())
+       ON CONFLICT (id) DO UPDATE SET
+         last_number = GREATEST(invoice_sequences.last_number, COALESCE((
+           SELECT MAX(CAST(SUBSTRING(numero_factura FROM '[0-9]+$') AS INTEGER))
+           FROM sales_transactions
+           WHERE numero_factura::text ~* ('^' || $1::text || '-[0-9]+$')
+         ), CASE WHEN $1::text = 'MN' THEN 100 ELSE 0 END)) + 1,
+         updated_at = NOW()
+       RETURNING last_number`,
+      [prefix]
+    );
+    const n = Number(rows?.[0]?.last_number) || (prefix === 'MN' ? 101 : 1);
+    return `${prefix}-${String(n).padStart(6, '0')}`;
+  } catch (err) {
+    logger.error('Error generando número de factura:', err);
+    return null;
+  }
+}
 
 export async function saveSaleAndDeductStock(sale: any): Promise<{
   ok: boolean;
