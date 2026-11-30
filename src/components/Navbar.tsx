@@ -58,7 +58,8 @@ export const Sidebar: React.FC<{
   companyRole?: string;
   isManufacturingIndustry?: boolean;
   companyName?: string;
-}> = ({ activeTab, setActiveTab, mobileOpen, setMobileOpen, isCompanyAdmin = false, isHealthIndustry = false, companyRole = '', isManufacturingIndustry = false, companyName = '' }) => {
+  isMakdCompany?: boolean;
+}> = ({ activeTab, setActiveTab, mobileOpen, setMobileOpen, isCompanyAdmin = false, isHealthIndustry = false, companyRole = '', isManufacturingIndustry = false, companyName = '', isMakdCompany = false }) => {
   const { criticalStockProducts, userRole, layaways, logoutSession } = useStore();
   const activeLayawaysCount = layaways ? layaways.filter((l) => l.estado === 'activo').length : 0;
   const navGroups = [
@@ -69,7 +70,7 @@ export const Sidebar: React.FC<{
       items: [
         { id: 'pos' as const, label: 'Ventas', subtitle: 'Inventario / Salida', icon: ShoppingCart, count: null },
         { id: 'layaways' as const, label: companyName.toLowerCase().includes('macizo') ? 'Créditos y Pedidos' : 'Crédito', icon: BookmarkCheck, count: activeLayawaysCount || null },
-        { id: 'collections' as const, label: 'Cobranza y anaqueles', icon: ClipboardList, count: null },
+        ...(!isMakdCompany ? [{ id: 'collections' as const, label: 'Cobranza y anaqueles', icon: ClipboardList, count: null }] : []),
         { id: 'cash' as const, label: 'Caja & Arqueo', icon: Wallet, count: null },
       ],
     },
@@ -102,7 +103,7 @@ export const Sidebar: React.FC<{
       { id: 'fiscal' as const, label: 'Cartelera fiscal', subtitle: 'Recaudos y documentos', icon: FolderOpen, count: null },
     ] },
   ];
-  const visibleNavGroups = companyRole === 'collector'
+  const visibleNavGroups = companyRole === 'collector' && !isMakdCompany
     ? [{ id: 'collections', label: 'Cobranza', icon: ClipboardList, items: [{ id: 'collections' as const, label: 'Mis cobranzas', subtitle: 'Clientes asignados', icon: ClipboardList, count: null }] }]
     : isHealthIndustry && companyRole === 'doctor'
     ? healthNavGroups.slice(0, 1)
