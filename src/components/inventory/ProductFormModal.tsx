@@ -852,13 +852,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     }
   };
 
-  const internalBarcodeForSku = (value: string) => {
-    const source = value.trim().toUpperCase() || `AUTO-${Date.now()}`;
-    let hash = 2166136261;
-    for (let i = 0; i < source.length; i++) hash = Math.imul(hash ^ source.charCodeAt(i), 16777619);
-    const prefix = source.replace(/[^A-Z0-9]/g, '').slice(0, 12) || 'ITEM';
-    return `NX-${prefix}-${(hash >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
-  };
+
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -926,7 +920,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           precio: Number(item.precio ?? parsedPrecio),
           nombre: item.nombre?.trim() || `${nombre.trim() || 'Producto por identificar'} ${index + 1}`,
           sku: variantSku,
-          codigo_barras: internalBarcodeForSku(variantSku),
+          codigo_barras: undefined,
           marca: item.marca?.trim() || baseProductData.marca,
           tipo: item.tipo || baseProductData.tipo,
           genero: item.genero || baseProductData.genero,
@@ -975,7 +969,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               color: variant.color,
               imagen: variant.imagen,
               sku: `${sku.trim().toUpperCase()}-${colorCode}-${formattedTalla}`,
-              codigo_barras: colorVariants.length === 1 && s.codigo_barras?.trim() ? s.codigo_barras.trim() : internalBarcodeForSku(`${sku.trim().toUpperCase()}-${colorCode}-${formattedTalla}`),
+              codigo_barras: s.codigo_barras?.trim() || undefined,
               talla: s.talla,
               stock: s.stock,
             });
@@ -990,7 +984,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             color: variant.color,
             imagen: variant.imagen,
             sku: `${sku.trim().toUpperCase()}-${formattedTalla}`,
-            codigo_barras: s.codigo_barras?.trim() || internalBarcodeForSku(`${sku.trim().toUpperCase()}-${formattedTalla}`),
+            codigo_barras: s.codigo_barras?.trim() || undefined,
             talla: s.talla,
             stock: s.stock,
           });
@@ -1007,7 +1001,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       onSave({
         ...baseProductData,
         sku: sku.trim().toUpperCase(),
-        codigo_barras: codigoBarras.replace(/\s+/g, '').trim() || internalBarcodeForSku(sku),
+        codigo_barras: codigoBarras.replace(/\s+/g, '').trim() || undefined,
         talla: singleTalla,
         stock: parseInt(singleStock, 10) || 0,
       });

@@ -139,7 +139,10 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
   const [isBatchWhiteBgOpen, setIsBatchWhiteBgOpen] = useState(false);
   const [isGeneratingBarcodes, setIsGeneratingBarcodes] = useState(false);
   const productsWithoutBarcode = useMemo(
-    () => products.filter((product) => !String(product.codigo_barras || '').trim()).length,
+    () => products.filter((product) => {
+      const code = String(product.codigo_barras || '').trim();
+      return !code;
+    }).length,
     [products]
   );
 
