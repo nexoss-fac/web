@@ -1,3 +1,4 @@
+import { projectCatalogItem } from './src/domain/universalCatalog.ts';
 import 'dotenv/config';
 import express from 'express';
 import { neon } from '@neondatabase/serverless';
@@ -2097,6 +2098,13 @@ async function startServer() {
   // Directorio universal: identidad compartida y notas privadas por empresa.
   // Products API (Neon or Local JSON persistence)
   app.get('/api/products', async (req, res) => {
+    // Opt-in representation; existing clients retain the original response contract.
+    const tenant = (req as TenantAuthenticatedRequest).tenant;
+    const universal = req.query.catalog === 'universal';
+    if (universal && !tenant) return res.status(403).json({ error: 'Se requiere contexto de empresa.' });
+    const represent = (rows: any[]) => universal && tenant
+      ? rows.map(row => projectCatalogItem(row, tenant.industryTemplate))
+      : rows;
     const sql = getNeonSql();
     if (sql) {
       try {
@@ -2110,14 +2118,14 @@ async function startServer() {
             ? { ...row, clasificacion_inventario: saved.clasificacion_inventario }
             : { ...row, clasificacion_inventario: row.clasificacion_inventario || 'Mercancía' };
         });
-        return res.json({ source: 'neon_postgres', data: normalized });
+        return res.json({ source: 'neon_postgres', data: represent(normalized) });
       } catch (err) {
         logger.error('Neon products fetch error, using local fallback:', err);
         if (process.env.NODE_ENV === 'production') return res.status(503).json({ error: 'No se pudieron cargar los productos de esta empresa desde Neon.' });
       }
     }
     const local = await readLocalProducts();
-    res.json({ source: 'local_file', data: local });
+    res.json({ source: 'local_file', data: represent(local) });
   });
 
   app.post('/api/products', async (req, res) => {
