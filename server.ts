@@ -1,4 +1,4 @@
-import { projectCatalogItem } from './src/domain/universalCatalog.ts';
+import { selectCatalogRepresentation } from './server/routes/catalogRepresentation.ts';
 import 'dotenv/config';
 import express from 'express';
 import { neon } from '@neondatabase/serverless';
@@ -2100,11 +2100,9 @@ async function startServer() {
   app.get('/api/products', async (req, res) => {
     // Opt-in representation; existing clients retain the original response contract.
     const tenant = (req as TenantAuthenticatedRequest).tenant;
-    const universal = req.query.catalog === 'universal';
-    if (universal && !tenant) return res.status(403).json({ error: 'Se requiere contexto de empresa.' });
-    const represent = (rows: any[]) => universal && tenant
-      ? rows.map(row => projectCatalogItem(row, tenant.industryTemplate))
-      : rows;
+    const selection = selectCatalogRepresentation(req.query.catalog, tenant);
+    if (!selection.allowed) return res.status(403).json({ error: 'Se requiere contexto de empresa.' });
+    const represent = selection.represent;
     const sql = getNeonSql();
     if (sql) {
       try {
