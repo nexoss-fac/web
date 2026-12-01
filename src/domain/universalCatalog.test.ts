@@ -33,3 +33,24 @@ test('manufacturing uses presentations and services use modalities', () => {
   assert.equal(service.variant.label, 'Modalidad');
   assert.equal(service.defaultTracksStock, false);
 });
+
+import { selectCatalogRepresentation } from '../../server/routes/catalogRepresentation.ts';
+
+test('legacy requests preserve the original response rows', () => {
+  const rows = [legacy];
+  const selection = selectCatalogRepresentation(undefined);
+  assert.ok(selection.allowed);
+  assert.equal(selection.represent(rows), rows);
+});
+
+test('universal requests require tenant context', () => {
+  assert.equal(selectCatalogRepresentation('universal').allowed, false);
+});
+
+test('representation follows authenticated tenant sector, not query parameters', () => {
+  const footwear = selectCatalogRepresentation('universal', { industryTemplate: 'footwear' });
+  const food = selectCatalogRepresentation('universal', { industryTemplate: 'food_manufacturing' });
+  assert.ok(footwear.allowed && food.allowed);
+  assert.equal((footwear.represent([legacy])[0] as ReturnType<typeof projectCatalogItem>).variant.label, 'Talla');
+  assert.equal((food.represent([legacy])[0] as ReturnType<typeof projectCatalogItem>).variant.label, 'Presentación');
+});
