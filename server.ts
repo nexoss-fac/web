@@ -59,7 +59,8 @@ import { analyzeReceiptImage, analyzeCurrencyOperation } from './server/receiptA
 import { scanFiscalDocument } from './server/fiscalDocumentAi.ts';
 import { compressFiscalPdfDataUrl } from './server/fiscalPdfCompression.ts';
 import { requireFirebaseAuth } from './server/auth/firebaseAuth.ts';
-import { LocalPlatformStore, acceptCompanyInvitation, createCompanyForVerifiedUser, createCompanyInvitation, findCompanyEmailMatches, getCompanyOnboardingMembership, hasActiveSubscription, isInvitationPending, normalizeInventoryCategories, isPlatformAdmin, type MembershipRole, type Plan } from './server/multiempresa/platformStore.ts';
+import { LocalPlatformStore, acceptCompanyInvitation, createCompanyForVerifiedUser, createCompanyInvitation, findCompanyEmailMatches, getCompanyOnboardingMembership, hasActiveSubscription, isInvitationPending, normalizeInventoryCategories, isPlatformAdmin, type MembershipRole, type Plan, canInviteRoleForIndustry, isInvitableMembershipRole,
+} from './server/multiempresa/platformStore.ts';
 import { createPostgresControlPlaneRepositoryFromEnvironment, type PostgresControlPlaneRepository } from './server/multiempresa/postgresControlPlaneRepository.ts';
 import { createCompanyAccessMiddleware, createPostgresCompanyAccessMiddleware, requireTenantRole, tenantStorageContext, type TenantAuthenticatedRequest } from './server/multiempresa/companyAccess.ts';
 import { LocalEnvironmentTenantSecretProvider } from './server/multiempresa/tenantSecretProvider.ts';
@@ -991,7 +992,7 @@ async function startServer() {
     const identity = (req as any).firebaseIdentity;
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const role = req.body?.role;
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !['admin', 'accountant', 'auditor', 'supervisor', 'cashier', 'collector'].includes(role)) return res.status(400).json({ error: 'Correo o rol inválido.' });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !isInvitableMembershipRole(role)) return res.status(400).json({ error: 'Correo o rol inválido.' });
     if (usePostgresControlPlane()) {
       try {
         const invitation = await getPostgresControlPlane().createInvitation(
@@ -1018,6 +1019,7 @@ async function startServer() {
         const subscription = state.subscriptions.find((item) => item.companyId === req.params.companyId);
         const plan = subscription && state.plans.find((item) => item.id === subscription.planId);
         if (!ownerMembership || !company || !subscription || !hasActiveSubscription(state, req.params.companyId)) return { error: 'No autorizado o empresa deshabilitada.' };
+        if (!canInviteRoleForIndustry(role, company.workspace.industryTemplate, company.activity)) return { error: 'El rol médico solo puede asignarse a empresas del sector Salud.' };
         if (state.memberships.filter((item) => item.companyId === company.id && item.status === 'active').length + state.invitations.filter((item) => item.companyId === company.id && isInvitationPending(item)).length >= (plan?.limits.users || 1)) return { error: 'El plan alcanzó el límite de usuarios.' };
         if (state.invitations.some((item) => item.companyId === company.id && item.email.toLowerCase() === email && isInvitationPending(item))) return { error: 'Ya existe una invitación pendiente para ese correo.' };
         if (state.users.some((item) => item.email.toLowerCase() === email) && state.memberships.some((item) => item.companyId === company.id && item.userId === state.users.find((candidate) => candidate.email.toLowerCase() === email)?.id && item.status === 'active')) return { error: 'Ese correo ya es miembro de la empresa.' };
@@ -1298,6 +1300,7 @@ async function startServer() {
         const company = await getPostgresControlPlane().getCompanyIdentity(tenant.companyId);
         if (!company) return res.status(404).json({ error: 'No se encontró el perfil de esta empresa.' });
         return res.json({ company: {
+          id: tenant.companyId,
           legalName: company.legalName,
           tradeName: company.tradeName,
           address: company.address,
@@ -1309,6 +1312,7 @@ async function startServer() {
       const company = PLATFORM_STORE.readState().companies.find((item) => item.id === tenant.companyId);
       if (!company) return res.status(404).json({ error: 'No se encontró el perfil de esta empresa.' });
       return res.json({ company: {
+        id: tenant.companyId,
         legalName: company.legalName,
         tradeName: company.tradeName,
         address: company.address,
