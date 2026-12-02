@@ -313,6 +313,8 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
         {formKind === 'prescription' && <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-slate-800">
           <p><strong>Alergias registradas:</strong> {record?.patient.allergies || 'Sin información registrada. Verifica antes de prescribir.'}</p>
           <p className="mt-1">La selección completa solo el nombre. El profesional indica dosis, frecuencia, duración e indicaciones.</p>
+          <p className="mt-2"><a href="https://www.vademecum.es/ve/medicamentos" target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"
+            className="font-semibold text-teal-900 underline underline-offset-2">Consultar Vademecum Venezuela</a> <span className="text-xs text-slate-600">(sitio externo, sin enviar el nombre del paciente ni lo que escribiste en el récipe)</span></p>
         </div>}
         {isDoctor && isClinicalIssuance(formKind) && !professional && <div className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
           Completa tu nombre, título, especialidad, MPPS y CMEB antes de emitir. <button type="button" className="font-semibold underline" onClick={() => window.dispatchEvent(new Event('nexoss:open-professional-profile'))}>Abrir perfil profesional</button>
