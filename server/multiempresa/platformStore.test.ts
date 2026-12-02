@@ -1,3 +1,4 @@
+import { canInviteRoleForIndustry, isInvitableMembershipRole } from './platformStore.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -163,4 +164,13 @@ test('solo owner/admin de empresa habilitada puede leer configuración y datos f
     state = store.readState();
     assert.equal(getCompanyOnboardingMembership(state, 'uid-owner', company.id), null);
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('la ruta de invitaciones admite al médico solo en empresas de salud y no concede el rol propietario', () => {
+  assert.equal(isInvitableMembershipRole('doctor'), true);
+  assert.equal(isInvitableMembershipRole('owner'), false);
+  assert.equal(isInvitableMembershipRole(null), false);
+  assert.equal(canInviteRoleForIndustry('doctor', 'health'), true);
+  assert.equal(canInviteRoleForIndustry('doctor', 'footwear'), false);
+  assert.equal(canInviteRoleForIndustry('cashier', 'footwear'), true);
 });

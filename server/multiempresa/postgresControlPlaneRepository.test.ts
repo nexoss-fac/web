@@ -101,3 +101,28 @@ test('no permite invitar a un correo que ya pertenece activamente a la empresa',
   assert.deepEqual(outcome, { error: 'Ese correo ya pertenece a un miembro activo de esta empresa.' });
   assert.equal(pool.queries.some((query) => query.text.includes('INSERT INTO company_invitations')), false);
 });
+
+test('la invitación médica se crea para el administrador de Salud y no escribe en comercios', async () => {
+  for (const industry of ['health', 'footwear']) {
+    const pool = mockPool((text, values) => {
+      if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(text)) return result();
+      if (text.includes('SELECT u.id AS user_id, p.max_users')) {
+        assert.deepEqual(values, ['owner-fixture', 'tenant-fixture']);
+        return result([{ user_id: 'platform-fixture', max_users: 4, workspace: { industryTemplate: industry } }]);
+      }
+      if (text.includes('UPDATE company_invitations SET status =')) return result();
+      if (text.includes('::text AS count')) return result([{ count: '1' }]);
+      if (text.includes('SELECT 1 FROM platform_users u')) return result();
+      if (text.includes('INSERT INTO company_invitations')) {
+        assert.equal(values[3], 'doctor');
+        return result([{ expires_at: new Date('2026-12-10T00:00:00Z') }]);
+      }
+      return result();
+    });
+    const repository = new PostgresControlPlaneRepository(pool);
+    const created = await repository.createInvitation('tenant-fixture', 'medico@example.invalid', 'doctor', { uid: 'owner-fixture' });
+    assert.equal(pool.queries.some(query => query.text.includes('INSERT INTO company_invitations')), industry === 'health');
+    if (industry === 'health') assert.ok(created && 'id' in created);
+    else assert.deepEqual(created, { error: 'El rol médico solo puede asignarse a empresas del sector Salud.' });
+  }
+});

@@ -1,10 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { ALL_INDUSTRY_CATEGORIES, normalizeIndustryTemplate } from '../../src/domain/companyIndustries.ts';
+import { ALL_INDUSTRY_CATEGORIES, normalizeIndustryTemplate, resolveIndustryTemplate } from '../../src/domain/companyIndustries.ts';
 
 export type CompanyStatus = 'onboarding' | 'active' | 'suspended' | 'archived';
 export type MembershipRole = 'owner' | 'admin' | 'accountant' | 'auditor' | 'supervisor' | 'cashier' | 'doctor' | 'collector';
+const INVITABLE_MEMBERSHIP_ROLES = new Set<unknown>(['admin', 'accountant', 'auditor', 'supervisor', 'cashier', 'doctor', 'collector']);
+
+export function isInvitableMembershipRole(value: unknown): value is Exclude<MembershipRole, 'owner'> {
+  return typeof value === 'string' && INVITABLE_MEMBERSHIP_ROLES.has(value);
+}
+
+export function canInviteRoleForIndustry(role: Exclude<MembershipRole, 'owner'>, industry: unknown, activity?: string): boolean {
+  return role !== 'doctor' || resolveIndustryTemplate(industry, activity || '') === 'health';
+}
+
 export type SubscriptionStatus = 'trialing' | 'active' | 'past_due' | 'suspended' | 'canceled';
 
 export interface PlatformCompany {

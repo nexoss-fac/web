@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
 import {
+  canInviteRoleForIndustry,
   normalizeCompanyInput,
   type AuditEvent,
   type MembershipRole,
@@ -647,7 +648,7 @@ export class PostgresControlPlaneRepository implements TenantRepository {
   async createInvitation(companyId: string, email: string, role: Exclude<MembershipRole, 'owner'>, identity: { uid: string }): Promise<{ id: string; expiresAt: string } | { error: string } | null> {
     return this.transaction(async (client) => {
       const authorized = await client.query(
-        `SELECT u.id AS user_id, p.max_users, c.workspace
+        `SELECT u.id AS user_id, p.max_users, c.workspace, c.economic_activity AS activity
          FROM platform_users u
          JOIN company_memberships m ON m.user_id = u.id AND m.company_id = $2
            AND m.status = 'active' AND m.role IN ('owner', 'admin')
@@ -661,7 +662,7 @@ export class PostgresControlPlaneRepository implements TenantRepository {
       );
       const owner = authorized.rows[0];
       if (!owner) return null;
-      if (role === 'doctor' && owner.workspace?.industryTemplate !== 'health') return { error: 'El rol médico solo puede asignarse a empresas del sector Salud.' };
+      if (!canInviteRoleForIndustry(role, owner.workspace?.industryTemplate, owner.activity)) return { error: 'El rol médico solo puede asignarse a empresas del sector Salud.' };
       await client.query(
         `UPDATE company_invitations SET status = 'expired'
          WHERE company_id = $1 AND status = 'pending' AND expires_at <= NOW()`,
