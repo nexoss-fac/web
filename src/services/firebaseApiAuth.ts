@@ -17,13 +17,15 @@ export function installFirebaseApiAuthFetch(): void {
 
     if (!isProtectedApi || !auth?.currentUser) return nativeFetch(request);
 
+    // Capture the intended tenant at invocation, before Firebase token resolution.
+    // Explicit selectors are used by scoped forms and are still verified server-side.
+    const companyId = request.headers.get('X-Company-Id') || localStorage.getItem('nexoss_active_company_id');
     try {
       const idToken = await auth.currentUser.getIdToken();
       const headers = new Headers(request.headers);
       headers.set('Authorization', `Bearer ${idToken}`);
       // This is an untrusted tenant selector. Express verifies an active
       // membership and subscription before using it for any data operation.
-      const companyId = localStorage.getItem('nexoss_active_company_id');
       if (companyId) headers.set('X-Company-Id', companyId);
       return nativeFetch(new Request(request, { headers }));
     } catch {

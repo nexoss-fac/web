@@ -5,6 +5,7 @@ import { AlertCircle, Building2, LoaderCircle, LogOut, Plus, ShieldCheck } from 
 import type { FirebaseUser } from '../../lib/firebase';
 
 import { LoginPage } from '../auth/LoginPage';
+import { DoctorProfessionalProfile } from './DoctorProfessionalProfile';
 
 import { refreshCurrentFirebaseUser, resendVerificationEmail } from '../../lib/firebase';
 import { COMPANY_INDUSTRIES, INDUSTRY_WORKFLOWS, resolveIndustryTemplate } from '../../domain/companyIndustries';
@@ -238,7 +239,12 @@ export const CompanyWorkspaceGate: React.FC<Props> = ({ user, loading, onTenantS
 
   if (!user.emailVerified) return <main className="min-h-screen grid place-items-center bg-slate-950 px-4 text-slate-100"><section className="max-w-lg rounded-2xl border border-slate-800 bg-slate-900 p-7"><h1 className="text-xl font-bold">Verifica tu correo</h1><p className="mt-3 text-sm text-slate-300">Firebase todavía no marca {user.email} como verificado. La identidad debe estar verificada antes de registrar empresas o aceptar invitaciones.</p><p className="mt-2 text-xs text-slate-400">En el emulador local, abre Firebase Emulator UI → Authentication → Users y utiliza el enlace de verificación generado.</p><div className="mt-5 grid gap-2 sm:grid-cols-2"><button onClick={() => void resendVerificationEmail().then(()=>setError('Enlace solicitado. Revisa Firebase Emulator UI.')).catch(()=>setError('No se pudo solicitar el enlace.'))} className="rounded-lg border border-slate-700 px-3 py-2 text-sm">Solicitar enlace</button><button onClick={() => void refreshCurrentFirebaseUser().then(()=>window.location.reload()).catch(()=>setError('No se pudo actualizar la sesión.'))} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-bold">Ya verifiqué · actualizar</button></div>{error && <p role="alert" className="mt-3 text-sm text-rose-300">{error}</p>}<button onClick={() => void onLogout()} className="mt-4 text-xs text-slate-400">Cerrar sesión</button></section></main>;
 
-  if (activeCompany?.status === 'active' && localStorage.getItem('nexoss_active_company_id') === activeCompany.id && mode === 'list') return <>{children}</>;
+  if (activeCompany?.status === 'active' && localStorage.getItem('nexoss_active_company_id') === activeCompany.id && mode === 'list') {
+    const isClinicDoctor = activeCompany.role === 'doctor' && resolveIndustryTemplate(activeCompany.industryTemplate, activeCompany.activity || '') === 'health';
+    return <>{children}{isClinicDoctor && <DoctorProfessionalProfile
+      key={user.uid + ':' + activeCompany.id} companyId={activeCompany.id}
+      companyName={activeCompany.tradeName || activeCompany.legalName} suggestedName={user.displayName} />}</>;
+  }
 
 
 

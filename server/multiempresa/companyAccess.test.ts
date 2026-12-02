@@ -154,6 +154,10 @@ test('médico solo puede operar el expediente clínico y no puede cobrar ni acce
     ['POST', '/api/health/patients/123/exam-orders'],
     ['POST', '/api/health/patients/123/reports'],
     ['GET', '/api/health/providers'],
+    ['GET', '/api/health/professional-profile'],
+    ['GET', '/api/company/identity'],
+    ['PUT', '/api/health/professional-profile'],
+    ['PATCH', '/api/health/patients/123/clinical-history'],
   ]) {
     assert.equal(run('doctor', method, url, {}, 'health').nextCalled, true, `${method} ${url}`);
   }
@@ -163,11 +167,16 @@ test('médico solo puede operar el expediente clínico y no puede cobrar ni acce
     ['GET', '/api/health/patients/123/record/extra'],
     ['POST', '/api/health/payments/123/installments'],
     ['POST', '/api/health/providers'],
+    ['GET', '/api/health/professional-profile/otro'],
+    ['POST', '/api/health/professional-profile'],
+    ['DELETE', '/api/health/professional-profile'],
+    ['PATCH', '/api/health/professional-profile'],
     ['POST', '/api/health/blog'],
     ['GET', '/api/accounting'],
     ['POST', '/api/sales'],
     ['GET', '/api/expenses'],
     ['GET', '/api/company/profile'],
+    ['PUT', '/api/company/identity'],
   ]) {
     const result = run('doctor', method, url, {}, 'health');
     assert.equal(result.status, 403, `${method} ${url}`);
@@ -177,4 +186,5 @@ test('médico solo puede operar el expediente clínico y no puede cobrar ni acce
 
 test('médico no puede acceder a funciones clínicas de otra industria', () => {
   assert.equal(run('doctor', 'GET', '/api/health/patients', {}, 'commerce').status, 403);
+  assert.equal(run('doctor', 'PUT', '/api/health/professional-profile', {}, 'commerce').status, 403);
 });

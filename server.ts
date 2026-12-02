@@ -1298,6 +1298,7 @@ async function startServer() {
         const company = await getPostgresControlPlane().getCompanyIdentity(tenant.companyId);
         if (!company) return res.status(404).json({ error: 'No se encontró el perfil de esta empresa.' });
         return res.json({ company: {
+          id: tenant.companyId,
           legalName: company.legalName,
           tradeName: company.tradeName,
           address: company.address,
@@ -1309,6 +1310,7 @@ async function startServer() {
       const company = PLATFORM_STORE.readState().companies.find((item) => item.id === tenant.companyId);
       if (!company) return res.status(404).json({ error: 'No se encontró el perfil de esta empresa.' });
       return res.json({ company: {
+        id: tenant.companyId,
         legalName: company.legalName,
         tradeName: company.tradeName,
         address: company.address,

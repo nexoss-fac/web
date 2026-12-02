@@ -2,6 +2,8 @@ import type { Express, Request, RequestHandler, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { getNeonSql, initDatabaseSchema } from '../db.ts';
 import type { TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
+import { updatePatientClinicalHistory, validateClinicalHistoryPatch } from './clinicalHistoryPatch.ts';
+import { readProfessionalProfile, resolveClinicalIssuer, saveProfessionalProfile, validateProfessionalProfile } from './professionalProfile.ts';
 
 type Sql = NonNullable<ReturnType<typeof getNeonSql>>;
 const text = (value: unknown, max: number) => typeof value === 'string' ? value.trim().slice(0, max) : '';
@@ -19,6 +21,24 @@ function identity(req: Request) {
   return (req as TenantAuthenticatedRequest).tenant?.uid || 'system';
 }
 
+/** Only called after tenant and role checks in the route wrapper. */
+function clinicalTenant(req: Request) {
+  return (req as TenantAuthenticatedRequest).tenant!;
+}
+
+async function clinicalIssuer(req: Request, res: Response, sql: Sql) {
+  const tenant = clinicalTenant(req);
+  const issuer = await resolveClinicalIssuer(sql, tenant, text(req.body?.providerName, 180));
+  if (!issuer) {
+    if (tenant.role === 'doctor') {
+      res.status(409).json({ code: 'PROFESSIONAL_PROFILE_REQUIRED', error: 'Completa tu perfil profesional (título, especialidad, MPPS y CMEB) para emitir este documento.' });
+    } else {
+      res.status(400).json({ error: 'Indica el profesional responsable del documento.' });
+    }
+  }
+  return issuer;
+}
+
 export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): void {
   const clinicStaffOnly: RequestHandler = (req, res, next) => {
     const role = (req as TenantAuthenticatedRequest).tenant?.role;
@@ -34,6 +54,20 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): v
     try { await initDatabaseSchema(); await handler(req, res, sql); }
     catch { return res.status(503).json({ error: 'No se pudo procesar la información clínica.' }); }
   }] as const;
+
+  app.get('/api/health/professional-profile', ...route(async (req, res, sql) => {
+    res.set('Cache-Control', 'no-store');
+    const profile = await readProfessionalProfile(sql, clinicalTenant(req));
+    return res.json({ profile, complete: validateProfessionalProfile(profile).ok });
+  }, ['doctor']));
+
+  app.put('/api/health/professional-profile', ...route(async (req, res, sql) => {
+    res.set('Cache-Control', 'no-store');
+    const validated = validateProfessionalProfile(req.body);
+    if (validated.ok === false) return res.status(400).json({ error: validated.error });
+    const profile = await saveProfessionalProfile(sql, clinicalTenant(req), validated.profile);
+    return res.json({ profile, complete: true });
+  }, ['doctor']));
 
   app.get('/api/health/patients', ...route(async (_req, res, sql) => {
     const patients = await sql`SELECT id, patient_number, first_name, last_name, national_id, occupation, gender, birth_date, phone, email, created_at FROM health_patients ORDER BY last_name, first_name LIMIT 500`;
@@ -148,6 +182,19 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): v
     return res.json({ patient: found[0], appointments, consultations, prescriptions, examOrders, reports, payments, aestheticHistories });
   }));
 
+  app.patch('/api/health/patients/:patientId/clinical-history', ...route(async (req, res, sql) => {
+    res.set('Cache-Control', 'no-store');
+    const patientId = req.params.patientId;
+    if (typeof patientId !== 'string' || !patientId.trim() || patientId.length > 64 || patientId.includes('\0')) {
+      return res.status(400).json({ error: 'Indica un paciente válido.' });
+    }
+    const patch = validateClinicalHistoryPatch(req.body);
+    if (patch.valid === false) return res.status(400).json({ error: patch.error });
+    const patient = await updatePatientClinicalHistory(sql, patientId, patch.values);
+    if (!patient) return res.status(404).json({ error: 'No se encontró el paciente.' });
+    return res.json({ patient });
+  }));
+
   app.post('/api/health/patients/:patientId/appointments', ...route(async (req, res, sql) => {
     const patientId = text(req.params.patientId, 64); const provider = text(req.body?.providerName, 180); const startsAt = text(req.body?.startsAt, 40);
     if (!provider || !Number.isFinite(Date.parse(startsAt))) return res.status(400).json({ error: 'Indica profesional y fecha válida para la cita.' });
@@ -166,29 +213,35 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): v
   }));
 
   app.post('/api/health/patients/:patientId/prescriptions', ...route(async (req, res, sql) => {
-    const patientId = text(req.params.patientId, 64); const provider = text(req.body?.providerName, 180); const medication = text(req.body?.medicationName, 240);
-    if (!provider || !medication) return res.status(400).json({ error: 'Profesional y medicamento son obligatorios.' });
+    const patientId = text(req.params.patientId, 64); const medication = text(req.body?.medicationName, 240);
+    if (!medication) return res.status(400).json({ error: 'Indica el medicamento.' });
+    const provider = await clinicalIssuer(req, res, sql);
+    if (!provider) return;
     const id = randomUUID();
-    const rows = await sql`INSERT INTO health_prescriptions (id, patient_id, consultation_id, provider_name, medication_name, dosage, frequency, duration, instructions, created_by)
-      VALUES (${id}, ${patientId}, ${text(req.body?.consultationId, 64) || null}, ${provider}, ${medication}, ${text(req.body?.dosage, 160)}, ${text(req.body?.frequency, 160)}, ${text(req.body?.duration, 120)}, ${text(req.body?.instructions, 3000)}, ${identity(req)}) RETURNING *`;
+    const rows = await sql`INSERT INTO health_prescriptions (id, patient_id, consultation_id, provider_name, provider_title, provider_specialty, provider_mpps, provider_cmeb, medication_name, dosage, frequency, duration, instructions, created_by)
+      VALUES (${id}, ${patientId}, ${text(req.body?.consultationId, 64) || null}, ${provider.name}, ${provider.professionalTitle}, ${provider.specialty}, ${provider.mpps}, ${provider.cmeb}, ${medication}, ${text(req.body?.dosage, 160)}, ${text(req.body?.frequency, 160)}, ${text(req.body?.duration, 120)}, ${text(req.body?.instructions, 3000)}, ${identity(req)}) RETURNING *`;
     return res.status(201).json({ prescription: rows[0] });
   }));
 
   app.post('/api/health/patients/:patientId/exam-orders', ...route(async (req, res, sql) => {
-    const patientId = text(req.params.patientId, 64); const provider = text(req.body?.providerName, 180); const examName = text(req.body?.examName, 240);
-    if (!provider || !examName) return res.status(400).json({ error: 'Profesional y examen son obligatorios.' });
+    const patientId = text(req.params.patientId, 64); const examName = text(req.body?.examName, 240);
+    if (!examName) return res.status(400).json({ error: 'Indica el examen.' });
+    const provider = await clinicalIssuer(req, res, sql);
+    if (!provider) return;
     const id = randomUUID();
-    const rows = await sql`INSERT INTO health_exam_orders (id, patient_id, consultation_id, provider_name, exam_name, instructions, created_by)
-      VALUES (${id}, ${patientId}, ${text(req.body?.consultationId, 64) || null}, ${provider}, ${examName}, ${text(req.body?.instructions, 3000)}, ${identity(req)}) RETURNING *`;
+    const rows = await sql`INSERT INTO health_exam_orders (id, patient_id, consultation_id, provider_name, provider_title, provider_specialty, provider_mpps, provider_cmeb, exam_name, instructions, created_by)
+      VALUES (${id}, ${patientId}, ${text(req.body?.consultationId, 64) || null}, ${provider.name}, ${provider.professionalTitle}, ${provider.specialty}, ${provider.mpps}, ${provider.cmeb}, ${examName}, ${text(req.body?.instructions, 3000)}, ${identity(req)}) RETURNING *`;
     return res.status(201).json({ examOrder: rows[0] });
   }));
 
   app.post('/api/health/patients/:patientId/reports', ...route(async (req, res, sql) => {
-    const patientId = text(req.params.patientId, 64); const provider = text(req.body?.providerName, 180); const title = text(req.body?.title, 240); const content = text(req.body?.content, 12_000);
-    if (!provider || !title || !content) return res.status(400).json({ error: 'Título, contenido del informe y profesional son obligatorios.' });
+    const patientId = text(req.params.patientId, 64); const title = text(req.body?.title, 240); const content = text(req.body?.content, 12_000);
+    if (!title || !content) return res.status(400).json({ error: 'Título y contenido del informe son obligatorios.' });
+    const provider = await clinicalIssuer(req, res, sql);
+    if (!provider) return;
     const id = randomUUID();
-    const rows = await sql`INSERT INTO health_patient_reports (id, patient_id, consultation_id, title, patient_visible_content, provider_name, created_by)
-      VALUES (${id}, ${patientId}, ${text(req.body?.consultationId, 64) || null}, ${title}, ${content}, ${provider}, ${identity(req)}) RETURNING *`;
+    const rows = await sql`INSERT INTO health_patient_reports (id, patient_id, consultation_id, title, patient_visible_content, provider_name, provider_title, provider_specialty, provider_mpps, provider_cmeb, created_by)
+      VALUES (${id}, ${patientId}, ${text(req.body?.consultationId, 64) || null}, ${title}, ${content}, ${provider.name}, ${provider.professionalTitle}, ${provider.specialty}, ${provider.mpps}, ${provider.cmeb}, ${identity(req)}) RETURNING *`;
     return res.status(201).json({ report: rows[0] });
   }));
 
