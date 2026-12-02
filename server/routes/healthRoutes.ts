@@ -1,3 +1,4 @@
+import { STARTER_DENTAL_SERVICES, isDentalWorkspace, normalizeDentalCatalog } from '../../src/domain/dentalCatalog.ts';
 import type { Express, Request, RequestHandler, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { getNeonSql, initDatabaseSchema } from '../db.ts';
@@ -54,6 +55,33 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): v
     try { await initDatabaseSchema(); await handler(req, res, sql); }
     catch { return res.status(503).json({ error: 'No se pudo procesar la información clínica.' }); }
   }] as const;
+
+  app.get('/api/health/dental-catalog', ...route(async (req, res, sql) => {
+    res.set('Cache-Control', 'no-store');
+    const tenant = clinicalTenant(req);
+    if (!isDentalWorkspace(tenant.industryTemplate, tenant.healthSpecialty)) return res.json({ enabled: false });
+    const rows = await sql`SELECT services, revision FROM health_dental_catalog WHERE company_id = ${tenant.companyId}`;
+    return res.json({ enabled: true, services: rows[0]?.services ?? STARTER_DENTAL_SERVICES, revision: rows[0]?.revision ?? 0 });
+  }));
+
+  app.put('/api/health/dental-catalog', ...route(async (req, res, sql) => {
+    res.set('Cache-Control', 'no-store');
+    const tenant = clinicalTenant(req);
+    if (!isDentalWorkspace(tenant.industryTemplate, tenant.healthSpecialty)) return res.status(403).json({ error: 'El perfil Odontología no está habilitado.' });
+    const services = normalizeDentalCatalog(req.body?.services);
+    const revision = req.body?.revision;
+    if (!services || !Number.isInteger(revision) || revision < 0 || revision >= 2147483647) {
+      return res.status(400).json({ error: 'Revisa los nombres, las duraciones y los servicios duplicados.' });
+    }
+    const serialized = JSON.stringify(services);
+    const rows = revision === 0
+      ? await sql`INSERT INTO health_dental_catalog (company_id, services, revision)
+          VALUES (${tenant.companyId}, ${serialized}::jsonb, 1) ON CONFLICT (company_id) DO NOTHING RETURNING revision`
+      : await sql`UPDATE health_dental_catalog SET services = ${serialized}::jsonb, revision = revision + 1
+          WHERE company_id = ${tenant.companyId} AND revision = ${revision} RETURNING revision`;
+    if (!rows[0]) return res.status(409).json({ error: 'Otra persona cambió el catálogo. Recarga la página antes de volver a editarlo.' });
+    return res.json({ enabled: true, services, revision: rows[0].revision });
+  }, ['owner', 'admin']));
 
   app.get('/api/health/professional-profile', ...route(async (req, res, sql) => {
     res.set('Cache-Control', 'no-store');

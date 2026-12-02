@@ -1,3 +1,4 @@
+import { initialHealthSpecialty } from '../../src/domain/dentalCatalog.ts';
 import { randomUUID } from 'node:crypto';
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
 import {
@@ -274,6 +275,7 @@ export class PostgresControlPlaneRepository implements TenantRepository {
     return {
       userId: row.user_id, companyId: row.company_id, slug: row.slug, companyStatus: row.company_status,
       industryTemplate: resolveIndustryTemplate(row.workspace?.industryTemplate, row.economic_activity || ''),
+      ...(row.workspace?.healthSpecialty === 'dentistry' ? { healthSpecialty: 'dentistry' as const } : {}),
       membershipStatus: row.membership_status, role: row.role, collectorPermissions: row.collector_permissions || {},
       secretReference: row.secret_reference, encryptedConnectionSecret: row.encrypted_connection_secret,
       connectionStatus: row.connection_status || 'provisioning',
@@ -433,6 +435,7 @@ export class PostgresControlPlaneRepository implements TenantRepository {
     const companyInput = normalizeCompanyInput(input);
     const rawInput = input && typeof input === 'object' ? input as Record<string, unknown> : {};
     const industryTemplate = normalizeIndustryTemplate(rawInput.industryTemplate, companyInput.activity);
+  const workspace = { industryTemplate, ...initialHealthSpecialty(industryTemplate, rawInput.healthSpecialty) };
     return this.transaction(async (client) => {
       const userId = await this.ensureUser(client, { uid: identity.uid, email: identity.email!, displayName: identity.displayName });
       const trial = await client.query<{ id: string }>(`SELECT id FROM platform_plans WHERE id = 'trial' AND active = TRUE FOR SHARE`);
@@ -446,7 +449,7 @@ export class PostgresControlPlaneRepository implements TenantRepository {
          RETURNING *`,
         [id, `${slugBase}-${id.slice(0, 8)}`, companyInput.legalName, companyInput.tradeName, companyInput.taxId,
           companyInput.countryCode, companyInput.activity, companyInput.address, companyInput.phone,
-          companyInput.email, companyInput.logoUrl, JSON.stringify({ industryTemplate })],
+          companyInput.email, companyInput.logoUrl, JSON.stringify(workspace)],
       );
       await client.query(
         `INSERT INTO company_memberships (company_id, user_id, role, status) VALUES ($1, $2, 'owner', 'active')`,

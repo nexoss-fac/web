@@ -653,7 +653,7 @@ async function startServer() {
       } catch (error) {
         const message = error instanceof Error ? error.message : '';
         if (message.includes('Ya existe')) return res.status(409).json({ error: message });
-        if (message.includes('obligatoria') || message.includes('correo verificado')) return res.status(400).json({ error: message });
+        if (message.includes('obligatoria') || message.includes('correo verificado') || message.includes('especialidad válida')) return res.status(400).json({ error: message });
         return res.status(503).json({ error: 'No se pudo crear la empresa.' });
       }
     }
@@ -663,7 +663,7 @@ async function startServer() {
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
       if (message.includes('Ya existe')) return res.status(409).json({ error: message });
-      return res.status(message.includes('obligatoria') || message.includes('identidad') ? 400 : 503).json({ error: message || 'No se pudo crear la empresa.' });
+      return res.status(message.includes('obligatoria') || message.includes('identidad') || message.includes('especialidad válida') ? 400 : 503).json({ error: message || 'No se pudo crear la empresa.' });
     }
   });
 

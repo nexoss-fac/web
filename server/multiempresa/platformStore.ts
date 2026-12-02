@@ -1,3 +1,4 @@
+import { initialHealthSpecialty } from '../../src/domain/dentalCatalog.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -118,6 +119,7 @@ export function createCompanyForVerifiedUser(store: LocalPlatformStore, input: u
   const companyInput = normalizeCompanyInput(input);
   const rawInput = input && typeof input === 'object' ? input as Record<string, unknown> : {};
   const industryTemplate = normalizeIndustryTemplate(rawInput.industryTemplate, companyInput.activity);
+  const workspace = { industryTemplate, ...initialHealthSpecialty(industryTemplate, rawInput.healthSpecialty) };
   return store.update((state) => {
     const normalizedTaxId = companyInput.taxId.replace(/[^a-z0-9]/gi, '').toUpperCase();
     if (normalizedTaxId && state.companies.some((company) => company.taxId.replace(/[^a-z0-9]/gi, '').toUpperCase() === normalizedTaxId)) {
@@ -131,7 +133,7 @@ export function createCompanyForVerifiedUser(store: LocalPlatformStore, input: u
     const id = randomUUID();
     const slugBase = companyInput.legalName.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'empresa';
     const now = new Date();
-    const company: PlatformCompany = { id, slug: `${slugBase}-${id.slice(0, 8)}`, ...companyInput, fiscal: {}, workspace: { industryTemplate }, onboardingStep: 2, status: 'onboarding', createdAt: now.toISOString(), updatedAt: now.toISOString() };
+    const company: PlatformCompany = { id, slug: `${slugBase}-${id.slice(0, 8)}`, ...companyInput, fiscal: {}, workspace, onboardingStep: 2, status: 'onboarding', createdAt: now.toISOString(), updatedAt: now.toISOString() };
     const trial = state.plans.find((plan) => plan.id === 'trial' && plan.active);
     if (!trial) throw new Error('No hay un plan de prueba disponible.');
     state.companies.push(company);
