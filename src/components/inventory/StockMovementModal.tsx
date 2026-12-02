@@ -11,7 +11,7 @@ interface StockMovementModalProps {
     quantityChange: number,
     motivo: string,
     movementType: 'entrada' | 'salida_ajuste' | 'devolucion'
-  ) => void;
+  ) => Promise<boolean>;
 }
 
 export const StockMovementModal: React.FC<StockMovementModalProps> = ({
@@ -20,19 +20,22 @@ export const StockMovementModal: React.FC<StockMovementModalProps> = ({
   product,
   onConfirm,
 }) => {
-  if (!isOpen || !product) return null;
-
   const [type, setType] = useState<'entrada' | 'salida_ajuste' | 'devolucion'>('entrada');
   const [amount, setAmount] = useState('5');
   const [motivo, setMotivo] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  if (!isOpen || !product) return null;
 
   const numAmount = parseInt(amount, 10) || 0;
   const multiplier = type === 'salida_ajuste' ? -1 : 1;
   const finalDelta = numAmount * multiplier;
   const previewStock = Math.max(0, product.stock + finalDelta);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
+    setError('');
     if (numAmount <= 0) {
       alert('Ingresa una cantidad válida mayor a cero.');
       return;
@@ -50,8 +53,12 @@ export const StockMovementModal: React.FC<StockMovementModalProps> = ({
         ? 'Ajuste de inventario / Merma'
         : 'Devolución de cliente';
 
-    onConfirm(product.id, finalDelta, motivo.trim() || defaultMotivo, type);
-    onClose();
+    setSaving(true);
+    try {
+      if (await onConfirm(product.id, finalDelta, motivo.trim() || defaultMotivo, type)) onClose();
+      else setError('No se confirmó el ajuste. Revisa las existencias y la notificación antes de volver a intentarlo.');
+    } catch { setError('No se confirmó el ajuste. Consulta las existencias antes de repetirlo.'); }
+    finally { setSaving(false); }
   };
 
   return (
@@ -66,12 +73,13 @@ export const StockMovementModal: React.FC<StockMovementModalProps> = ({
               {product.nombre} (Talla {product.talla} • {product.color})
             </p>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+          <button disabled={saving} onClick={onClose} className="text-slate-400 hover:text-slate-600 cursor-pointer">
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 text-xs">
+        <form onSubmit={handleSubmit} aria-busy={saving} className="p-5 space-y-4 text-xs">
+          {error && <p role="alert" className="rounded-lg bg-rose-50 p-2 text-rose-800">{error}</p>}
           
           {/* Movement Type Selectors */}
           <div className="grid grid-cols-3 gap-2">
@@ -191,16 +199,18 @@ export const StockMovementModal: React.FC<StockMovementModalProps> = ({
             <button
               type="button"
               onClick={onClose}
+                disabled={saving}
               className="flex-1 py-2 rounded-lg border border-slate-200 text-slate-600 font-medium hover:bg-slate-50 cursor-pointer"
             >
               Cancelar
             </button>
             <button
               type="submit"
+              disabled={saving}
               className="flex-1 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-colors"
             >
               <Check className="w-4 h-4" />
-              <span>Registrar Movimiento</span>
+              <span>{saving ? 'Guardando…' : 'Registrar Movimiento'}</span>
             </button>
           </div>
 

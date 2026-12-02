@@ -1,3 +1,4 @@
+import { adjustNeonStock, mergeManualStockMovements, parseStockAdjustment } from './server/inventory/manualStockAdjustment.ts';
 import { getSectorSchema } from './src/domain/sectorSchema.ts';
 import { Client as CatalogPgClient } from 'pg';
 import { persistCatalog, CatalogConflict } from './server/routes/catalogPersistence.ts';
@@ -1964,7 +1965,19 @@ async function startServer() {
 
   app.get('/api/store/version', async (req, res) => {
     const store = await readServerStore();
-    const prodHash = `${store.products?.length || 0}-${store.products?.reduce((acc: number, p: any) => acc + (Number(p.stock) || 0), 0)}-${store.updatedAt}`;
+    const sql = getNeonSql();
+    let stockVersion = '';
+    if (sql) {
+      try {
+        await initDatabaseSchema();
+        const [version] = await sql`SELECT COALESCE(EXTRACT(EPOCH FROM MAX(created_at)), 0)::text AS version FROM manual_inventory_adjustments`;
+        stockVersion = version?.version || '';
+      } catch (error) {
+        logger.error('No se pudo consultar la versión del inventario:', error);
+        return res.status(503).json({success: false, error: 'No se pudo comprobar la versión del inventario.'});
+      }
+    }
+    const prodHash = `${store.products?.length || 0}-${store.products?.reduce((acc: number, p: any) => acc + (Number(p.stock) || 0), 0)}-${store.updatedAt}-${stockVersion}`;
     const salesHash = `${store.sales?.length || 0}-${store.sales?.[0]?.id || ''}-${store.sales?.[0]?.fecha || ''}`;
     const expHash = `${store.expenses?.length || 0}-${store.expenses?.[0]?.id || ''}`;
     const closuresHash = `${store.cashClosures?.length || 0}-${store.cashClosures?.[0]?.id || ''}`;
@@ -1989,13 +2002,14 @@ async function startServer() {
     if (sql) {
       try {
         await initDatabaseSchema();
-        const [products, sales, expenses, reconciliations, closures, layaways] = await Promise.all([
+        const [products, sales, expenses, reconciliations, closures, layaways, manualMovements] = await Promise.all([
           sql`SELECT * FROM shoe_products ORDER BY nombre ASC`,
           sql`SELECT * FROM sales_transactions ORDER BY fecha DESC`,
           sql`SELECT * FROM expenses ORDER BY fecha DESC, created_at DESC`,
           sql`SELECT * FROM bank_reconciliations ORDER BY fecha DESC, created_at DESC`,
           sql`SELECT * FROM cash_closures ORDER BY fecha DESC, created_at DESC`,
           sql`SELECT * FROM layaways ORDER BY fecha_apartado DESC`,
+          sql`SELECT movement FROM manual_inventory_adjustments ORDER BY created_at DESC`,
         ]);
         const store = sanitizeStoreForTenantRole(await readServerStore(), role);
         return res.json({
@@ -2004,7 +2018,7 @@ async function startServer() {
           data: {
             products: normalizeProducts(products as any[]),
             sales: normalizeSales(sales as any[]),
-            movements: store.movements || [],
+            movements: mergeManualStockMovements(manualMovements.map(row => row.movement), store.movements || []),
             cashClosures: closures || [],
             expenses: normalizeExpenses(expenses as any[]),
             accounts: store.accounts || DEFAULT_ACCOUNTS,
@@ -2171,6 +2185,60 @@ async function startServer() {
   };
   app.post('/api/products/universal', requireTenantRole('owner', 'admin', 'supervisor'), universalWrite('create'));
   app.put('/api/products/universal', requireTenantRole('owner', 'admin', 'supervisor'), universalWrite('update'));
+
+  // Ajuste de una variante existente: actualizar stock y registrar Kardex en la misma transacción.
+  app.post('/api/products/:id/stock-adjustments', requireTenantRole('owner', 'admin', 'supervisor'), async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const tenant = (req as TenantAuthenticatedRequest).tenant;
+    const productId = req.params.id;
+    const input = parseStockAdjustment(req.body);
+    if (!tenant?.companyId || req.body?.companyId !== tenant.companyId) {
+      return res.status(409).json({ success: false, error: 'Cambió la empresa activa. Abre de nuevo el inventario antes de ajustar.' });
+    }
+    if (!tenant?.uid || typeof productId !== 'string' || !productId.trim() || productId.length > 160 || productId.includes('\0') || !input) {
+      return res.status(400).json({ success: false, error: 'Indica un producto, una cantidad y un motivo válidos.' });
+    }
+    try {
+      const sql = getNeonSql();
+      const store = await readServerStore();
+      const rate = Number.isFinite(store.exchangeRate) && store.exchangeRate > 0 ? store.exchangeRate : 0;
+      const actor = tenant.role === 'supervisor' ? 'Supervisor' : 'Administrador';
+      if (sql) {
+        await initDatabaseSchema();
+        const result = await adjustNeonStock(sql, productId, input, tenant.uid, actor, rate);
+        if (result.success) return res.json(result);
+        if (result.code === 'PRODUCTO_NO_ENCONTRADO') return res.status(404).json({ success: false, error: 'No se encontró esta variante en el inventario.' });
+        if (result.code === 'OPERACION_DISTINTA') return res.status(409).json({ success: false, error: 'Ese ajuste ya se usó para otra operación. Consulta el inventario actualizado.' });
+        return res.status(409).json({ ...result, error: 'La cantidad no es válida para el stock actual. Revisa las existencias antes de ajustar.' });
+      }
+      if (process.env.NODE_ENV === 'production') return res.status(503).json({ success: false, error: 'No se pudo confirmar el ajuste en la base de inventario.' });
+      const id = input.operationId.toLowerCase();
+      const prev = store.movements.find((m: any) => m.id === id);
+      if (prev) {
+        if (prev.producto_id !== productId || prev.cantidad !== input.delta || prev.tipo !== input.type || prev.motivo !== input.reason)
+          return res.status(409).json({ success: false, error: 'Ese ajuste ya se usó para otra operación.' });
+        return res.json({ success: true, alreadyApplied: true, stock: prev.stock_nuevo, movement: prev });
+      }
+      const product = store.products.find((p: any) => p.id === productId);
+      if (!product) return res.status(404).json({ success: false, error: 'No se encontró esta variante en el inventario.' });
+      const previous = Number(product.stock);
+      const stock = Number((previous + input.delta).toFixed(4));
+      if (!Number.isFinite(stock) || stock < 0 || stock > 9999999999.9999) return res.status(409).json({ success: false, stock: previous, error: 'La cantidad no es válida para el stock actual.' });
+      const movement = {
+        id, producto_id: productId, producto_nombre: product.nombre, sku: product.sku, talla: product.talla, marca: product.marca,
+        tipo: input.type, cantidad: input.delta, stock_anterior: previous, stock_nuevo: stock,
+        motivo: input.reason, fecha: new Date().toISOString(), usuario: actor,
+        costo_unitario_usd: Number(product.costo) || 0, costo_unitario_bs: (Number(product.costo) || 0) * rate, tasa_cambio: rate,
+      };
+      product.stock = stock;
+      store.movements.unshift(movement as any);
+      await writeServerStore(store);
+      return res.json({ success: true, stock, movement });
+    } catch (error) {
+      logger.error('No se pudo confirmar ajuste de inventario:', error);
+      return res.status(503).json({ success: false, error: 'No se pudo confirmar el ajuste. Actualiza el inventario antes de volver a intentarlo.' });
+    }
+  });
 
   app.post('/api/products', async (req, res) => {
     const p = req.body;
@@ -2625,8 +2693,17 @@ async function startServer() {
 
   // Movements API
   app.get('/api/movements', async (req, res) => {
-    const store = await readServerStore();
-    res.json({ success: true, data: store.movements });
+    try {
+      const store = await readServerStore();
+      const sql = getNeonSql();
+      if (!sql) return res.json({ success: true, data: store.movements });
+      await initDatabaseSchema();
+      const rows = await sql`SELECT movement FROM manual_inventory_adjustments ORDER BY created_at DESC`;
+      return res.json({ success: true, data: mergeManualStockMovements(rows.map(row => row.movement), store.movements || []) });
+    } catch (error) {
+      logger.error('No se pudo consultar los movimientos de inventario:', error);
+      return res.status(503).json({success: false, error: 'No se pudo consultar el historial de inventario.'});
+    }
   });
 
   app.post('/api/movements', async (req, res) => {

@@ -83,7 +83,8 @@ interface StoreContextType {
     quantityChange: number,
     motivo: string,
     movementType?: 'entrada' | 'salida_ajuste' | 'devolucion'
-  ) => void;
+  ) => Promise<boolean>;
+  adjustingStockIds: ReadonlySet<string>;
   deleteProduct: (id: string) => void;
   recordSale: (
     saleData: Omit<Sale, 'id' | 'created_at' | 'costo_total_usd' | 'ganancia_neta_usd'>
@@ -436,6 +437,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     bankReconciliations: string; closures: string; layaways: string;
   } | null>(null);
   const previousTenantIdRef = useRef('');
+  const stockAdjustmentEpoch = useRef(0);
+  const pendingStockAdjustments = useRef(new Set<string>());
+  const [adjustingStockIds, setAdjustingStockIds] = useState<Set<string>>(() => new Set());
 
   useLayoutEffect(() => {
     if (previousTenantIdRef.current === activeCompanyId) return;
@@ -489,6 +493,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Master synchronization function from server store
   const syncFromServer = useCallback(async (silent = false) => {
     const requestCompanyId = activeCompanyId;
+    const readStockEpoch = stockAdjustmentEpoch.current;
     const requestUid = currentUser?.uid;
     const isCurrentTenant = () =>
       Boolean(requestCompanyId && requestUid && localStorage.getItem('nexoss_active_company_id') === requestCompanyId && auth?.currentUser?.uid === requestUid);
@@ -590,6 +595,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         json = null;
       }
       if (!isCurrentTenant()) return;
+      if (readStockEpoch !== stockAdjustmentEpoch.current) {
+        if (!silent) setSyncStatus('synced');
+        return; // una lectura iniciada antes de una escritura confirmada no la sobrescribe
+      }
       if (json && json.data) {
         const d = json.data;
         if (Array.isArray(d.products)) {
@@ -685,7 +694,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         fetch(userRole === 'cajera' ? '/api/pos/version' : '/api/store/version')
           .then((r) => (r.ok ? r.json() : null))
           .then((v) => {
-            if (v?.version && typeof v.version === 'object') lastKnownVersionRef.current = v.version;
+            if (isCurrentTenant() && readStockEpoch === stockAdjustmentEpoch.current && v?.version && typeof v.version === 'object') lastKnownVersionRef.current = v.version;
           })
           .catch(() => {});
       }
@@ -1325,88 +1334,70 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     dispatchAutoWebhook(nextProductsList);
   };
 
-  // Adjust stock in real time (Manual Batch entry, Scrap adjustment, Return)
-  const adjustStock = (
+  // Only show a stock change when the server confirms the inventory and the movement.
+  const adjustStock = async (
     productId: string,
     quantityChange: number,
     motivo: string,
-    movementType: 'entrada' | 'salida_ajuste' | 'devolucion' = quantityChange >= 0 ? 'entrada' : 'salida_ajuste'
-  ) => {
-    const product = products.find((p) => p.id === productId);
-    if (!product) return;
-
-    const previousStock = product.stock;
-    const newStock = Math.max(0, previousStock + quantityChange);
-    const actualChange = newStock - previousStock;
-
-    if (actualChange === 0) return;
-
-    // Update product stock
-    setProducts((prev) =>
-      prev.map((p) => (p.id === productId ? { ...p, stock: newStock } : p))
-    );
-
-    // Record movement
-    const movement: StockMovement = {
-      id: `mov-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
-      producto_id: product.id,
-      producto_nombre: product.nombre,
-      sku: product.sku,
-      talla: product.talla,
-      marca: product.marca,
-      tipo: movementType,
-      cantidad: actualChange,
-      stock_anterior: previousStock,
-      stock_nuevo: newStock,
-      motivo: motivo || (actualChange > 0 ? 'Entrada de mercancía' : 'Ajuste de inventario'),
-      fecha: new Date().toISOString(),
-      usuario: userRole === 'admin' ? 'Administrador' : 'Cajera',
-      costo_unitario_usd: Number(product.costo) || 0,
-      costo_unitario_bs: (Number(product.costo) || 0) * (Number(exchangeRate) || 0),
-      tasa_cambio: Number(exchangeRate) || 0,
-    };
-
-    setMovements((prev) => [movement, ...prev]);
-
-    // Persist to server
-    fetch('/api/products', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...product, stock: newStock }),
-    }).catch(() => {});
-
-    fetch('/api/movements', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(movement),
-    }).catch(() => {});
-
-
-
-    // Real-time alerts
-    if (newStock === 0) {
-      addNotification(
-        '¡Calzado Agotado!',
-        `${product.nombre} (Talla ${product.talla}) quedó sin existencias.`,
-        'critical'
-      );
-    } else if (newStock <= product.stock_minimo) {
-      addNotification(
-        'Alerta de Reposición',
-        `${product.nombre} (Talla ${product.talla}) llegó a ${newStock} pares (Mín: ${product.stock_minimo}).`,
-        'warning'
-      );
-    } else {
-      addNotification(
-        'Stock Actualizado',
-        `${product.nombre} (Talla ${product.talla}): ${previousStock} ➔ ${newStock} pares.`,
-        'success'
-      );
+    movementType: 'entrada' | 'salida_ajuste' | 'devolucion' = quantityChange >= 0 ? 'entrada' : 'salida_ajuste',
+  ): Promise<boolean> => {
+    const product = products.find(p => p.id === productId);
+    const companyId = activeCompanyId;
+    const uid = currentUser?.uid;
+    if (!product || !companyId || !uid || !Number.isFinite(quantityChange) || quantityChange === 0) return false;
+    const key = companyId + ':' + productId;
+    const inSameTenant = () => localStorage.getItem('nexoss_active_company_id') === companyId && auth?.currentUser?.uid === uid;
+    if (!inSameTenant() || pendingStockAdjustments.current.has(key)) return false;
+    pendingStockAdjustments.current.add(key);
+    setAdjustingStockIds(new Set(pendingStockAdjustments.current));
+    const operationId = crypto.randomUUID();
+    const body = JSON.stringify({ companyId, operationId, delta: quantityChange, type: movementType, reason: motivo || 'Ajuste de inventario' });
+    const request = () => fetch(`/api/products/${encodeURIComponent(productId)}/stock-adjustments`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Company-Id': companyId }, body,
+    });
+    try {
+      let res: Response;
+      try { res = await request(); }
+      catch (error) {
+        if (!inSameTenant()) throw error;
+        res = await request(); // same operation ID: an ambiguous network retry cannot double-adjust
+      }
+      const result = await res.json().catch(() => null);
+      if (!inSameTenant()) return false;
+      if (!res.ok || result?.success !== true || !Number.isFinite(result.stock)
+        || typeof result.movement?.id !== 'string' || result.movement.producto_id !== productId) {
+        addNotification('No se confirmó el ajuste', result?.error || 'Actualiza el inventario antes de intentar de nuevo.', 'critical');
+        return false;
+      }
+      stockAdjustmentEpoch.current += 1;
+      lastKnownVersionRef.current = null;
+      const { stock, movement } = result as { stock: number; movement: StockMovement };
+      // A duplicate response may be older than another device's newer stock change.
+      if (result.alreadyApplied) {
+        await syncFromServer(false);
+      } else {
+        setProducts(prev => {
+          const next = prev.map(p => p.id === productId ? { ...p, stock } : p);
+          safeLocalStorageSet(`${STORAGE_KEY}_products`, JSON.stringify(next));
+          return next;
+        });
+        setMovements(prev => {
+          if (prev.some(item => item.id === movement.id)) return prev;
+          const next = [movement, ...prev];
+          safeLocalStorageSet(`${STORAGE_KEY}_movements`, JSON.stringify(next));
+          return next;
+        });
+        dispatchAutoWebhook(products.map(p => p.id === productId ? { ...p, stock } : p));
+      }
+      if (inSameTenant()) addNotification('Stock guardado', `${product.nombre} (${product.talla}): ${movement.stock_anterior} → ${movement.stock_nuevo}.`, stock <= product.stock_minimo ? 'warning' : 'success');
+      return true;
+    } catch {
+      if (inSameTenant()) addNotification('No se confirmó el ajuste', 'Actualiza el inventario antes de repetirlo. La conexión no confirmó el resultado.', 'critical');
+      return false;
+    } finally {
+      pendingStockAdjustments.current.delete(key);
+      setAdjustingStockIds(new Set(pendingStockAdjustments.current));
     }
-
-    dispatchAutoWebhook(
-      products.map((p) => (p.id === productId ? { ...p, stock: newStock } : p))
-    );
   };
 
   // Delete product
@@ -2635,6 +2626,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         addProductsBulk,
         updateProduct,
         adjustStock,
+        adjustingStockIds,
         deleteProduct,
         recordSale,
         updateSaleDate,
