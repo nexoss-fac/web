@@ -1,3 +1,7 @@
+import { getSectorSchema } from './src/domain/sectorSchema.ts';
+import { Client as CatalogPgClient } from 'pg';
+import { persistCatalog, CatalogConflict } from './server/routes/catalogPersistence.ts';
+import { validateCatalogWrite } from './server/routes/catalogWrite.ts';
 import { selectCatalogRepresentation } from './server/routes/catalogRepresentation.ts';
 import 'dotenv/config';
 import express from 'express';
@@ -1833,7 +1837,7 @@ async function startServer() {
             ) VALUES (
               ${p.id}, ${p.nombre}, ${p.marca}, ${p.modelo || ''}, ${p.color || ''},
               ${p.genero || 'Unisex'}, ${p.categoria || 'Casual'}, ${p.talla}, ${p.sku},
-              ${p.precio}, ${p.costo}, ${p.stock}, ${p.stock_minimo || 3}, ${p.stock_maximo || 30},
+              ${p.precio}, ${p.costo}, ${p.stock}, ${p.stock_minimo ?? 3}, ${p.stock_maximo ?? 30},
               ${p.imagen_url || p.imagen || null}, ${p.ubicacion || 'Almacén'}, ${p.descripcion || ''}, ${p.codigo_barras || null}
             )
             ON CONFLICT (id) DO UPDATE SET
@@ -2122,9 +2126,50 @@ async function startServer() {
         if (process.env.NODE_ENV === 'production') return res.status(503).json({ error: 'No se pudieron cargar los productos de esta empresa desde Neon.' });
       }
     }
+    if (process.env.NODE_ENV === 'production' || req.query.catalog === 'universal') return res.status(503).json({ error: 'Catálogo empresarial no disponible.' });
     const local = await readLocalProducts();
     res.json({ source: 'local_file', data: represent(local) });
   });
+
+  // Read-only sector metadata, derived exclusively from authenticated tenant context.
+  app.get('/api/products/universal/schema', (req, res) => {
+    const tenant = (req as TenantAuthenticatedRequest).tenant;
+    if (!tenant) return res.status(403).json({ error: 'Se requiere contexto de empresa.' });
+    return res.json(getSectorSchema(tenant.industryTemplate));
+  });
+
+  // Validation preview only: no database or workspace mutation.
+  app.post('/api/products/universal/validate', (req, res) => {
+    const tenant = (req as TenantAuthenticatedRequest).tenant;
+    if (!tenant) return res.status(403).json({ error: 'Se requiere contexto de empresa.' });
+    try {
+      const product = validateCatalogWrite(req.body, tenant.industryTemplate);
+      return res.json({ valid: true, saved: false, product });
+    } catch (error) {
+      return res.status(400).json({ valid: false, saved: false, error: error instanceof Error ? error.message : 'Datos inválidos' });
+    }
+  });
+
+  // Disabled by default until tenant schema and regression checks are approved.
+  const universalWrite = (mode: 'create' | 'update') => async (req: any, res: any) => {
+    if (process.env.NEXOSS_UNIVERSAL_CATALOG_WRITE !== 'true') return res.status(503).json({ saved: false, error: 'Escritura universal no habilitada.' });
+    const tenant = tenantStorageContext.getStore();
+    if (!tenant?.connectionString || tenant !== req.tenant || tenant.maxProducts === undefined) return res.status(403).json({ saved: false, error: 'Contexto empresarial incompleto.' });
+    try { validateCatalogWrite(req.body, tenant.industryTemplate); }
+    catch { return res.status(400).json({ saved: false, error: 'Datos de catálogo inválidos.' }); }
+    const client = new CatalogPgClient({ connectionString: tenant.connectionString, connectionTimeoutMillis: 5000 });
+    try {
+      await client.connect();
+      const result = await persistCatalog((sql, params) => client.query(sql, params), req.body, tenant.industryTemplate, tenant.maxProducts, mode);
+      return res.status(mode === 'create' ? 201 : 200).json(result);
+    } catch (error) {
+      if (error instanceof CatalogConflict) return res.status(error.status).json({ saved: false, error: error.message });
+      if ((error as { code?: string })?.code === '23505') return res.status(409).json({ saved: false, error: 'Identificador o código duplicado.' });
+      return res.status(503).json({ saved: false, error: 'No se pudo confirmar la escritura del catálogo.' });
+    } finally { await client.end().catch(() => undefined); }
+  };
+  app.post('/api/products/universal', requireTenantRole('owner', 'admin', 'supervisor'), universalWrite('create'));
+  app.put('/api/products/universal', requireTenantRole('owner', 'admin', 'supervisor'), universalWrite('update'));
 
   app.post('/api/products', async (req, res) => {
     const p = req.body;
@@ -2151,7 +2196,7 @@ async function startServer() {
           ) VALUES (
             ${p.id}, ${p.nombre}, ${p.marca}, ${p.modelo || ''}, ${p.color || ''},
             ${p.genero || 'Unisex'}, ${p.categoria || 'Casual'}, ${p.clasificacion_inventario || 'Mercancía'}, ${p.talla}, ${p.sku},
-            ${p.precio}, ${p.costo}, ${p.stock}, ${p.stock_minimo || 3}, ${p.stock_maximo || 30},
+            ${p.precio}, ${p.costo}, ${p.stock}, ${p.stock_minimo ?? 3}, ${p.stock_maximo ?? 30},
             ${p.imagen_url || p.imagen || null}, ${p.ubicacion || 'Almacén'}, ${p.descripcion || ''},
             ${p.es_original !== false}, ${p.codigo_barras || null}
           )
@@ -2248,7 +2293,7 @@ async function startServer() {
             ) VALUES (
               ${p.id}, ${p.nombre}, ${p.marca}, ${p.modelo || ''}, ${p.color || ''},
               ${p.genero || 'Unisex'}, ${p.categoria || 'Casual'}, ${p.clasificacion_inventario || 'Mercancía'}, ${p.talla}, ${p.sku},
-              ${p.precio}, ${p.costo}, ${p.stock}, ${p.stock_minimo || 3}, ${p.stock_maximo || 30},
+              ${p.precio}, ${p.costo}, ${p.stock}, ${p.stock_minimo ?? 3}, ${p.stock_maximo ?? 30},
               ${p.imagen_url || p.imagen || null}, ${p.ubicacion || 'Almacén'}, ${p.descripcion || ''}, ${p.codigo_barras || null}
             )
             ON CONFLICT (id) DO UPDATE SET
