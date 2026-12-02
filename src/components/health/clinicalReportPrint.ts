@@ -37,17 +37,23 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
     ['MPPS', input.professionalMpps],
     ['CMEB', input.professionalCmeb],
   ].filter((entry): entry is [string, string] => typeof entry[1] === 'string' && Boolean(entry[1].trim()));
+  const examOrder = input.documentType === 'examOrder';
   const fields: Array<[string, string]> = [
     ['Paciente', input.patientName.trim() || 'No indicado'],
     ['N.º de historia', input.patientId?.trim() || ''],
     ['Fecha de emisión', input.date?.trim() || ''],
-    ['Profesional responsable', input.professional?.trim() || ''],
+    ...(!examOrder ? [['Profesional responsable', input.professional?.trim() || ''] as [string,string]] : []),
   ];
   const metadata = fields
     .filter(([, value]) => value)
     .map(([label, value]) => `<div><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`)
     .join('');
   const content = input.content.trim() ? input.content : 'Sin contenido registrado.';
+  const examNameInContent = content.trimStart().split(/\r?\n/,1)[0].trim() === 'Examen: ' + title;
+  const issuerFields: Array<[string,string]> = examOrder && input.professional?.trim()
+    ? [['Profesional responsable',input.professional.trim()],...issuer] : issuer;
+  const issuerMarkup = issuerFields.length ? `<section class="issuer" aria-labelledby="datos-profesionales"><h2 id="datos-profesionales">Datos del profesional</h2><dl class="metadata">${issuerFields.map(([key,value]) => `<div><dt>${key}</dt><dd>${escapeHtml(value.trim())}</dd></div>`).join('')}</dl></section>` : '';
+
 
   return `<!doctype html>
 <html lang="es">
@@ -81,6 +87,7 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
   dd { font-weight: 600; margin: 1px 0 0; }
   .company, h1, dd, .report-text { overflow-wrap: anywhere; }
   .report-text { white-space: pre-wrap; margin: 0; orphans: 3; widows: 3; }
+  .exam-issuer { margin-top: 18px; }
   .signature { margin-top: 32px; width: min(100%, 75mm); border-top: 1px solid #64748b; padding-top: 4px; font-size: 9pt; color: #3d4a60; }
   @media screen and (max-width: 420px) { .metadata { grid-template-columns: 1fr; } }
   @media print {
@@ -98,16 +105,19 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
   <header class="heading">
     <div class="document-brand">
       ${logo ? `<div class="brand-logo">${logo}</div>` : ''}
-      <div><p class="company">${escapeHtml(company)}</p><p class="document-type">${escapeHtml(label.document)}</p></div>
+      <div><p class="company">${escapeHtml(company)}</p>${examOrder ? '' : `<p class="document-type">${escapeHtml(label.document)}</p>`}</div>
     </div>
-    <h1>${escapeHtml(title)}</h1>
+    <h1>${escapeHtml(examOrder ? label.document : title)}</h1>
   </header>
-  <dl class="metadata" aria-label="Datos del informe">${metadata}</dl>
-  ${issuer.length ? `<section class="issuer" aria-labelledby="datos-profesionales"><h2 id="datos-profesionales">Datos del profesional</h2><dl class="metadata">${issuer.map(([key,value]) => `<div><dt>${key}</dt><dd>${escapeHtml(value.trim())}</dd></div>`).join('')}</dl></section>` : ''}
+  ${examOrder ? '<h2>Datos del paciente</h2>' : ''}
+  <dl class="metadata" aria-label="${examOrder ? 'Datos del paciente' : 'Datos del informe'}">${metadata}</dl>
+  ${examOrder ? '' : issuerMarkup}
   <section aria-labelledby="contenido-informe">
     <h2 id="contenido-informe">${escapeHtml(label.body)}</h2>
+    ${examOrder && title !== label.document && !examNameInContent ? `<p><strong>${escapeHtml(title)}</strong></p>` : ''}
     <p class="report-text">${escapeHtml(content)}</p>
   </section>
+${examOrder && issuerMarkup ? `<div class="exam-issuer">${issuerMarkup}</div>` : ''}
   <footer class="signature">Firma y sello del profesional</footer>
 </main>
 </body>
