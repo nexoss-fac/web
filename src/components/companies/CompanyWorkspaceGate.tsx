@@ -1,3 +1,4 @@
+import { STARTER_DENTAL_SERVICES } from '../../domain/dentalCatalog';
 import React, { useCallback, useEffect, useState } from 'react';
 
 import { AlertCircle, Building2, LoaderCircle, LogOut, Plus, ShieldCheck } from 'lucide-react';
@@ -86,7 +87,7 @@ export const CompanyWorkspaceGate: React.FC<Props> = ({ user, loading, onTenantS
 
   const [step, setStep] = useState(2);
 
-  const [form, setForm] = useState<Record<string, string>>({ legalName: '', tradeName: '', taxId: '', activity: '', industryTemplate: '', address: '', phone: '', email: '' });
+  const [form, setForm] = useState<Record<string, string>>({ legalName: '', tradeName: '', taxId: '', activity: '', industryTemplate: '', healthSpecialty: '', address: '', phone: '', email: '' });
 
   const [fiscal, setFiscal] = useState<Record<string, string>>({ countryCode: 'VE', currency: 'USD', taxRegime: '', taxRate: '', invoicePrefix: '' });
 
@@ -314,7 +315,7 @@ onTenantSelected(company.id, company.role);
     try {
 
       const industryTemplate = resolveIndustryTemplate(form.industryTemplate, form.activity || '');
-      const response = await fetch('/api/platform/companies', { method: 'POST', headers, body: JSON.stringify({ ...form, industryTemplate, email: form.email || user.email || '' }) });
+      const response = await fetch('/api/platform/companies', { method: 'POST', headers, body: JSON.stringify({ ...form, industryTemplate, healthSpecialty: industryTemplate === 'health' ? form.healthSpecialty : '', email: form.email || user.email || '' }) });
       const data = await response.json();
       if (!response.ok) {
         if (response.status === 409) {
@@ -527,19 +528,28 @@ onTenantSelected(company.id, company.role);
 
           <div className="grid gap-3 sm:grid-cols-2">{[['legalName','Razón social *'],['tradeName','Nombre comercial'],['taxId','RIF / identificación fiscal'],['activity','Actividad económica *'],['address','Dirección *'],['phone','Teléfono *'],['email','Correo empresarial']].map(([key,label]) => <label key={key} className="text-xs text-slate-400">{label}<input required={['legalName','activity','address','phone'].includes(key)} value={form[key] || ''} onChange={setValue(setForm,key)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"/></label>)}</div>
 
-          <label className="block text-xs font-semibold text-slate-300">
-            Perfil de la empresa *
-            <select required value={form.industryTemplate} onChange={setValue(setForm, 'industryTemplate')} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-3 text-sm text-white">
+          <div className="text-xs font-semibold text-slate-300">
+            <label htmlFor="onboarding-industry" className="block">Perfil de la empresa *</label>
+            <select id="onboarding-industry" required value={form.industryTemplate} onChange={event => setForm(current => ({ ...current, industryTemplate: event.target.value, healthSpecialty: '' }))} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-3 text-sm text-white">
               <option value="">Selecciona el tipo de empresa</option>
               {Object.entries(COMPANY_INDUSTRIES).map(([value, industry]) => <option key={value} value={value}>{industry.label}</option>)}
             </select>
             <span className="mt-2 block font-normal text-slate-400">{form.industryTemplate ? COMPANY_INDUSTRIES[resolveIndustryTemplate(form.industryTemplate)].description : 'Este perfil adapta el catálogo, las categorías iniciales y el flujo de trabajo.'}</span>
-            {form.industryTemplate && <div className="mt-3 rounded-lg border border-slate-700 bg-slate-900 p-3 font-normal">
+            {form.industryTemplate === 'health' && <fieldset className="rounded-lg border border-slate-700 bg-slate-900 p-3">
+            <legend className="px-1 text-xs font-semibold text-slate-300">Especialidad de la clínica</legend>
+            <label htmlFor="onboarding-health-specialty" className="block text-xs text-slate-300">Tipo de atención</label>
+              <select id="onboarding-health-specialty" value={form.healthSpecialty} onChange={setValue(setForm, 'healthSpecialty')} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 p-3 text-sm text-white">
+                <option value="">Salud general</option>
+                <option value="dentistry">Odontología</option>
+              </select>
+            {form.healthSpecialty === 'dentistry' && <p className="mt-2 text-xs text-slate-300">El catálogo empieza con servicios sugeridos: {STARTER_DENTAL_SERVICES.map(service => service.name).join(', ')}. La clínica decide cuáles ofrecer.</p>}
+          </fieldset>}
+          {form.industryTemplate && <div className="mt-3 rounded-lg border border-slate-700 bg-slate-900 p-3 font-normal">
               <p className="font-semibold text-emerald-300">Flujo recomendado para {COMPANY_INDUSTRIES[resolveIndustryTemplate(form.industryTemplate)].label}</p>
               <ol className="mt-2 grid gap-1 sm:grid-cols-2">{INDUSTRY_WORKFLOWS[resolveIndustryTemplate(form.industryTemplate)].flow.map((item, index) => <li key={item} className="text-xs text-slate-300">{index + 1}. {item}</li>)}</ol>
               <p className="mt-2 text-xs text-slate-400">Controla: {INDUSTRY_WORKFLOWS[resolveIndustryTemplate(form.industryTemplate)].records.join(' · ')}</p>
             </div>}
-          </label>
+          </div>
 
           <button disabled={busy} className="w-full rounded-xl bg-emerald-600 px-4 py-3 font-bold disabled:opacity-50">Registrar empresa y configurar →</button>
 

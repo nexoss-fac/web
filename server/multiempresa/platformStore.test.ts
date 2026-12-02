@@ -1,3 +1,4 @@
+import { normalizeDentalCatalog, STARTER_DENTAL_SERVICES, isDentalWorkspace } from '../../src/domain/dentalCatalog.ts';
 import { canInviteRoleForIndustry, isInvitableMembershipRole } from './platformStore.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -173,4 +174,31 @@ test('la ruta de invitaciones admite al médico solo en empresas de salud y no c
   assert.equal(canInviteRoleForIndustry('doctor', 'health'), true);
   assert.equal(canInviteRoleForIndustry('doctor', 'footwear'), false);
   assert.equal(canInviteRoleForIndustry('cashier', 'footwear'), true);
+});
+
+test('conserva Odontología solo para el alta explícita dentro de Salud', () => {
+  const { directory, store, company } = fixture();
+  try {
+    const identity = { uid: 'uid-owner', email: 'owner@example.invalid', emailVerified: true };
+    const form = { legalName: 'Clínica de prueba', activity: 'Clínica odontológica', address: 'Local', phone: '0000', industryTemplate: 'health' };
+    const dental = createCompanyForVerifiedUser(store, { ...form, healthSpecialty: 'dentistry' }, identity);
+    const general = createCompanyForVerifiedUser(store, { ...form, healthSpecialty: 'general' }, identity);
+    assert.deepEqual(dental.workspace, { industryTemplate: 'health', healthSpecialty: 'dentistry' });
+    assert.deepEqual(general.workspace, { industryTemplate: 'health' });
+    assert.notEqual(dental.id, general.id);
+    assert.equal(store.readState().companies.find(row => row.id === company.id)?.workspace.healthSpecialty, undefined);
+    assert.equal(isDentalWorkspace('commerce', 'dentistry'), false);
+    assert.throws(() => createCompanyForVerifiedUser(store, { ...form, industryTemplate: 'commerce', healthSpecialty: 'dentistry' }, identity), /especialidad válida/);
+    assert.throws(() => createCompanyForVerifiedUser(store, { ...form, healthSpecialty: 'unknown' }, identity), /especialidad válida/);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('las sugerencias dentales requieren confirmación y el catálogo rechaza duplicados y duraciones inválidas', () => {
+  assert.ok(STARTER_DENTAL_SERVICES.every(s => !s.active && s.durationMinutes === null));
+  const item = { ...STARTER_DENTAL_SERVICES[0], name: '  Consulta de prueba  ', durationMinutes: 30, active: true, price: 123 };
+  assert.deepEqual(normalizeDentalCatalog([item]), [{ id: item.id, name: 'Consulta de prueba', durationMinutes: 30, active: true }]);
+  assert.equal(normalizeDentalCatalog([item, { ...item, id: 'other', name: 'CONSULTA DE PRUEBA' }]), null);
+  assert.equal(normalizeDentalCatalog([item, { ...item, name: 'Otro nombre' }]), null);
+  assert.equal(normalizeDentalCatalog([{ ...item, durationMinutes: 4 }]), null);
+  assert.equal(normalizeDentalCatalog([{ ...item, active: 1 }]), null);
 });

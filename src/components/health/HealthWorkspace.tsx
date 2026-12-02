@@ -1,3 +1,5 @@
+import { DentalCatalogPanel, type OpenDentalCatalog } from './DentalCatalogPanel';
+import type { DentalService } from '../../domain/dentalCatalog';
 import React, { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { CalendarDays, ClipboardPlus, FileText, FlaskConical, HeartPulse, Plus, Printer, Search, Stethoscope, Users, Wallet, X } from 'lucide-react';
 import { openClinicalReportPrint } from './clinicalReportPrint';
@@ -6,11 +8,11 @@ import { useCompanyDocumentIdentity } from '../../hooks/useCompanyDocumentIdenti
 const InventoryManager = lazy(() => import('../inventory/InventoryManager').then((module) => ({ default: module.InventoryManager })));
 
 type Patient = { id: string; patient_number: string; first_name: string; last_name: string; birth_date?: string; phone?: string; email?: string };
-type Section = 'patients' | 'appointments' | 'payments' | 'inventory' | 'reports';
+type Section = 'patients' | 'appointments' | 'payments' | 'inventory' | 'reports' | 'dental';
 type RecordData = { patient: Record<string, any>; appointments: any[]; consultations: any[]; prescriptions: any[]; examOrders: any[]; reports: any[]; payments: any[]; aestheticHistories: any[] };
 type FormKind = 'patient' | 'appointment' | 'consultation' | 'prescription' | 'examOrder' | 'report' | 'payment' | 'aestheticHistory' | 'clinicalHistory';
 
-const sectionLabels: Record<Section, string> = { patients: 'Pacientes', appointments: 'Citas', payments: 'Pagos', inventory: 'Inventario', reports: 'Reportes' };
+const sectionLabels: Record<Section, string> = { patients: 'Pacientes', appointments: 'Citas', payments: 'Pagos', inventory: 'Inventario', reports: 'Reportes', dental: 'Servicios dentales' };
 type Field = { key: string; label: string; type?: string; required?: boolean; wide?: boolean };
 const baseFormFields: Record<Exclude<FormKind, 'clinicalHistory'>, Field[]> = {
   patient: [
@@ -89,6 +91,28 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
   const indicationInput = useRef<HTMLTextAreaElement | null>(null);
 
   const headers = useCallback(() => ({ 'Content-Type': 'application/json', 'x-company-id': companyId || localStorage.getItem('nexoss_active_company_id') || '' }), [companyId]);
+  const [dentalCatalog, setDentalCatalog] = useState<OpenDentalCatalog | null>(null);
+  useEffect(() => {
+    setDentalCatalog(null);
+    setSection(current => current === 'dental' ? 'patients' : current);
+    const request = new AbortController();
+    void fetch('/api/health/dental-catalog', { headers: headers(), signal: request.signal, cache: 'no-store' })
+      .then(async response => {
+        if (!response.ok) return;
+        const result = await response.json();
+        if (!request.signal.aborted && result.enabled === true) setDentalCatalog(result);
+      }).catch(() => {});
+    return () => request.abort();
+  }, [headers]);
+  const saveDentalCatalog = async (services: DentalService[], revision: number) => {
+    const response = await fetch('/api/health/dental-catalog', {
+      method: 'PUT', headers: headers(), body: JSON.stringify({ services, revision }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'No se pudo guardar el catálogo.');
+    setDentalCatalog(result);
+  };
+  const activeDentalServices = dentalCatalog?.services.filter(service => service.active) ?? [];
   useEffect(() => {
     setProfessional(null);
     if (!isDoctor) return;
@@ -239,8 +263,8 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
   ];
 
   return <div className="min-h-full bg-[#f8f7f4] p-4 text-slate-900 sm:p-7"><div className="mx-auto max-w-6xl space-y-6">
-    <header className="flex flex-wrap items-center justify-between gap-4"><div><p className="text-xs font-bold uppercase tracking-widest text-teal-800">Espacio clínico</p><h1 className="mt-1 text-2xl font-semibold">Salud y bienestar</h1><p className="mt-1 text-sm text-slate-600">Pacientes, citas y documentación clínica de esta empresa.</p></div><button onClick={() => openForm('patient')} className="rounded-lg bg-[#102b4c] px-4 py-2.5 text-sm font-semibold text-white"><Plus className="mr-1 inline h-4 w-4" />Nuevo paciente</button></header>
-    <nav className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">{(Object.keys(sectionLabels) as Section[]).filter((item) => (canManagePayments || item !== 'payments') && (canManageInventory || item !== 'inventory')).map((item) => <button key={item} onClick={() => setSection(item)} className={`rounded-lg px-3 py-2 text-sm ${section === item ? 'bg-[#102b4c] text-white' : 'bg-white text-slate-700'}`}>{sectionLabels[item]}</button>)}</nav>
+    <header className="flex flex-wrap items-center justify-between gap-4"><div><p className="text-xs font-bold uppercase tracking-widest text-teal-800">Espacio clínico</p><h1 className="mt-1 text-2xl font-semibold">{dentalCatalog ? 'Odontología' : 'Salud y bienestar'}</h1><p className="mt-1 text-sm text-slate-600">Pacientes, citas y documentación clínica de esta empresa.</p></div><button onClick={() => openForm('patient')} className="rounded-lg bg-[#102b4c] px-4 py-2.5 text-sm font-semibold text-white"><Plus className="mr-1 inline h-4 w-4" />Nuevo paciente</button></header>
+    <nav className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">{(Object.keys(sectionLabels) as Section[]).filter((item) => (canManagePayments || item !== 'payments') && (canManageInventory || item !== 'inventory') && (dentalCatalog || item !== 'dental')).map((item) => <button key={item} onClick={() => setSection(item)} className={`rounded-lg px-3 py-2 text-sm ${section === item ? 'bg-[#102b4c] text-white' : 'bg-white text-slate-700'}`}>{sectionLabels[item]}</button>)}</nav>
     {error && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</div>}
     {section === 'patients' && <div className="grid gap-5 lg:grid-cols-[300px_1fr]">
       <aside className="rounded-xl border border-slate-200 bg-white p-4"><label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3"><Search className="h-4 w-4 text-slate-400" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Buscar paciente" className="w-full py-2 text-sm outline-none" /></label><div className="mt-3 max-h-[65vh] space-y-1 overflow-y-auto">{loading ? <p className="p-3 text-sm text-slate-500">Cargando pacientes…</p> : filtered.map((patient) => <button key={patient.id} onClick={() => void loadRecord(patient.id)} className={`w-full rounded-lg p-3 text-left ${selectedId === patient.id ? 'bg-teal-50 ring-1 ring-teal-300' : 'hover:bg-slate-50'}`}><strong className="block text-sm">{patient.last_name}, {patient.first_name}</strong><span className="text-xs text-slate-500">{patient.patient_number} · {patient.phone || 'Sin teléfono'}</span></button>)}</div></aside>
@@ -249,6 +273,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
         {recordLists.map(({ key, title, kind, empty }) => <section key={key}><div className="mb-2 flex items-center justify-between"><h3 className="font-semibold">{title}</h3>{kind && <button onClick={() => openForm(kind)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">Nueva entrada</button>}</div>{record[key].length === 0 ? <p className="text-sm text-slate-500">{empty}</p> : <div className="space-y-2">{record[key].map((item: any) => <article key={item.id} className="rounded-lg border border-slate-200 bg-white p-3"><strong className="text-sm">{item.title || item.medication_name || item.exam_name || item.treatment_type || item.diagnosis || item.reason || 'Registro'}</strong><p className="mt-1 whitespace-pre-wrap text-sm text-slate-600">{item.patient_visible_content || item.aftercare_recommendations || item.observations || item.instructions || item.findings || item.treatment_plan || item.symptoms || item.status || ''}</p><div className="mt-2 flex flex-wrap items-center justify-between gap-2"><small className="text-slate-600">{new Date(item.issued_at || item.ordered_at || item.consulted_at || item.starts_at || item.created_at).toLocaleString()}</small>{(key === 'reports' || key === 'prescriptions' || key === 'examOrders') && printableClinicalDocument(key, item).content && <button type="button" disabled={brand.loading} onClick={() => printDocument(key, item)} className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900"><Printer className="mr-1 inline h-4 w-4" />Vista de impresión</button>}</div></article>)}</div>}</section>)}
       </div>}</main>
     </div>}
+    {section === 'dental' && dentalCatalog && <DentalCatalogPanel catalog={dentalCatalog} canEdit={canManagePayments && !isDoctor} save={saveDentalCatalog} />}
     {section === 'appointments' && <RecordSection title="Citas" records={record?.appointments || []} empty="Selecciona un paciente en Pacientes para ver o registrar citas." onAdd={() => record && openForm('appointment')} />}
     {canManagePayments && section === 'payments' && <RecordSection title="Pagos" records={record?.payments || []} empty="Selecciona un paciente en Pacientes para ver o registrar pagos." onAdd={() => record && openForm('payment')} />}
     {canManageInventory && section === 'inventory' && <Suspense fallback={<p className="text-sm text-slate-500">Cargando inventario…</p>}><InventoryManager /></Suspense>}
@@ -268,6 +293,18 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
           Completa tu nombre, título, especialidad, MPPS y CMEB antes de emitir. <button type="button" className="font-semibold underline" onClick={() => window.dispatchEvent(new Event('nexoss:open-professional-profile'))}>Abrir perfil profesional</button>
         </div>}
         {formKind === 'report' && <p className="mb-4 rounded-lg bg-teal-50 p-3 text-sm text-teal-900">Escribe solo lo que se entregará al paciente. Las notas internas no se copian al informe.</p>}
+        {formKind === 'appointment' && activeDentalServices.length > 0 && <label className="mb-4 block text-sm">
+          <span className="mb-1 block text-slate-700">Usar servicio dental como motivo</span>
+          <select value="" className={fieldClass} onChange={event => {
+            const service = activeDentalServices.find(item => item.id === event.target.value);
+            if (service) setForm(current => ({ ...current, reason: service.name,
+              ...(service.durationMinutes === null ? {} : { durationMinutes: String(service.durationMinutes) }),
+            }));
+          }}>
+            <option value="">Seleccionar servicio (opcional)</option>
+            {activeDentalServices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+        </label>}
         <div className="space-y-4">
           {formGroups(formKind).map(({ label, fields }, index) => <fieldset key={label || index} className="grid min-w-0 gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-2">
             {label && <legend className="px-1 text-sm font-semibold text-slate-700">{label}</legend>}

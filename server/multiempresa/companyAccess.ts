@@ -13,6 +13,7 @@ export interface TenantStorageContext {
   role: MembershipRole;
   collectorPermissions?: import('./tenantResolver.ts').CollectorPermissions;
   industryTemplate: ReturnType<typeof resolveIndustryTemplate>;
+  healthSpecialty?: 'dentistry';
   companySlug?: string;
   connectionString?: string;
   maxProducts?: number;
@@ -77,7 +78,7 @@ const ROLE_POLICY: Record<MembershipRole, RolePolicy> = {
     allow: [
       { methods: 'read', route: /^\/company\/identity$/ },
       { methods: 'read', route: /^\/health\/(?:patients(?:\/[^/]+\/record)?|providers|appointment-requests|blog)$/ },
-      { methods: 'read', route: /^\/health\/professional-profile$/ },
+      { methods: 'read', route: /^\/health\/(?:professional-profile|dental-catalog)$/ },
       { methods: ['PUT'], route: /^\/health\/professional-profile$/ },
       { methods: ['PATCH'], route: /^\/health\/patients\/[^/]+\/clinical-history$/ },
       { methods: 'write', route: /^\/health\/(?:patients(?:\/[^/]+\/(?:appointments|consultations|prescriptions|exam-orders|reports|aesthetic-histories))?|appointment-requests(?:\/[^/]+)?)$/ },
@@ -203,6 +204,7 @@ export function createCompanyAccessMiddleware(store: LocalPlatformStore): Reques
       const tenant = {
         platformUserId: user.id, companyId, uid: identity.uid, role: membership.role, ...(membership.collectorPermissions ? { collectorPermissions: membership.collectorPermissions } : {}),
         industryTemplate: resolveIndustryTemplate(company.workspace?.industryTemplate, company.activity || ''),
+        ...(company.workspace?.healthSpecialty === 'dentistry' ? { healthSpecialty: 'dentistry' as const } : {}),
         maxProducts: plan.limits.products,
       } satisfies TenantStorageContext;
       (req as TenantAuthenticatedRequest).tenant = tenant;
@@ -239,6 +241,7 @@ export function createPostgresCompanyAccessMiddleware(
         role: tenant.role,
         collectorPermissions: tenant.collectorPermissions,
         industryTemplate: tenant.industryTemplate,
+        ...(tenant.healthSpecialty === 'dentistry' ? { healthSpecialty: 'dentistry' } : {}),
         connectionString: tenant.connectionString,
         maxProducts: tenant.maxProducts,
       };

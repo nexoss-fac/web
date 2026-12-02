@@ -27,6 +27,7 @@ export interface MembershipRecord {
   companyId: string;
   slug: string;
   industryTemplate: IndustryTemplate;
+  healthSpecialty?: 'dentistry';
   companyStatus: 'onboarding' | 'active' | 'suspended' | 'archived';
   membershipStatus: 'invited' | 'active' | 'revoked';
   role: TenantRole;
@@ -54,6 +55,7 @@ export interface AuthorizedTenantContext {
   companyId: string;
   companySlug: string;
   industryTemplate: IndustryTemplate;
+  healthSpecialty?: 'dentistry';
   role: TenantRole;
   collectorPermissions: CollectorPermissions;
   modules: string[];
@@ -136,6 +138,7 @@ export async function resolveAuthorizedTenant(input: {
     companyId: membership.companyId,
     companySlug: membership.slug,
     industryTemplate: membership.industryTemplate,
+    ...(membership.healthSpecialty === 'dentistry' ? { healthSpecialty: 'dentistry' as const } : {}),
     role: membership.role,
     collectorPermissions: { ...DEFAULT_COLLECTOR_PERMISSIONS, ...(membership.collectorPermissions || {}) },
     modules: membership.modules,

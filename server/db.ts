@@ -283,7 +283,7 @@ export async function initDatabaseSchema() {
   const tenantId = tenant?.companyId;
   if (!sql || !tenantId || !tenant?.connectionString) return;
   const connectionFingerprint = createHash('sha256').update(tenant.connectionString).digest('hex');
-  const schemaKey = `${tenantId}:${connectionFingerprint}`;
+  const schemaKey = `${tenantId}:${connectionFingerprint}:${tenant.healthSpecialty || ''}`;
   if (initializedTenantSchemas.has(schemaKey)) return;
 
   try {
@@ -636,6 +636,10 @@ export async function initDatabaseSchema() {
     }
 
     if (tenant?.industryTemplate === 'health') {
+      if (tenant.healthSpecialty === 'dentistry') await sql`CREATE TABLE IF NOT EXISTS health_dental_catalog (
+        company_id VARCHAR(64) PRIMARY KEY, services JSONB NOT NULL,
+        revision INTEGER NOT NULL CHECK (revision > 0)
+      )`;
       await sql`CREATE TABLE IF NOT EXISTS health_patients (
         id VARCHAR(64) PRIMARY KEY, patient_number VARCHAR(32) NOT NULL UNIQUE,
         first_name VARCHAR(120) NOT NULL, last_name VARCHAR(120) NOT NULL,
