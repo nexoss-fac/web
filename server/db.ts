@@ -1,3 +1,4 @@
+import { initializeClinicalMedicationCatalog } from './routes/clinicalMedicationCatalog.ts';
 import { initDentalOdontogramSchema } from './routes/dentalOdontogramSchema.ts';
 import { initializeDentalStudySchema } from './routes/dentalStudyRoutes.ts';
 import { MANUAL_STOCK_SCHEMA } from './inventory/manualStockAdjustment.ts';
@@ -638,6 +639,7 @@ export async function initDatabaseSchema() {
     }
 
     if (tenant?.industryTemplate === 'health') {
+      await initializeClinicalMedicationCatalog(sql);
       if (tenant.healthSpecialty === 'dentistry') await sql`CREATE TABLE IF NOT EXISTS health_dental_catalog (
         company_id VARCHAR(64) PRIMARY KEY, services JSONB NOT NULL,
         revision INTEGER NOT NULL CHECK (revision > 0)
