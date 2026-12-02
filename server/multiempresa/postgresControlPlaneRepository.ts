@@ -1,3 +1,4 @@
+import { listPostgresClinicalAppointmentMembers } from './clinicalAppointmentProviders.ts';
 import { initialHealthSpecialty } from '../../src/domain/dentalCatalog.ts';
 import { randomUUID } from 'node:crypto';
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
@@ -473,6 +474,10 @@ export class PostgresControlPlaneRepository implements TenantRepository {
       }
       throw error;
     });
+  }
+
+  listClinicalAppointmentMembers(companyId: string) {
+    return listPostgresClinicalAppointmentMembers(this.pool, companyId);
   }
 
   async getOnboarding(identityUid: string | undefined, companyId: string): Promise<OnboardingResult | null> {

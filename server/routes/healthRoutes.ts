@@ -1,3 +1,5 @@
+import { clinicalAppointmentTimeZone, listClinicalAppointmentProviders, resolveClinicalAppointmentProvider, type ClinicalAppointmentDirectory } from '../multiempresa/clinicalAppointmentProviders.ts';
+import { clinicalTimeZone, clinicLocalAppointmentInstant, clinicalAppointmentDuration } from '../../src/domain/clinicalAppointmentTime.ts';
 import { STARTER_DENTAL_SERVICES, isDentalWorkspace, normalizeDentalCatalog } from '../../src/domain/dentalCatalog.ts';
 import type { Express, Request, RequestHandler, Response } from 'express';
 import { randomUUID } from 'node:crypto';
@@ -40,7 +42,7 @@ async function clinicalIssuer(req: Request, res: Response, sql: Sql) {
   return issuer;
 }
 
-export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): void {
+export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler, loadAppointmentMembers: (companyId:string)=>Promise<ClinicalAppointmentDirectory>): void {
   const clinicStaffOnly: RequestHandler = (req, res, next) => {
     const role = (req as TenantAuthenticatedRequest).tenant?.role;
     if (!['owner', 'admin', 'doctor'].includes(String(role))) return res.status(403).json({ error: 'Tu rol no permite acceder al expediente clínico.' });
@@ -223,11 +225,34 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): v
     return res.json({ patient });
   }));
 
+  app.get('/api/health/appointment-providers', ...route(async (req,res,sql) => {
+    res.set('Cache-Control','private, no-store');
+    const tenant=clinicalTenant(req);
+    const directory=await loadAppointmentMembers(tenant.companyId);
+    const providers=await listClinicalAppointmentProviders(sql,tenant.companyId,directory.members);
+    return res.json({providers,timeZone:clinicalAppointmentTimeZone(directory.countryCode) ?? null});
+  }));
+
   app.post('/api/health/patients/:patientId/appointments', ...route(async (req, res, sql) => {
-    const patientId = text(req.params.patientId, 64); const provider = text(req.body?.providerName, 180); const startsAt = text(req.body?.startsAt, 40);
-    if (!provider || !Number.isFinite(Date.parse(startsAt))) return res.status(400).json({ error: 'Indica profesional y fecha válida para la cita.' });
-    const id = randomUUID();
-    const rows = await sql`INSERT INTO health_appointments (id, patient_id, starts_at, duration_minutes, provider_name, reason, created_by) VALUES (${id}, ${patientId}, ${startsAt}, ${Number(req.body?.durationMinutes) || 30}, ${provider}, ${text(req.body?.reason, 1000)}, ${identity(req)}) RETURNING *`;
+    const tenant=clinicalTenant(req);
+    const patientId = req.params.patientId;
+    if (typeof patientId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(patientId)) return res.status(400).json({error:'Selecciona un paciente válido.'});
+    const duration = clinicalAppointmentDuration(req.body?.durationMinutes);
+    const directory=await loadAppointmentMembers(tenant.companyId);
+    const configuredZone=clinicalAppointmentTimeZone(directory.countryCode);
+    const zone=configuredZone ?? clinicalTimeZone(req.body?.timeZone);
+    const startsAt=zone ? clinicLocalAppointmentInstant(req.body?.startsAt,zone) : null;
+    if (!startsAt || duration === null) return res.status(400).json({ error: 'Indica una fecha y hora válidas y una duración de 5 a 720 minutos.' });
+    const providers=await listClinicalAppointmentProviders(sql,tenant.companyId,directory.members);
+    const provider=resolveClinicalAppointmentProvider(providers,req.body?.providerId);
+    if (!provider) return res.status(409).json({error:'Selecciona un profesional activo de esta clínica. Si no aparece, vuelve a abrir el formulario.'});
+    const id=randomUUID();
+    const rows=await sql`INSERT INTO health_appointments
+       (id,patient_id,starts_at,duration_minutes,provider_name,provider_ref,clinic_time_zone,reason,created_by)
+       SELECT ${id}, p.id, ${startsAt}::timestamptz, ${duration}, ${provider.name}, ${provider.id}, ${zone}, ${text(req.body?.reason,1000)}, ${identity(req)}
+       FROM health_patients p WHERE p.id=${patientId}
+       RETURNING id, starts_at, duration_minutes, provider_name, clinic_time_zone, status`;
+    if (!rows[0]) return res.status(404).json({error:'No se encontró el paciente de la cita.'});
     return res.status(201).json({ appointment: rows[0] });
   }));
 

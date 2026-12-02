@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { BriefcaseMedical, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import {
   OPEN_PROFESSIONAL_PROFILE_EVENT, PROFESSIONAL_PROFILE_UPDATED_EVENT, professionalProfileFields,
   type DoctorProfessionalProfile,
@@ -97,11 +97,6 @@ export function DoctorProfessionalProfile({ companyId, companyName, suggestedNam
   }
 
   return <>
-    <button type="button" onClick={() => setOpen(true)}
-      className="fixed right-4 bottom-24 lg:right-6 lg:bottom-7 z-40 flex items-center gap-2 rounded-full border border-teal-200 bg-white px-3 py-2 text-sm font-semibold text-teal-900 shadow-lg focus-visible:outline focus-visible:outline-teal-700">
-      <BriefcaseMedical aria-hidden className="h-4 w-4" />
-      {state === 'incomplete' ? 'Completar perfil médico' : 'Perfil profesional'}
-    </button>
     <dialog ref={dialog} aria-labelledby={titleId} onCancel={event => { event.preventDefault(); dismiss(); }}
       className="m-auto max-h-[90vh] w-[calc(100%-2rem)] max-w-xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-2xl backdrop:bg-slate-950/60 sm:p-7">
       <form onSubmit={submit}>

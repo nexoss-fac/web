@@ -20,6 +20,7 @@ import { registerPurchaseInvoiceRoutes } from './server/routes/purchaseInvoiceRo
 import { registerAccountingFirmRoutes } from './server/routes/accountingFirmRoutes.ts';
 import { registerSharedContactsRoutes } from './server/routes/sharedContactsRoutes.ts';
 import { registerHealthRoutes } from './server/routes/healthRoutes.ts';
+import { listLocalClinicalAppointmentMembers } from './server/multiempresa/clinicalAppointmentProviders.ts';
 import { registerDentalOdontogramRoutes } from './server/routes/dentalOdontogramRoutes.ts';
 import { registerDentalStudyRoutes } from './server/routes/dentalStudyRoutes.ts';
 import { createServer as createViteServer } from 'vite';
@@ -1068,7 +1069,9 @@ async function startServer() {
   const adminOnly = requireTenantRole('owner', 'admin');
   const pushDeviceAccess = requireTenantRole('owner', 'admin', 'collector');
   registerSharedContactsRoutes(app);
-  registerHealthRoutes(app, adminOnly);
+  registerHealthRoutes(app, adminOnly, companyId => usePostgresControlPlane()
+    ? getPostgresControlPlane().listClinicalAppointmentMembers(companyId)
+    : Promise.resolve(listLocalClinicalAppointmentMembers(PLATFORM_STORE.readState(), companyId)));
   registerDentalOdontogramRoutes(app);
   registerDentalStudyRoutes(app, { getNeonSql, initDatabaseSchema });
 

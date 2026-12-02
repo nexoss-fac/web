@@ -1,3 +1,5 @@
+import { ClinicalDeskAssistant } from './ClinicalDeskAssistant';
+import { ClinicalAppointmentShare } from './ClinicalAppointmentShare';
 import { DentalOdontogramPanel } from './DentalOdontogramPanel';
 import { DentalStudiesPanel } from './DentalStudiesPanel';
 import { ClinicalDictation } from './ClinicalDictation';
@@ -13,6 +15,8 @@ const InventoryManager = lazy(() => import('../inventory/InventoryManager').then
 type Patient = { id: string; patient_number: string; first_name: string; last_name: string; birth_date?: string; phone?: string; email?: string };
 type Section = 'patients' | 'appointments' | 'payments' | 'inventory' | 'reports' | 'dental';
 type RecordData = { patient: Record<string, any>; appointments: any[]; consultations: any[]; prescriptions: any[]; examOrders: any[]; reports: any[]; payments: any[]; aestheticHistories: any[] };
+type AppointmentProvider = { id: string; name: string; specialty?: string | null };
+type ClinicAppointment = { id: string; starts_at: string; duration_minutes: number; provider_name: string; clinic_time_zone?: string; status: string };
 type FormKind = 'patient' | 'appointment' | 'consultation' | 'prescription' | 'examOrder' | 'report' | 'payment' | 'aestheticHistory' | 'clinicalHistory';
 
 const sectionLabels: Record<Section, string> = { patients: 'Pacientes', appointments: 'Citas', payments: 'Pagos', inventory: 'Inventario', reports: 'Reportes', dental: 'Servicios dentales' };
@@ -83,6 +87,13 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
   const [section, setSection] = useState<Section>('patients');
   const [patients, setPatients] = useState<Patient[]>([]);
   const [query, setQuery] = useState('');
+  const patientSearch = useRef<HTMLInputElement|null>(null);
+  const [patientHelp,setPatientHelp] = useState('');
+  const [appointmentProviders,setAppointmentProviders]=useState<AppointmentProvider[]>([]);
+  const [appointmentDirectoryState,setAppointmentDirectoryState]=useState<'loading'|'ready'|'error'>('loading');
+  const [appointmentTimeZone,setAppointmentTimeZone]=useState('');
+  const [zoneConfirmed,setZoneConfirmed]=useState(false);
+  const [deviceZoneUsed,setDeviceZoneUsed]=useState(false);
   const [selectedId, setSelectedId] = useState('');
   const [record, setRecord] = useState<RecordData | null>(null);
   const [formKind, setFormKind] = useState<FormKind | null>(null);
@@ -103,6 +114,23 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
   const indicationInput = useRef<HTMLTextAreaElement | null>(null);
 
   const headers = useCallback(() => ({ 'Content-Type': 'application/json', 'x-company-id': companyId || localStorage.getItem('nexoss_active_company_id') || '' }), [companyId]);
+  useEffect(() => {
+    if(formKind!=='appointment') return;
+    const request=new AbortController();
+    setAppointmentDirectoryState('loading'); setAppointmentProviders([]); setZoneConfirmed(false); setDeviceZoneUsed(false);
+    void fetch('/api/health/appointment-providers',{headers:headers(),signal:request.signal,cache:'no-store'}).then(async response=>{
+      if(!response.ok) throw new Error('Directorio no disponible');
+      const data=await response.json();
+      if(request.signal.aborted) return;
+      setAppointmentProviders(Array.isArray(data.providers)?data.providers:[]);
+      const known=typeof data.timeZone==='string' && Boolean(data.timeZone);
+      setDeviceZoneUsed(!known);
+      setAppointmentTimeZone(known?data.timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone);
+      setZoneConfirmed(known);
+      setAppointmentDirectoryState('ready');
+    }).catch(()=>{ if(!request.signal.aborted)setAppointmentDirectoryState('error'); });
+    return ()=>request.abort();
+  },[formKind,headers]);
   const [dentalCatalog, setDentalCatalog] = useState<OpenDentalCatalog | null>(null);
   useEffect(() => {
     setDentalCatalog(null);
@@ -162,7 +190,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
     const request = new AbortController();
     recordRequest.current = request;
     activePatient.current = patientId;
-    setSelectedId(patientId); setRecord(null); setError(''); setRecordLoading(true);
+    setSelectedId(patientId); setRecord(null); setPatientHelp(''); setError(''); setRecordLoading(true);
     try {
       const response = await fetch(`/api/health/patients/${encodeURIComponent(patientId)}/record`, { headers: headers(), signal: request.signal });
       const data = await response.json();
@@ -193,6 +221,10 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
     setForm(initial);
     setFormKind(kind);
   };
+  function findPatient(help='') {
+    setSection('patients'); setPatientHelp(help);
+    requestAnimationFrame(()=>patientSearch.current?.focus());
+  }
   const setField = (key: string, value: string) => setForm(current => ({ ...current, [key]: value }));
   const saveForm = async (event: React.FormEvent) => {
     event.preventDefault(); if (!formKind || saving) return;
@@ -210,6 +242,12 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
       ? Object.fromEntries(clinicalHistoryKeys.filter(key => (form[key] ?? '') !== (initialHistory[key] ?? '')).map(key => [key, form[key] ?? '']))
       : { ...form };
     if (isDoctor && isClinicalIssuance(formKind)) delete payload.providerName;
+    if (formKind === 'appointment') {
+      if (!zoneConfirmed || !appointmentProviders.some(item=>item.id===payload.providerId)) {
+        setFormError('Selecciona el profesional y confirma la zona horaria antes de guardar.'); return;
+      }
+      payload.timeZone=appointmentTimeZone;
+    }
     if (formKind === 'report' && typeof payload.content === 'string') {
       payload.content = removeEmptyClinicalReportHeadings(payload.content);
       if (!payload.content) { setFormError('Escribe el contenido que se entregará al paciente.'); return; }
@@ -227,6 +265,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'No se pudo guardar el registro.');
       setFormKind(null);
+      if (formKind === 'appointment') setSection('appointments');
       if (patientForm) { await loadPatients(); if (data.patient?.id) await loadRecord(data.patient.id); }
       else if (formPatient && activePatient.current === formPatient.id) await loadRecord(formPatient.id);
     } catch (cause) { setFormError(cause instanceof Error ? cause.message : 'No se pudo guardar el registro.'); }
@@ -276,11 +315,16 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
   ];
 
   return <div className="min-h-full bg-[#f8f7f4] p-4 text-slate-900 sm:p-7"><div className="mx-auto max-w-6xl space-y-6">
+    <div className={isDoctor ? '' : 'flex justify-end'}><ClinicalDeskAssistant floating={isDoctor}
+      onFind={() => findPatient()}
+      onAppointments={() => record?.patient.id===selectedId ? setSection('appointments') : findPatient('Selecciona un paciente para consultar sus citas y preparar un recordatorio.')}
+      onHistory={() => record?.patient.id===selectedId ? openForm('clinicalHistory') : findPatient('Selecciona un expediente para completar su historia médica.')} /></div>
     <header className="flex flex-wrap items-center justify-between gap-4"><div><p className="text-xs font-bold uppercase tracking-widest text-teal-800">Espacio clínico</p><h1 className="mt-1 text-2xl font-semibold">{dentalCatalog ? 'Odontología' : 'Salud y bienestar'}</h1><p className="mt-1 text-sm text-slate-600">Pacientes, citas y documentación clínica de esta empresa.</p></div><button onClick={() => openForm('patient')} className="rounded-lg bg-[#102b4c] px-4 py-2.5 text-sm font-semibold text-white"><Plus className="mr-1 inline h-4 w-4" />Nuevo paciente</button></header>
     <nav className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">{(Object.keys(sectionLabels) as Section[]).filter((item) => (canManagePayments || item !== 'payments') && (canManageInventory || item !== 'inventory') && (dentalCatalog || item !== 'dental')).map((item) => <button key={item} onClick={() => setSection(item)} className={`rounded-lg px-3 py-2 text-sm ${section === item ? 'bg-[#102b4c] text-white' : 'bg-white text-slate-700'}`}>{sectionLabels[item]}</button>)}</nav>
+    {patientHelp && <p role="status" className="rounded-lg bg-teal-50 p-3 text-sm text-teal-900">{patientHelp}</p>}
     {error && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</div>}
     {section === 'patients' && <div className="grid gap-5 lg:grid-cols-[300px_1fr]">
-      <aside className="rounded-xl border border-slate-200 bg-white p-4"><label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3"><Search className="h-4 w-4 text-slate-400" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Buscar paciente" className="w-full py-2 text-sm outline-none" /></label><div className="mt-3 max-h-[65vh] space-y-1 overflow-y-auto">{loading ? <p className="p-3 text-sm text-slate-500">Cargando pacientes…</p> : filtered.map((patient) => <button key={patient.id} onClick={() => void loadRecord(patient.id)} className={`w-full rounded-lg p-3 text-left ${selectedId === patient.id ? 'bg-teal-50 ring-1 ring-teal-300' : 'hover:bg-slate-50'}`}><strong className="block text-sm">{patient.last_name}, {patient.first_name}</strong><span className="text-xs text-slate-500">{patient.patient_number} · {patient.phone || 'Sin teléfono'}</span></button>)}</div></aside>
+      <aside className="rounded-xl border border-slate-200 bg-white p-4"><label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3"><Search className="h-4 w-4 text-slate-400" /><input ref={patientSearch} aria-label="Buscar paciente" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Buscar paciente" className="w-full py-2 text-sm outline-none" /></label><div className="mt-3 max-h-[65vh] space-y-1 overflow-y-auto">{loading ? <p className="p-3 text-sm text-slate-500">Cargando pacientes…</p> : filtered.map((patient) => <button key={patient.id} onClick={() => void loadRecord(patient.id)} className={`w-full rounded-lg p-3 text-left ${selectedId === patient.id ? 'bg-teal-50 ring-1 ring-teal-300' : 'hover:bg-slate-50'}`}><strong className="block text-sm">{patient.last_name}, {patient.first_name}</strong><span className="text-xs text-slate-500">{patient.patient_number} · {patient.phone || 'Sin teléfono'}</span></button>)}</div></aside>
       <main className="min-w-0">{!record ? <div className="flex min-h-72 flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white text-center"><Users className="h-8 w-8 text-slate-400" /><h2 className="mt-3 font-semibold">{recordLoading ? 'Cargando expediente…' : 'Selecciona un paciente'}</h2><p className="mt-1 text-sm text-slate-500">{recordLoading ? 'Espera mientras abrimos el expediente.' : 'Abre un expediente o registra un paciente nuevo.'}</p></div> : <div className="space-y-6">
         <section className="rounded-xl border border-slate-200 bg-white p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-2xl font-medium">{record.patient.first_name} {record.patient.last_name}</h2><p className="mt-1 text-sm text-slate-600">{record.patient.patient_number} · {record.patient.birth_date ? new Date(record.patient.birth_date).toLocaleDateString() : 'Fecha de nacimiento no indicada'} · {record.patient.phone || 'Sin teléfono'} · {record.patient.email || 'Sin correo'}</p></div><span className="rounded-full bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-800">Expediente clínico</span></div><div className="mt-4 rounded-lg border border-slate-200 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">Historia médica</h3><button type="button" onClick={() => openForm('clinicalHistory')} className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900">Completar historia médica</button></div><p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{record.patient.general_clinical_info || 'Sin información clínica general.'}</p>{record.patient.allergies && <p className="mt-2 text-sm text-amber-800"><strong>Alergias:</strong> {record.patient.allergies}</p>}{record.patient.current_medications && <p className="mt-2 whitespace-pre-wrap text-sm text-slate-700"><strong>Medicamentos actuales:</strong> {record.patient.current_medications}</p>}</div><div className="mt-4 flex flex-wrap gap-2">{openButtons.map(({ kind, label, icon: Icon }) => <button key={kind} onClick={() => openForm(kind)} className="rounded-lg bg-[#102b4c] px-3.5 py-2.5 text-sm font-semibold text-white"><Icon className="mr-1.5 inline h-4 w-4" />{label}</button>)}</div></section>
         {dentalCatalog && companyId && record.patient.id === selectedId && <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
@@ -299,7 +343,13 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
       </div>}</main>
     </div>}
     {section === 'dental' && dentalCatalog && <DentalCatalogPanel catalog={dentalCatalog} canEdit={canManagePayments && !isDoctor} save={saveDentalCatalog} />}
-    {section === 'appointments' && <RecordSection title="Citas" records={record?.appointments || []} empty="Selecciona un paciente en Pacientes para ver o registrar citas." onAdd={() => record && openForm('appointment')} />}
+    {section === 'appointments' && <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">Citas</h2>
+        <button type="button" onClick={()=>record?.patient.id===selectedId ? openForm('appointment') : findPatient('Selecciona el paciente para quien vas a registrar la cita.')} className="rounded-lg bg-[#102b4c] px-3 py-2 text-sm text-white">{record ? 'Nueva cita' : 'Seleccionar paciente'}</button></div>
+      {record && <p className="text-xs text-slate-600">Paciente: {record.patient.first_name} {record.patient.last_name}</p>}
+      {!record?.appointments?.length && <p className="text-sm text-slate-600">{record ? 'Este paciente aún no tiene citas.' : 'Selecciona un paciente para ver o programar citas.'}</p>}
+      {record?.appointments.map((item:ClinicAppointment)=><AppointmentRow key={item.id} item={item} phone={record.patient.phone} email={record.patient.email} />)}
+    </section>}
     {canManagePayments && section === 'payments' && <RecordSection title="Pagos" records={record?.payments || []} empty="Selecciona un paciente en Pacientes para ver o registrar pagos." onAdd={() => record && openForm('payment')} />}
     {canManageInventory && section === 'inventory' && <Suspense fallback={<p className="text-sm text-slate-500">Cargando inventario…</p>}><InventoryManager /></Suspense>}
     {section === 'reports' && <div className="rounded-xl border border-slate-200 bg-white p-5"><h2 className="font-semibold">Informes clínicos</h2><p className="mt-2 text-sm text-slate-600">Los informes se conservan separados de las notas internas de consulta. Solo se imprime el contenido marcado para el paciente.</p>{record && <button type="button" onClick={() => openForm('report')} className="mt-3 rounded-lg bg-[#102b4c] px-4 py-2 text-sm font-semibold text-white">Nuevo informe</button>}{record?.reports.map(item => <article key={item.id} className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3"><strong>{item.title || 'Informe clínico'}</strong>{item.patient_visible_content && <button type="button" disabled={brand.loading} onClick={() => printDocument('reports', item)} className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900"><Printer className="mr-1 inline h-4 w-4" />Vista de impresión</button>}</article>)}</div>}
@@ -318,6 +368,10 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
           Completa tu nombre, título, especialidad, MPPS y CMEB antes de emitir. <button type="button" className="font-semibold underline" onClick={() => window.dispatchEvent(new Event('nexoss:open-professional-profile'))}>Abrir perfil profesional</button>
         </div>}
         {formKind === 'report' && <p className="mb-4 rounded-lg bg-teal-50 p-3 text-sm text-teal-900">Escribe solo lo que se entregará al paciente. Las notas internas no se copian al informe.</p>}
+        {formKind === 'appointment' && appointmentTimeZone && appointmentDirectoryState==='ready' && <div className="mb-3 text-xs text-slate-600">
+          {deviceZoneUsed ? <label><input type="checkbox" checked={zoneConfirmed} onChange={e=>setZoneConfirmed(e.target.checked)} /> La clínica usa la zona horaria de este dispositivo: {appointmentTimeZone}</label>
+            : <span>Horario de la clínica: {appointmentTimeZone === 'America/Caracas' ? 'Venezuela' : appointmentTimeZone}</span>}
+        </div>}
         {formKind === 'appointment' && activeDentalServices.length > 0 && <label className="mb-4 block text-sm">
           <span className="mb-1 block text-slate-700">Usar servicio dental como motivo</span>
           <select value="" className={fieldClass} onChange={event => {
@@ -335,7 +389,15 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
             {label && <legend className="px-1 text-sm font-semibold text-slate-700">{label}</legend>}
             {fields.map((field, fieldIndex) => <div key={field.key} className={field.wide ? 'sm:col-span-2' : ''}>
               <label htmlFor={modalTitleId + '-' + field.key} className="mb-1 block text-sm text-slate-700">{field.label}</label>
-              {field.wide ? <textarea id={modalTitleId + '-' + field.key} ref={field.key === 'instructions' ? indicationInput : undefined} required={field.required} rows={field.key === 'content' ? 8 : 3} value={form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />
+              {formKind === 'appointment' && field.key === 'providerName' ? <>
+                <select id={modalTitleId + '-' + field.key} required value={form.providerId ?? ''} onChange={event=>setField('providerId',event.target.value)} className={fieldClass} disabled={appointmentDirectoryState !== 'ready' || !appointmentProviders.length}>
+                  <option value="">Selecciona un profesional de la clínica</option>
+                  {appointmentProviders.map(item=><option value={item.id} key={item.id}>{item.name}{item.specialty ? ' · '+item.specialty : ''}</option>)}
+                </select>
+                {appointmentDirectoryState==='loading'&&<p role="status" className="mt-1 text-xs">Consultando profesionales activos…</p>}
+                {appointmentDirectoryState==='error'&&<p role="alert" className="mt-1 text-xs text-rose-800">No se pudo consultar el equipo. Cierra y vuelve a abrir la cita.</p>}
+                {appointmentDirectoryState==='ready'&&!appointmentProviders.length&&<p role="status" className="mt-1 text-xs">No hay profesionales activos con nombre registrado. Revisa Equipo y roles o el perfil profesional.</p>}
+              </> : field.wide ? <textarea id={modalTitleId + '-' + field.key} ref={field.key === 'instructions' ? indicationInput : undefined} required={field.required} rows={field.key === 'content' ? 8 : 3} value={form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />
                 : <input id={modalTitleId + '-' + field.key} autoFocus={index === 0 && fieldIndex === 0} required={field.required && !(field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind))} readOnly={field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind)} type={field.type || 'text'} value={field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind) ? professional?.fullName || '' : form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />}
               {dentalCatalog && isDoctor && formPatient?.id === selectedId && field.wide && availableDictationCharacters(field.key, form[field.key]) > 0 && (formKind === 'clinicalHistory' || formKind === 'consultation') &&
                 <div className="mt-2">
@@ -362,7 +424,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
         </div>
         <div className="mt-5 flex flex-wrap justify-end gap-2">
           <button type="button" disabled={saving} onClick={() => setFormKind(null)} className="rounded-lg border border-slate-300 px-4 py-2">Cancelar</button>
-          <button disabled={saving || (isDoctor && isClinicalIssuance(formKind) && !professional)} className="rounded-lg bg-[#102b4c] px-4 py-2 font-semibold text-white disabled:opacity-50">{saving ? 'Guardando…' : 'Guardar'}</button>
+          <button disabled={saving || (formKind==='appointment' && (appointmentDirectoryState!=='ready'||!appointmentProviders.length||!zoneConfirmed)) || (isDoctor && isClinicalIssuance(formKind) && !professional)} className="rounded-lg bg-[#102b4c] px-4 py-2 font-semibold text-white disabled:opacity-50">{saving ? 'Guardando…' : 'Guardar'}</button>
         </div>
       </form>
     </div>}
@@ -371,4 +433,17 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
 
 function RecordSection({ title, records, empty, onAdd }: { title: string; records: any[]; empty: string; onAdd: () => void }) {
   return <section className="rounded-xl border border-slate-200 bg-white p-5"><div className="flex items-center justify-between"><h2 className="font-semibold">{title}</h2><button onClick={onAdd} className="rounded-lg bg-[#102b4c] px-3 py-2 text-sm font-semibold text-white"><Plus className="mr-1 inline h-4 w-4" />Nuevo</button></div>{records.length ? records.map((item) => <p key={item.id} className="mt-3 rounded-lg bg-slate-50 p-3 text-sm">{item.concept || item.starts_at || 'Registro'} {item.amount ? `· ${item.amount} ${item.currency}` : ''}</p>) : <p className="mt-3 text-sm text-slate-500">{empty}</p>}</section>;
+}
+
+function AppointmentRow({ item, phone, email }: { item: ClinicAppointment; phone?:string; email?:string }) {
+  let date = item.starts_at;
+  try {
+    const value=new Date(date);
+    if(item.clinic_time_zone && Number.isFinite(value.getTime())) date=new Intl.DateTimeFormat('es-VE',{timeZone:item.clinic_time_zone,dateStyle:'medium',timeStyle:'short'}).format(value);
+  } catch { /* Retain the stored timestamp if the browser cannot format it. */ }
+  return <article className="rounded-lg border border-slate-200 p-3">
+    <p className="text-sm font-semibold">{date} · {item.provider_name}</p>
+    <p className="text-xs text-slate-500">{item.duration_minutes} min</p>
+    {item.clinic_time_zone && <ClinicalAppointmentShare appointment={{id:item.id,startsAt:item.starts_at,durationMinutes:Number(item.duration_minutes),status:item.status}} recipient={{phone,email}} timeZone={item.clinic_time_zone} />}
+  </article>;
 }
