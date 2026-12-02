@@ -4,7 +4,7 @@ export const clinicalHistoryKeys = [
 ] as const;
 export type ClinicalHistoryKey = typeof clinicalHistoryKeys[number];
 
-export const indicationSections = ['Cómo usar', 'Precauciones', 'Seguimiento', 'Preparación', 'Qué llevar'] as const;
+export const indicationSections = ['Cómo usar', 'Precauciones', 'Seguimiento', 'Preparación', 'Qué llevar', 'Vía de administración', 'Cuándo contactar a la clínica'] as const;
 export type IndicationSection = typeof indicationSections[number];
 
 export function addIndicationSection(value: string, section: IndicationSection): string {

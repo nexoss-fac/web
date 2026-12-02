@@ -1,3 +1,5 @@
+import { addClinicalMedication, archiveClinicalMedication, readClinicalMedicationCatalog } from './clinicalMedicationCatalog.ts';
+import { hasUnfilledPrescriptionSlots } from '../../src/domain/clinicalMedicationCatalog.ts';
 import { STARTER_DENTAL_SERVICES, isDentalWorkspace, normalizeDentalCatalog } from '../../src/domain/dentalCatalog.ts';
 import type { Express, Request, RequestHandler, Response } from 'express';
 import { randomUUID } from 'node:crypto';
@@ -55,6 +57,27 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): v
     try { await initDatabaseSchema(); await handler(req, res, sql); }
     catch { return res.status(503).json({ error: 'No se pudo procesar la información clínica.' }); }
   }] as const;
+
+  app.get('/api/health/medication-catalog', ...route(async (req,res,sql) => {
+    res.set('Cache-Control','private, no-store');
+    return res.json({items:await readClinicalMedicationCatalog(sql,clinicalTenant(req).companyId)});
+  }));
+  app.post('/api/health/medication-catalog', ...route(async (req,res,sql) => {
+    res.set('Cache-Control','private, no-store');
+    const tenant=clinicalTenant(req);
+    if(!validateProfessionalProfile(await readProfessionalProfile(sql,tenant)).ok)
+      return res.status(409).json({error:'Completa tu perfil profesional antes de editar el catálogo.'});
+    const result=await addClinicalMedication(sql,tenant,req.body);
+    return res.status(result.status).json(result.status===201?{item:result.item}:{error:result.error});
+  },['doctor']));
+  app.patch('/api/health/medication-catalog/:id/archive', ...route(async(req,res,sql)=>{
+    res.set('Cache-Control','private, no-store');
+    const tenant=clinicalTenant(req);
+    if(!validateProfessionalProfile(await readProfessionalProfile(sql,tenant)).ok)
+      return res.status(409).json({error:'Completa tu perfil profesional antes de editar el catálogo.'});
+    if(!await archiveClinicalMedication(sql,tenant,req.params.id)) return res.status(404).json({error:'Entrada activa no encontrada.'});
+    return res.json({archived:true});
+  },['doctor']));
 
   app.get('/api/health/dental-catalog', ...route(async (req, res, sql) => {
     res.set('Cache-Control', 'no-store');
@@ -242,6 +265,8 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): v
 
   app.post('/api/health/patients/:patientId/prescriptions', ...route(async (req, res, sql) => {
     const patientId = text(req.params.patientId, 64); const medication = text(req.body?.medicationName, 240);
+    if (hasUnfilledPrescriptionSlots(req.body?.dosage,req.body?.frequency,req.body?.duration,req.body?.instructions))
+      return res.status(400).json({error:'Completa o quita los espacios en blanco de las sugerencias antes de guardar el récipe.'});
     if (!medication) return res.status(400).json({ error: 'Indica el medicamento.' });
     const provider = await clinicalIssuer(req, res, sql);
     if (!provider) return;

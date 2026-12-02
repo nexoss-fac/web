@@ -1,3 +1,5 @@
+import { MedicationCatalogSuggestions } from './MedicationCatalogSuggestions';
+import { hasUnfilledPrescriptionSlots, prescriptionDoseFormats, prescriptionFrequencyFormats } from '../../domain/clinicalMedicationCatalog';
 import { DentalOdontogramPanel } from './DentalOdontogramPanel';
 import { DentalStudiesPanel } from './DentalStudiesPanel';
 import { ClinicalDictation } from './ClinicalDictation';
@@ -210,6 +212,9 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
       ? Object.fromEntries(clinicalHistoryKeys.filter(key => (form[key] ?? '') !== (initialHistory[key] ?? '')).map(key => [key, form[key] ?? '']))
       : { ...form };
     if (isDoctor && isClinicalIssuance(formKind)) delete payload.providerName;
+    if (formKind === 'prescription' && hasUnfilledPrescriptionSlots(payload.dosage,payload.frequency,payload.duration,payload.instructions)) {
+      setFormError('Completa o quita los espacios en blanco de las sugerencias antes de guardar el récipe.'); return;
+    }
     if (formKind === 'report' && typeof payload.content === 'string') {
       payload.content = removeEmptyClinicalReportHeadings(payload.content);
       if (!payload.content) { setFormError('Escribe el contenido que se entregará al paciente.'); return; }
@@ -258,7 +263,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
   };
   const medicationOptions = formKind === 'prescription' && formPatient?.id === record?.patient.id
     ? recentMedicationNames(record?.prescriptions || []) : [];
-  const draftIndicationOptions = formKind === 'prescription' ? (['Cómo usar', 'Precauciones', 'Seguimiento'] as const)
+  const draftIndicationOptions = formKind === 'prescription' ? (['Cómo usar', 'Vía de administración', 'Precauciones', 'Cuándo contactar a la clínica', 'Seguimiento'] as const)
     : (['Preparación', 'Qué llevar', 'Seguimiento'] as const);
   const fieldClass = 'w-full rounded-lg border border-slate-300 px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700';
 
@@ -312,7 +317,9 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
         {formError && <p role="alert" className="mb-4 rounded-lg bg-rose-50 p-3 text-sm text-rose-900">{formError}</p>}
         {formKind === 'prescription' && <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-slate-800">
           <p><strong>Alergias registradas:</strong> {record?.patient.allergies || 'Sin información registrada. Verifica antes de prescribir.'}</p>
-          <p className="mt-1">La selección completa solo el nombre. El profesional indica dosis, frecuencia, duración e indicaciones.</p>
+          <p className="mt-1">El catálogo ayuda a identificar el medicamento y su presentación. El profesional revisa y define la dosis, frecuencia, duración e indicaciones.</p>
+          <p className="mt-2"><a href="https://www.vademecum.es/ve/medicamentos" target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"
+            className="font-semibold text-teal-900 underline underline-offset-2">Consultar Vademecum Venezuela</a> <span className="text-xs text-slate-600">(sitio externo, sin enviar el nombre del paciente ni lo que escribiste en el récipe)</span></p>
         </div>}
         {isDoctor && isClinicalIssuance(formKind) && !professional && <div className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
           Completa tu nombre, título, especialidad, MPPS y CMEB antes de emitir. <button type="button" className="font-semibold underline" onClick={() => window.dispatchEvent(new Event('nexoss:open-professional-profile'))}>Abrir perfil profesional</button>
@@ -343,6 +350,19 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
                   {dictationField === field.key && <ClinicalDictation key={field.key} contextKey={(companyId || '') + ':' + formPatient.id + ':' + field.key} label={field.label} maxLength={availableDictationCharacters(field.key, form[field.key])} onApply={dictated => setForm(current => ({ ...current, [field.key]: [current[field.key], dictated].filter(Boolean).join('\n') }))} />}
                 </div>}
               {formKind === 'report' && field.key === 'content' && <button type="button" onClick={() => setForm(current => ({...current, content:addClinicalReportOutline(current.content || '')}))} className="mt-2 rounded-lg border border-teal-700 px-3 py-2 text-xs font-semibold text-teal-900">Insertar secciones del informe</button>}
+              {formKind==='prescription'&&field.key==='medicationName'&&companyId&&formPatient?.id===selectedId&&
+                <MedicationCatalogSuggestions key={companyId+':'+formPatient.id} companyId={companyId} query={form.medicationName||''}
+                  canEdit={isDoctor&&Boolean(professional)} onSelect={label=>setField('medicationName',label)} />}
+              {formKind==='prescription'&&(field.key==='dosage'||field.key==='frequency')&&<label className="mt-2 block text-xs">
+                Formato de {field.key==='dosage'?'dosis':'frecuencia'}
+                <select value="" disabled={Boolean(form[field.key]?.trim())} className={fieldClass} onChange={event=>{
+                  if(event.target.value){setField(field.key,event.target.value);const input=document.getElementById(modalTitleId+'-'+field.key) as HTMLInputElement|null;
+                    requestAnimationFrame(()=>{input?.focus();const offset=input?.value.indexOf('___')??-1;if(offset>=0)input?.setSelectionRange(offset,offset+3);});}
+                }}>
+                 <option value="">Elegir formato (opcional)</option>
+                 {(field.key==='dosage'?prescriptionDoseFormats:prescriptionFrequencyFormats).map(option=><option key={option} value={option}>{option}</option>)}
+                </select>
+              </label>}
               {field.key === 'medicationName' && medicationOptions.length === 0 && <p className="mt-2 text-xs text-slate-600">Sin récipe previo para este paciente. Escribe el medicamento elegido por el profesional.</p>}
               {field.key === 'medicationName' && medicationOptions.length > 0 && <label className="mt-2 block text-sm">
                 <span className="mb-1 block text-slate-600">Nombres ya registrados para este paciente</span>
