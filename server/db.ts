@@ -1,3 +1,4 @@
+import { MANUAL_STOCK_SCHEMA } from './inventory/manualStockAdjustment.ts';
 import { INTERNAL_BARCODE_COUNTER_SQL, INTERNAL_BARCODE_FUNCTION_SQL } from './inventory/internalBarcode.ts';
 import { neon, type NeonQueryFunction } from '@neondatabase/serverless';
 import { createHash } from 'node:crypto';
@@ -418,6 +419,7 @@ export async function initDatabaseSchema() {
     await sql`ALTER TABLE shoe_products ALTER COLUMN costo TYPE NUMERIC(14, 4) USING costo::numeric`;
     await sql`ALTER TABLE shoe_products ALTER COLUMN stock_minimo TYPE NUMERIC(14, 4) USING stock_minimo::numeric`;
     await sql`ALTER TABLE shoe_products ALTER COLUMN stock_maximo TYPE NUMERIC(14, 4) USING stock_maximo::numeric`;
+    await sql.query(MANUAL_STOCK_SCHEMA);
 
     await sql`ALTER TABLE sales_transactions ADD COLUMN IF NOT EXISTS iva_incluido BOOLEAN DEFAULT FALSE`;
     await sql`ALTER TABLE sales_transactions ADD COLUMN IF NOT EXISTS cliente_correo VARCHAR(150)`;

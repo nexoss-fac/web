@@ -60,6 +60,8 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
     addProductsBulk,
     updateProduct,
     adjustStock,
+    adjustingStockIds,
+    activeCompanyId,
     deleteProduct,
     userRole,
     forceSync,
@@ -691,8 +693,8 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
                         )}
                         <button type="button" onClick={() => handleOpenMovement(p)} title="Ver movimientos y lotes" className="px-3 py-2 rounded-lg bg-slate-100 text-slate-700 text-xs font-semibold hover:bg-slate-200">Lote</button>
                         <button type="button" onClick={() => handleOpenLabelModal(p)} title="Imprimir etiqueta" className="px-3 py-2 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-semibold hover:bg-indigo-100"><Tag className="w-3.5 h-3.5" /></button>
-                        <button type="button" disabled={p.stock <= 0} onClick={() => adjustStock(p.id, -1, 'Ajuste rápido manual (-1 par)', 'salida_ajuste')} title="Restar 1 par" className="px-3 py-2 rounded-lg bg-slate-100 text-slate-700 text-xs disabled:opacity-30">−1</button>
-                        <button type="button" onClick={() => adjustStock(p.id, 1, 'Ingreso rápido manual (+1 par)', 'entrada')} title="Sumar 1 par" className="px-3 py-2 rounded-lg bg-slate-100 text-slate-700 text-xs">+1</button>
+                        <button type="button" disabled={p.stock <= 0 || adjustingStockIds.has(activeCompanyId + ':' + p.id)} onClick={() => adjustStock(p.id, -1, 'Ajuste rápido manual (-1 par)', 'salida_ajuste')} title="Restar 1 par" className="px-3 py-2 rounded-lg bg-slate-100 text-slate-700 text-xs disabled:opacity-30">−1</button>
+                        <button type="button" disabled={adjustingStockIds.has(activeCompanyId + ':' + p.id)} onClick={() => adjustStock(p.id, 1, 'Ingreso rápido manual (+1 par)', 'entrada')} title="Sumar 1 par" className="px-3 py-2 rounded-lg bg-slate-100 text-slate-700 text-xs">+1</button>
                       </div>
                     </div>
                   </article>
@@ -844,7 +846,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
                               {/* Quick -1 */}
                               <button
                                 onClick={() => adjustStock(p.id, -1, 'Ajuste rápido manual (-1 par)', 'salida_ajuste')}
-                                disabled={p.stock <= 0}
+                                disabled={p.stock <= 0 || adjustingStockIds.has(activeCompanyId + ':' + p.id)}
                                 title="Restar 1 par"
                                 className="w-6 h-6 flex items-center justify-center rounded bg-slate-50 border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 cursor-pointer shrink-0"
                               >
@@ -853,6 +855,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
 
                               {/* Quick +1 */}
                               <button
+                                disabled={adjustingStockIds.has(activeCompanyId + ':' + p.id)}
                                 onClick={() => adjustStock(p.id, 1, 'Ingreso rápido manual (+1 par)', 'entrada')}
                                 title={`Sumar 1 ${stockUnit}`}
                                 className="w-6 h-6 flex items-center justify-center rounded bg-slate-50 border border-slate-200 text-slate-500 hover:text-emerald-600 hover:bg-slate-100 cursor-pointer shrink-0"
@@ -1234,9 +1237,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
         isOpen={isMovementModalOpen}
         onClose={() => setIsMovementModalOpen(false)}
         product={movementTargetProduct}
-        onConfirm={(prodId, delta, motivo, type) => {
-          adjustStock(prodId, delta, motivo, type);
-        }}
+        onConfirm={adjustStock}
       />
 
       {/* Modal: Shoe Label Print (SKU, Description, Cost, Talla Predominante & Tallas Disp.) */}
