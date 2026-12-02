@@ -1,3 +1,5 @@
+import { initDentalOdontogramSchema } from './routes/dentalOdontogramSchema.ts';
+import { initializeDentalStudySchema } from './routes/dentalStudyRoutes.ts';
 import { MANUAL_STOCK_SCHEMA } from './inventory/manualStockAdjustment.ts';
 import { INTERNAL_BARCODE_COUNTER_SQL, INTERNAL_BARCODE_FUNCTION_SQL } from './inventory/internalBarcode.ts';
 import { neon, type NeonQueryFunction } from '@neondatabase/serverless';
@@ -778,6 +780,10 @@ export async function initDatabaseSchema() {
       await sql`ALTER TABLE health_payments ADD COLUMN IF NOT EXISTS exchange_rate NUMERIC(18,6)`;
       await sql`ALTER TABLE health_payments ADD COLUMN IF NOT EXISTS line_items JSONB NOT NULL DEFAULT '[]'::jsonb`;
       await sql`CREATE UNIQUE INDEX IF NOT EXISTS health_payments_invoice_uidx ON health_payments (invoice_number) WHERE invoice_number IS NOT NULL`;
+      if (tenant.healthSpecialty === 'dentistry') {
+        await initDentalOdontogramSchema(sql);
+        await initializeDentalStudySchema(sql);
+      }
     }
 
     initializedTenantSchemas.add(schemaKey);

@@ -190,3 +190,21 @@ test('médico no puede acceder a funciones clínicas de otra industria', () => {
   assert.equal(run('doctor', 'GET', '/api/health/patients', {}, 'commerce').status, 403);
   assert.equal(run('doctor', 'PUT', '/api/health/professional-profile', {}, 'commerce').status, 403);
 });
+
+test('permite a odontología rutas clínicas específicas sin dar acceso a caja ni eliminar expedientes', () => {
+  const paths = [
+    ['GET', '/api/health/patients/123/odontogram'],
+    ['POST', '/api/health/patients/123/odontogram'],
+    ['GET', '/api/health/patients/123/dental-studies'],
+    ['GET', '/api/health/patients/123/dental-studies/456/file'],
+    ['HEAD', '/api/health/patients/123/dental-studies/456/file'],
+    ['POST', '/api/health/patients/123/dental-studies'],
+  ];
+  for (const [method, url] of paths) {
+    assert.equal(run('doctor', method, url, {}, 'health').nextCalled, true, `${method} ${url}`);
+    assert.equal(run('cashier', method, url, {}, 'health').status, 403, `${method} ${url}`);
+    assert.equal(run('doctor', method, url, {}, 'commerce').status, 403, `${method} ${url}`);
+  }
+  assert.equal(run('doctor', 'DELETE', '/api/health/patients/123/dental-studies/456/file', {}, 'health').status, 403);
+  assert.equal(run('doctor', 'POST', '/api/health/patients/123/dental-studies/456/file', {}, 'health').status, 403);
+});
