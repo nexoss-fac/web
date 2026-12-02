@@ -1,3 +1,6 @@
+import { DentalConsentPanel } from './DentalConsentPanel';
+import { DentalGuidedDictation } from './DentalGuidedDictation';
+import { guidedDentalFields } from './guidedDentalFields';
 import { DentalOdontogramPanel } from './DentalOdontogramPanel';
 import { DentalStudiesPanel } from './DentalStudiesPanel';
 import { ClinicalDictation } from './ClinicalDictation';
@@ -70,12 +73,6 @@ function formGroups(kind: FormKind): FormGroup[] {
 }
 
 type ActiveProfessional = { fullName: string; professionalTitle: string; specialty: string; mpps: string; cmeb: string };
-const clinicalDictationFieldLimits: Record<string, number> = {
-  reason: 2000, allergies: 2000, smokingHabits: 1000, internalNotes: 6000,
-};
-function availableDictationCharacters(field: string, existing = ''): number {
-  return Math.max(0, (clinicalDictationFieldLimits[field] ?? 4000) - existing.length - (existing ? 1 : 0));
-}
 const isClinicalIssuance = (kind: FormKind | null) => kind === 'report' || kind === 'prescription' || kind === 'examOrder' || kind === 'consultation';
 export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageInventory?: boolean; companyName?: string; companyId?: string; isDoctor?: boolean }> = ({ canManagePayments = true, canManageInventory = true, companyName, companyId, isDoctor = false }) => {
   const brand = useCompanyDocumentIdentity();
@@ -86,9 +83,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
   const [selectedId, setSelectedId] = useState('');
   const [record, setRecord] = useState<RecordData | null>(null);
   const [formKind, setFormKind] = useState<FormKind | null>(null);
-  const [dentalRecordView, setDentalRecordView] = useState<{ patientId: string; view: 'chart' | 'studies' } | null>(null);
-  const [dictationField, setDictationField] = useState<string | null>(null);
-  useEffect(() => { setDictationField(null); }, [formKind]);
+  const [dentalRecordView, setDentalRecordView] = useState<{ patientId: string; view: 'chart' | 'studies' | 'consents' } | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -180,7 +175,6 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
     return () => { recordRequest.current?.abort(); };
   }, [loadPatients]);
   const openForm = (kind: FormKind) => {
-    setDictationField(null);
     if (kind !== 'patient' && (!record || record.patient.id !== selectedId)) return;
     setFormError('');
     setFormPatient(kind === 'patient' || !record ? null : {
@@ -286,14 +280,18 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
         {dentalCatalog && companyId && record.patient.id === selectedId && <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
           <h3 className="font-semibold">Expediente odontológico</h3>
           <div className="flex flex-wrap gap-2">
-            {(['chart', 'studies'] as const).map(view => {
+            {(['chart', 'studies', 'consents'] as const).map(view => {
               const opened = dentalRecordView?.patientId === selectedId && dentalRecordView.view === view;
-              return <button key={view} type="button" aria-expanded={opened} className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900" onClick={() => setDentalRecordView(opened ? null : { patientId: selectedId, view })}>{view === 'chart' ? 'Odontograma' : 'Fotos y radiografías'}</button>;
+              return <button key={view} type="button" aria-expanded={opened} className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900" onClick={() => setDentalRecordView(opened ? null : { patientId: selectedId, view })}>{view === 'chart' ? 'Odontograma' : view === 'studies' ? 'Fotos y radiografías' : 'Consentimientos'}</button>;
             })}
           </div>
           {dentalRecordView?.patientId === selectedId && dentalRecordView.view === 'chart' && <DentalOdontogramPanel key={companyId + ':' + selectedId} companyId={companyId} patientId={selectedId} isDoctor={isDoctor}
             renderDictation={formKind ? undefined : ({fieldKey, append, maxLength}) => <ClinicalDictation key={fieldKey} contextKey={companyId + ':' + selectedId + ':' + fieldKey} label="Observación odontológica" maxLength={maxLength} onApply={append} />} />}
           {dentalRecordView?.patientId === selectedId && dentalRecordView.view === 'studies' && <DentalStudiesPanel key={companyId + ':' + selectedId} companyId={companyId} patientId={selectedId} visits={record.consultations} />}
+          {dentalRecordView?.patientId === selectedId && dentalRecordView.view === 'consents' && <DentalConsentPanel key={companyId + ':' + selectedId}
+            companyId={companyId} patientId={selectedId} patientName={[record.patient.first_name,record.patient.last_name].filter(Boolean).join(' ')}
+            patientNumber={record.patient.patient_number} companyName={brand.companyName || companyName} companyLogo={brand.logoUrl}
+            isDoctor={isDoctor} professional={professional} visits={record.consultations} />}
         </section>}
         {recordLists.map(({ key, title, kind, empty }) => <section key={key}><div className="mb-2 flex items-center justify-between"><h3 className="font-semibold">{title}</h3>{kind && <button onClick={() => openForm(kind)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">Nueva entrada</button>}</div>{record[key].length === 0 ? <p className="text-sm text-slate-500">{empty}</p> : <div className="space-y-2">{record[key].map((item: any) => <article key={item.id} className="rounded-lg border border-slate-200 bg-white p-3"><strong className="text-sm">{item.title || item.medication_name || item.exam_name || item.treatment_type || item.diagnosis || item.reason || 'Registro'}</strong><p className="mt-1 whitespace-pre-wrap text-sm text-slate-600">{item.patient_visible_content || item.aftercare_recommendations || item.observations || item.instructions || item.findings || item.treatment_plan || item.symptoms || item.status || ''}</p><div className="mt-2 flex flex-wrap items-center justify-between gap-2"><small className="text-slate-600">{new Date(item.issued_at || item.ordered_at || item.consulted_at || item.starts_at || item.created_at).toLocaleString()}</small>{(key === 'reports' || key === 'prescriptions' || key === 'examOrders') && printableClinicalDocument(key, item).content && <button type="button" disabled={brand.loading} onClick={() => printDocument(key, item)} className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900"><Printer className="mr-1 inline h-4 w-4" />Vista de impresión</button>}</div></article>)}</div>}</section>)}
       </div>}</main>
@@ -330,6 +328,10 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
             {activeDentalServices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
         </label>}
+        {dentalCatalog && isDoctor && (formKind === 'patient' || formPatient?.id === selectedId) && <DentalGuidedDictation
+          key={formKind + ':' + (formPatient?.id || 'new-patient')}
+          contextKey={(companyId || '') + ':' + formKind + ':' + (formPatient?.id || 'new-patient')}
+          fields={guidedDentalFields(formKind, formFields[formKind], clinicalFields)} form={form} onChange={setField} />}
         <div className="space-y-4">
           {formGroups(formKind).map(({ label, fields }, index) => <fieldset key={label || index} className="grid min-w-0 gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-2">
             {label && <legend className="px-1 text-sm font-semibold text-slate-700">{label}</legend>}
@@ -337,11 +339,6 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
               <label htmlFor={modalTitleId + '-' + field.key} className="mb-1 block text-sm text-slate-700">{field.label}</label>
               {field.wide ? <textarea id={modalTitleId + '-' + field.key} ref={field.key === 'instructions' ? indicationInput : undefined} required={field.required} rows={field.key === 'content' ? 8 : 3} value={form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />
                 : <input id={modalTitleId + '-' + field.key} autoFocus={index === 0 && fieldIndex === 0} required={field.required && !(field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind))} readOnly={field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind)} type={field.type || 'text'} value={field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind) ? professional?.fullName || '' : form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />}
-              {dentalCatalog && isDoctor && formPatient?.id === selectedId && field.wide && availableDictationCharacters(field.key, form[field.key]) > 0 && (formKind === 'clinicalHistory' || formKind === 'consultation') &&
-                <div className="mt-2">
-                  <button type="button" aria-expanded={dictationField === field.key} className="rounded-lg border border-teal-700 px-3 py-1.5 text-xs font-semibold text-teal-900" onClick={() => setDictationField(current => current === field.key ? null : field.key)}>Dictar: {field.label}</button>
-                  {dictationField === field.key && <ClinicalDictation key={field.key} contextKey={(companyId || '') + ':' + formPatient.id + ':' + field.key} label={field.label} maxLength={availableDictationCharacters(field.key, form[field.key])} onApply={dictated => setForm(current => ({ ...current, [field.key]: [current[field.key], dictated].filter(Boolean).join('\n') }))} />}
-                </div>}
               {formKind === 'report' && field.key === 'content' && <button type="button" onClick={() => setForm(current => ({...current, content:addClinicalReportOutline(current.content || '')}))} className="mt-2 rounded-lg border border-teal-700 px-3 py-2 text-xs font-semibold text-teal-900">Insertar secciones del informe</button>}
               {field.key === 'medicationName' && medicationOptions.length === 0 && <p className="mt-2 text-xs text-slate-600">Sin récipe previo para este paciente. Escribe el medicamento elegido por el profesional.</p>}
               {field.key === 'medicationName' && medicationOptions.length > 0 && <label className="mt-2 block text-sm">

@@ -1,3 +1,4 @@
+import { initializeDentalConsentSchema } from './routes/dentalConsentRoutes.ts';
 import { initDentalOdontogramSchema } from './routes/dentalOdontogramSchema.ts';
 import { initializeDentalStudySchema } from './routes/dentalStudyRoutes.ts';
 import { MANUAL_STOCK_SCHEMA } from './inventory/manualStockAdjustment.ts';
@@ -783,6 +784,7 @@ export async function initDatabaseSchema() {
       if (tenant.healthSpecialty === 'dentistry') {
         await initDentalOdontogramSchema(sql);
         await initializeDentalStudySchema(sql);
+        await initializeDentalConsentSchema(sql);
       }
     }
 
