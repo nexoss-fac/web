@@ -102,3 +102,18 @@ test('uses distinct printable titles for a récipe and an exam order', () => {
   assert.match(buildClinicalReportPrintHtml({ ...fixture, documentType: 'prescription' }), /<title>Récipe médico/);
   assert.match(buildClinicalReportPrintHtml({ ...fixture, documentType: 'examOrder' }), /<title>Orden de exámenes/);
 });
+
+test('exam order prints patient identity before the exam and issuer; other documents keep their existing order',()=>{
+ const inputs={...fixture,title:'Examen ficticio A',content:'Indicación de prueba',professionalMpps:'MPPS-ejemplo'};
+ const html=buildClinicalReportPrintHtml({...inputs,documentType:'examOrder'});
+ assert.ok(html.indexOf('Datos del paciente') < html.indexOf(inputs.patientName));
+ assert.ok(html.indexOf(inputs.patientName) < html.indexOf(inputs.title));
+ assert.ok(html.indexOf(inputs.title) < html.indexOf(inputs.content));
+ assert.ok(html.indexOf(inputs.content) < html.indexOf('Datos del profesional'));
+ assert.ok(html.indexOf('Datos del profesional')<html.indexOf('Firma y sello'));
+ for(const type of ['report','prescription'] as const){
+  const other=buildClinicalReportPrintHtml({...inputs,documentType:type});
+  assert.ok(other.indexOf(inputs.title)<other.indexOf(inputs.patientName));
+  assert.ok(other.indexOf('Datos del profesional')<other.indexOf(inputs.content));
+ }
+});
