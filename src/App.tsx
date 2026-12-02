@@ -150,6 +150,7 @@ function AppContent() {
           setActiveTab={setActiveTab}
           onToggleMobile={() => setMobileOpen(!mobileOpen)}
           activeCompanyId={activeCompanyId}
+          activeCompanyName={selectedCompanyName}
           onSelectCompany={handleCompanySelect}
           isCompanyAdmin={isCompanyAdmin}
         />
