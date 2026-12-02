@@ -22,6 +22,7 @@ import { registerSharedContactsRoutes } from './server/routes/sharedContactsRout
 import { registerHealthRoutes } from './server/routes/healthRoutes.ts';
 import { registerDentalOdontogramRoutes } from './server/routes/dentalOdontogramRoutes.ts';
 import { registerDentalStudyRoutes } from './server/routes/dentalStudyRoutes.ts';
+import { registerDentalConsentRoutes } from './server/routes/dentalConsentRoutes.ts';
 import { createServer as createViteServer } from 'vite';
 import { 
   checkDatabaseConnection, 
@@ -1071,6 +1072,7 @@ async function startServer() {
   registerHealthRoutes(app, adminOnly);
   registerDentalOdontogramRoutes(app);
   registerDentalStudyRoutes(app, { getNeonSql, initDatabaseSchema });
+  registerDentalConsentRoutes(app, { getNeonSql, initDatabaseSchema });
 
   // Contactos de clientes privados por empresa: la conexión SQL se resuelve desde
   // el contexto autenticado del tenant; nunca se usa una tabla global compartida.

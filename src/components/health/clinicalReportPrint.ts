@@ -3,7 +3,7 @@ import { companyDocumentLogoMarkup } from '../../domain/companyDocumentBrand.ts'
 export interface ClinicalReportPrintInput {
   companyName?: string;
   companyLogo?: string;
-  documentType?: 'report' | 'prescription' | 'examOrder';
+  documentType?: 'report' | 'prescription' | 'examOrder' | 'consentDraft';
   professionalTitle?: string;
   professionalSpecialty?: string;
   professionalMpps?: string;
@@ -27,6 +27,7 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
     report: { document: 'Informe clínico', body: 'Contenido del informe' },
     prescription: { document: 'Récipe médico', body: 'Medicamento e indicaciones' },
     examOrder: { document: 'Orden de exámenes', body: 'Examen e indicaciones' },
+    consentDraft: { document: 'Borrador de consentimiento', body: 'Información para revisión clínica' },
   };
   const label = labels[input.documentType ?? 'report'];
   const title = input.title?.trim() || label.document;
@@ -108,7 +109,7 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
     <h2 id="contenido-informe">${escapeHtml(label.body)}</h2>
     <p class="report-text">${escapeHtml(content)}</p>
   </section>
-  <footer class="signature">Firma y sello del profesional</footer>
+  ${input.documentType === 'consentDraft' ? '' : '<footer class="signature">Firma y sello del profesional</footer>'}
 </main>
 </body>
 </html>`;
