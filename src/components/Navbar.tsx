@@ -315,9 +315,10 @@ export const Header: React.FC<{
   setActiveTab?: (tab: NavigationTab) => void;
   onToggleMobile: () => void;
   activeCompanyId: CompanyProfileId;
+  activeCompanyName?: string;
   onSelectCompany: (companyId: CompanyProfileId) => void;
   isCompanyAdmin?: boolean;
-}> = ({ activeTab, setActiveTab, onToggleMobile, activeCompanyId, onSelectCompany, isCompanyAdmin = false }) => {
+}> = ({ activeTab, setActiveTab, onToggleMobile, activeCompanyId, activeCompanyName, onSelectCompany, isCompanyAdmin = false }) => {
   const {
     exchangeRate,
     setExchangeRate,
@@ -371,7 +372,7 @@ export const Header: React.FC<{
       case 'pos':
         return 'Ventas';
       case 'health':
-        return 'INTERMED · Salud y bienestar';
+        return activeCompanyName?.trim() ? activeCompanyName.trim() + ' · Salud y bienestar' : 'Salud y bienestar';
       case 'inventory':
         return 'Compras';
       case 'layaways':
@@ -418,7 +419,7 @@ export const Header: React.FC<{
             {getTabTitle()}
           </h1>
           <p className="text-[11px] text-slate-500 hidden sm:block truncate">
-            {new Date().toLocaleDateString('es-VE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} • Entorno local
+            {new Date().toLocaleDateString('es-VE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}{import.meta.env.DEV ? ' · Entorno local' : ''}
           </p>
         </div>
       </div>
