@@ -1,3 +1,4 @@
+import { resolveIndustryTemplate } from '../../domain/companyIndustries';
 import React, { useMemo, useRef, useState } from 'react';
 import { AleAvatar } from './AleAvatar';
 import { AlertCircle, CheckCircle2, Loader2, MessageSquare, Sparkles, Upload, X } from 'lucide-react';
@@ -57,6 +58,9 @@ export const AleInventoryAssistant: React.FC<AleInventoryAssistantProps> = ({
   }, [items, products]);
 
   if (!isOpen) return null;
+  const sector = resolveIndustryTemplate(industry, industry);
+  const healthInventory = sector === 'health';
+
 
   const addFiles = (files: FileList | null) => {
     if (!files) return;
@@ -117,10 +121,11 @@ export const AleInventoryAssistant: React.FC<AleInventoryAssistantProps> = ({
         </header>
 
         <div className="p-5 overflow-y-auto space-y-5">
+          {healthInventory && <p className="text-xs text-slate-600">Usa solo fotos de insumos, equipos o sus etiquetas. No subas imágenes de pacientes ni documentos clínicos aquí.</p>}
           <label className="block">
             <span className="text-xs font-bold text-slate-700 flex items-center gap-2 mb-2"><MessageSquare className="w-4 h-4" /> Instrucción para ALE</span>
             <textarea value={instruction} onChange={e => setInstruction(e.target.value)} rows={3}
-              placeholder="Ej.: Son gorras deportivas marca X; agrupa las fotos del mismo modelo. No asumas cantidades, tallas ni precios."
+              placeholder={healthInventory ? 'Ej.: Es una caja de guantes. Identifica lo que se lee en la etiqueta; no supongas cantidades ni precios.' : 'Ej.: Identifica estos artículos por su etiqueta; no supongas cantidades ni precios.'}
               className="w-full rounded-xl border border-slate-300 p-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
           </label>
 
@@ -166,7 +171,7 @@ export const AleInventoryAssistant: React.FC<AleInventoryAssistantProps> = ({
             </article> : <div key={item.id} className="rounded-lg bg-rose-50 text-rose-700 p-3 text-xs flex gap-2"><AleAvatar status="error" size="sm" /><div className="min-w-0"><p className="font-bold">No pude completar este análisis</p><p className="mt-1">{item.error}</p><p className="mt-1 text-rose-600">La fotografía original sigue disponible. Puedes volver a pulsar «Analizar con ALE» para reintentar.</p></div><AlertCircle className="w-4 h-4 shrink-0" /></div>)}
           </div>}
 
-          <p className="text-[11px] text-slate-500 bg-slate-50 rounded-lg p-3">ALE no registra productos ni modifica existencias. Los precios, costos, cantidades, tallas y demás datos no identificables quedan para que los completes y confirmes en la ficha habitual. La detección de duplicados es orientativa.</p>
+          <p className="text-[11px] text-slate-500 bg-slate-50 rounded-lg p-3">ALE no registra productos ni modifica existencias. Los precios, costos, cantidades y demás datos no identificables quedan para que los completes y confirmes en la ficha habitual. La detección de duplicados es orientativa.</p>
         </div>
 
         <footer className="p-4 border-t border-slate-200 flex flex-wrap justify-between gap-2">

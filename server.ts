@@ -3118,7 +3118,8 @@ async function startServer() {
         });
       }
 
-      const analysis = await analyzeProductImage(imageBase64, userHint, typeof industry === 'string' ? industry.slice(0, 120) : 'comercio general');
+      const tenantIndustry = (req as TenantAuthenticatedRequest).tenant?.industryTemplate;
+      const analysis = await analyzeProductImage(imageBase64, userHint, tenantIndustry ?? (typeof industry === 'string' ? industry.slice(0, 120) : 'comercio general'));
 
       // Response universal para inventarios de cualquier industria.
       logger.info(`[API analyze-product] Respuesta lista en ${Date.now() - requestStartedAt} ms; modelo=${analysis.modelo_ia_usado}.`);

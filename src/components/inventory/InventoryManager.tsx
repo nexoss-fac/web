@@ -79,6 +79,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
 
   // Modals state
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
+  const [showPhotoFirst, setShowPhotoFirst] = useState(false);
   const [editingProduct, setEditingProduct] = useState<ShoeProduct | null>(null);
   const [isDuplicatingProduct, setIsDuplicatingProduct] = useState(false);
   const [isExcelModalOpen, setIsExcelModalOpen] = useState(false);
@@ -91,9 +92,20 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
   useEffect(() => {
     if (!inventoryAiAction) return;
     if (inventoryAiAction === 'purchase') setIsPurchaseInvoiceOpen(true);
-    if (inventoryAiAction === 'product') setIsAiScannerOpen(true);
+    if (inventoryAiAction === 'product') {
+      if (isFootwear) {
+        setIsAiScannerOpen(true);
+      } else {
+        setEditingProduct(null);
+        setIsDuplicatingProduct(false);
+        setInitialAiData(null);
+        setInitialAiImage(null);
+        setShowPhotoFirst(true);
+        setIsProductModalOpen(true);
+      }
+    }
     onInventoryAiActionHandled?.();
-  }, [inventoryAiAction, onInventoryAiActionHandled]);
+  }, [inventoryAiAction, isFootwear, onInventoryAiActionHandled]);
 
   useEffect(() => {
     if (!pendingAleReview || isProductModalOpen) return;
@@ -1171,6 +1183,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
         isOpen={isProductModalOpen}
         onClose={() => {
           setIsProductModalOpen(false);
+          setShowPhotoFirst(false);
           setIsDuplicatingProduct(false);
           setEditingProduct(null);
           setInitialAiData(null);
@@ -1180,6 +1193,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
         isDuplicating={isDuplicatingProduct}
         initialAiData={initialAiData}
         initialAiImage={initialAiImage}
+        showPhotoFirst={showPhotoFirst}
         onSave={(data) => {
           if (editingProduct && !isDuplicatingProduct) {
             updateProduct(editingProduct.id, data);
@@ -1209,7 +1223,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
 
       {/* Modal: Shoe AI Scanner */}
       <ShoeAiScannerModal
-        isOpen={isAiScannerOpen}
+        isOpen={isFootwear && isAiScannerOpen}
         onClose={() => setIsAiScannerOpen(false)}
         onSelectForProduct={(aiData, img) => {
           setInitialAiData(aiData);

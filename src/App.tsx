@@ -102,6 +102,7 @@ function AppContent() {
   const handleCompanySelect = (companyId: string) => {
     setIsGlobalAleOpen(false);
     setPendingAleReview(null);
+    setInventoryAiAction(null);
     setActiveCompanyId(companyId);
     setSelectedCompanyName(localStorage.getItem('nexoss_active_company_name') || 'Empresa');
     setCompanyRole(localStorage.getItem('nexoss_active_company_role') || '');
@@ -114,6 +115,7 @@ function AppContent() {
     <CompanyWorkspaceGate user={currentUser} loading={isAuthLoading} onTenantSelected={(companyId, role) => {
       setIsGlobalAleOpen(false);
       setPendingAleReview(null);
+      setInventoryAiAction(null);
       localStorage.setItem('nexoss_active_company_role', role);
       setActiveCompanyId(companyId);
       setCompanyRole(role);
@@ -156,7 +158,7 @@ function AppContent() {
         <main className={`flex-1 overflow-y-auto pb-24 lg:pb-6 ${activeTab === 'pos' || activeTab === 'reports' ? 'p-0' : 'p-3 sm:p-6'}`}>
           <Suspense fallback={<ViewFallback />}>
             {activeTab === 'pos' && <PointOfSale key={activeCompanyId} industryTemplate={companyIndustry} onNavigateToLayaways={userRole === 'admin' ? () => setActiveTab('layaways') : undefined} />}
-            {activeTab === 'inventory' && <InventoryManager pendingAleReview={pendingAleReview} onAleReviewHandled={() => setPendingAleReview(null)} inventoryAiAction={inventoryAiAction} onInventoryAiActionHandled={() => setInventoryAiAction(null)} />}
+            {activeTab === 'inventory' && <InventoryManager key={activeCompanyId} pendingAleReview={pendingAleReview} onAleReviewHandled={() => setPendingAleReview(null)} inventoryAiAction={inventoryAiAction} onInventoryAiActionHandled={() => setInventoryAiAction(null)} />}
             {activeTab === 'production' && isCompanyAdmin && isManufacturingIndustry && <ProductionManager key={activeCompanyId} />}
             {activeTab === 'inventoryReport' && <InventoryMovementReport />}
             {activeTab === 'layaways' && (selectedCompanyName.toLowerCase().includes('macizo') ? <CustomerOrdersManager /> : <LayawaysManager />)}

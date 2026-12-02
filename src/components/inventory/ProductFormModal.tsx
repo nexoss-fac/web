@@ -44,6 +44,7 @@ interface ProductFormModalProps {
   isDuplicating?: boolean;
   initialAiData?: ShoeAiResult | null;
   initialAiImage?: string | null;
+  showPhotoFirst?: boolean;
 }
 
 interface SizeStockItem {
@@ -78,6 +79,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   isDuplicating = false,
   initialAiData,
   initialAiImage,
+  showPhotoFirst = false,
 }) => {
   const industryKey = resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry'));
   const industry = COMPANY_INDUSTRIES[industryKey];
@@ -233,8 +235,24 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setSingleStock('0');
       setSingleTalla(formProfile.defaultVariant);
       setEntryMode(isFootwear ? 'multi' : 'single');
+      if (showPhotoFirst) {
+        setNombre('');
+        setSku('');
+        setMarca('');
+        setTipo('Otros');
+        setColor('');
+        setCosto('');
+        setPrecio('');
+        setCostoTotalCompra('');
+        setDescripcion('');
+        setDescripcionOriginalIA(null);
+        setImagen('');
+        setCompressionInfo(null);
+        setAiAnalysisSuccess(null);
+        setAiError(null);
+      }
     }
-  }, [isOpen, editingProduct?.id, industryKey]);
+  }, [isOpen, editingProduct?.id, industryKey, showPhotoFirst]);
 
   // Auto-fill from initialAiData
   useEffect(() => {
@@ -267,6 +285,13 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
   // Camera & Image state
   const [imageMode, setImageMode] = useState<'camera' | 'upload' | 'url'>('camera');
+  const photoSection = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!isOpen || !showPhotoFirst) return;
+    setImageMode('camera');
+    const frame = requestAnimationFrame(() => photoSection.current?.scrollIntoView({ block: 'start' }));
+    return () => cancelAnimationFrame(frame);
+  }, [isOpen, showPhotoFirst]);
   const [isCameraActive, setIsCameraActive] = useState(false);
   const [cameraFacing, setCameraFacing] = useState<'environment' | 'user'>('environment');
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -569,7 +594,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const handleAnalyzeWithAi = async (imageToAnalyze?: string) => {
     const targetImage = imageToAnalyze || imagen;
     if (!targetImage) {
-      alert('Primero debes tomar una foto o subir una imagen del calzado.');
+      alert(isFootwear ? 'Primero debes tomar una foto o subir una imagen del calzado.' : 'Primero toma o sube una foto del producto.');
       return;
     }
 
@@ -577,7 +602,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setAiError(null);
 
     // Auto-apply studio white background immediately when analyzed with Gemini!
-    handleCleanBackground(targetImage);
+    if (isFootwear) handleCleanBackground(targetImage);
 
     try {
       const res = await analyzeShoeWithAi(targetImage, undefined, industryKey);
@@ -1623,7 +1648,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           )}
 
           {/* IMAGE & CAMERA SECTION (COMPLETELY FIXED - NO BLACK PHOTOS) */}
-          <div className="space-y-2 pt-2 border-t border-slate-200">
+          <div ref={photoSection} className="space-y-2 pt-2 border-t border-slate-200">
             <div className="flex items-center justify-between">
               <label className="text-slate-700 font-bold flex items-center gap-1.5">
                 <Camera className="w-4 h-4 text-indigo-600" />
@@ -1680,6 +1705,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               </div>
             </div>
 
+            {industryKey === 'health' && <p className="text-xs text-slate-600">Fotografía el insumo, equipo o su etiqueta. No subas imágenes de pacientes ni documentos clínicos aquí.</p>}
+
             {/* LIVE CAMERA MODE */}
             {imageMode === 'camera' && (
               <div className="space-y-2">
@@ -1700,7 +1727,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     {/* Viewfinder crosshairs */}
                     <div className="absolute inset-4 border-2 border-dashed border-white/60 rounded-xl pointer-events-none flex flex-col justify-between p-2">
                       <span className="text-[9px] text-white/90 bg-black/60 px-2 py-0.5 rounded self-start font-mono">
-                        Enfoca el calzado o artículo
+                        {isFootwear ? 'Enfoca el calzado' : 'Enfoca el producto o su etiqueta'}
                       </span>
                       <span className="text-[9px] text-white/90 bg-black/60 px-2 py-0.5 rounded self-end font-mono">
                         {cameraFacing === 'environment' ? 'Cámara Trasera' : 'Cámara Frontal'}
@@ -1733,7 +1760,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                           type="button"
                           onClick={handleCaptureAndAnalyzeWithAi}
                           className="px-3 sm:px-4 py-2 rounded-full bg-linear-to-r from-cyan-500 via-indigo-600 to-purple-600 hover:opacity-90 text-white font-bold text-xs flex items-center gap-1.5 shadow-lg cursor-pointer transition transform active:scale-95"
-                          title="Tomar foto y reconocer calzado con IA Gemini"
+                          title={isFootwear ? 'Tomar foto y reconocer calzado con IA Gemini' : 'Tomar foto e identificar el producto con IA'}
                         >
                           <Sparkles className="w-3.5 h-3.5 text-cyan-200 animate-spin" />
                           <span>Foto + IA</span>
@@ -1826,7 +1853,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <p className="font-bold text-indigo-900 text-xs">Productos a crear ({colorImages.length})</p>
-                    <p className="text-[10px] text-indigo-700">Cada foto será un producto independiente. La IA completa nombre, marca, tipo y descripción cuando puede; si falta el SKU, el sistema lo genera. Revisa y completa talla, stock, costo y precio antes de vender.</p>
+                    <p className="text-[10px] text-indigo-700">Cada foto será un producto independiente. La IA completa nombre, marca, tipo y descripción cuando puede; si falta el SKU, el sistema lo genera. Revisa y completa {isFootwear ? 'talla, stock' : 'presentación y existencias'}, costo y precio antes de vender.</p>
                   </div>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1837,7 +1864,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         <input type="text" value={item.nombre || ''} onChange={(e) => updateColorImage(item.id,{nombre:e.target.value})} placeholder="Nombre del producto" className="col-span-2 w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs" />
                         <input type="text" value={item.sku || ''} onChange={(e) => updateColorImage(item.id,{sku:e.target.value.toUpperCase()})} placeholder="SKU" className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs" />
                         <input type="text" value={item.color || ''} onChange={(e) => updateColorImage(item.id,{color:e.target.value})} placeholder="Color" className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs" />
-                        <input type="text" value={item.talla || ''} onChange={(e) => updateColorImage(item.id,{talla:e.target.value})} placeholder="Talla" className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs" />
+                        <input type="text" value={item.talla || ''} onChange={(e) => updateColorImage(item.id,{talla:e.target.value})} placeholder={industry.variantLabel} className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs" />
                         <input type="number" min="0" value={Number(item.stock ?? 0)} onChange={(e) => updateColorImage(item.id,{stock:Number(e.target.value)||0})} placeholder="Stock" className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs" />
                         <input type="number" min="0" step="0.01" value={Number(item.costo ?? costo)} onChange={(e) => updateColorImage(item.id,{costo:Number(e.target.value)||0})} placeholder="Costo" className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs" />
                         <input type="number" min="0" step="0.01" value={Number(item.precio ?? precio)} onChange={(e) => updateColorImage(item.id,{precio:Number(e.target.value)||0})} placeholder="Precio" className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs" />
@@ -1859,7 +1886,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               <div>
                 <input
                   type="url"
-                  placeholder="https://ejemplo.com/foto-calzado.jpg"
+                  placeholder={isFootwear ? 'https://ejemplo.com/foto-calzado.jpg' : 'https://ejemplo.com/foto-producto.jpg'}
                   value={imagen}
                   onChange={(e) => setImagen(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-indigo-500 text-xs"

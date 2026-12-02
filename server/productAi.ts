@@ -54,9 +54,11 @@ IDENTIFICACIÓN PRECISA DE CALZADO:
 - Si la marca no es legible, no la adivines: usa un nombre descriptivo con tipo, color y rasgos visibles específicos.
 - Distingue el tipo real: Running, Casual, Deportivo, Botines Fútbol Campo, Fútbol Campo, Micro Tacos, Futsala, Béisbol, Botas, Sandalias u Otros. Fútbol campo solo si se ven tacos de campo.
 ` : '';
+  const healthGuidance = industry === 'health' ? 'Inventario de una clínica: identifica únicamente insumos, equipos o empaques visibles. Usa una descripción objetiva. No interpretes imágenes clínicas, no diagnostiques ni deduzcas usos terapéuticos, dosis o indicaciones. Si no se ve un producto de inventario, deja nombre vacío.' : '';
   const prompt = `Eres especialista en identificación visual de inventario para un ERP multiempresa.
 Analiza exclusivamente el objeto visible. La empresa pertenece al sector: ${industry}.
 ${footwearGuidance}
+${healthGuidance}
 Identifica el artículo, su categoría y características concretas. Distingue el producto del envase.
 No inventes marca, modelo, composición, peso, volumen, SKU, lote, vencimiento ni certificaciones. Si un dato no es visible, usa cadena vacía.
 El campo nombre debe ser específico, descriptivo y útil para buscar y vender el producto; no repitas etiquetas genéricas. Si modelo está confirmado, incluye marca + modelo + color/variante en nombre. Si no, usa los rasgos visibles concretos.
