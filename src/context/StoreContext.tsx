@@ -1088,6 +1088,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }).catch((e) => console.error('Error registrando compra de inventario en contabilidad:', e));
   };
 
+  // Apply only the assigned code, never overwrite another tab's product edits.
+  const applySavedProductBarcodes = (tenantAtSave: string, saved: Array<{ id: string; codigo_barras?: string | null }>) => {
+    if (previousTenantIdRef.current !== tenantAtSave) return;
+    const byId = new Map(saved.filter((row) => row.codigo_barras).map((row) => [row.id, row.codigo_barras]));
+    if (!byId.size) return;
+    setProducts((prev) => prev.map((product) =>
+      !product.codigo_barras && byId.has(product.id)
+        ? { ...product, codigo_barras: byId.get(product.id) || undefined }
+        : product
+    ));
+  };
+
   // Add Product
   const addProduct = (productData: Omit<ShoeProduct, 'id' | 'created_at'>) => {
     const newId = `prod-${Date.now()}`;
@@ -1116,7 +1128,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newProduct),
     })
-      .then((r) => {
+      .then(async (r) => {
         if (!r.ok) {
           return r.json().catch(() => ({})).then((body: any) => {
             addNotification(
@@ -1126,6 +1138,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             );
           });
         }
+        const { product } = await r.json();
+        if (product) applySavedProductBarcodes(activeCompanyId, [product]);
       })
       .catch((e) => {
         addNotification(
@@ -1242,7 +1256,20 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ products: formattedProducts, replaceExisting: replaceAll }),
-    }).catch((e) => console.log('Backend bulk sync info:', e));
+    }).then(async (r) => {
+      const result = await r.json().catch(() => ({}));
+      if (previousTenantIdRef.current !== activeCompanyId) return;
+      if (!r.ok || result.success !== true) {
+        addNotification('No se pudo guardar el inventario', result.error || 'El lote no se sincronizó con el servidor.', 'critical');
+        return;
+      }
+      if (Array.isArray(result.barcodes)) applySavedProductBarcodes(activeCompanyId, result.barcodes);
+    }).catch((e) => {
+      if (previousTenantIdRef.current === activeCompanyId) {
+        addNotification('Sin conexión con el servidor', 'El lote no se sincronizó.', 'warning');
+      }
+      console.log('Backend bulk sync info:', e);
+    });
 
 
 

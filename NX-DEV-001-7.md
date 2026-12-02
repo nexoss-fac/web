@@ -1,0 +1,2 @@
+# NX-DEV-001.7
+Local adaptive legacy product form. Uses the existing active-company industry and shared sector schema; no new network request or universal write activation. Preserves legacy fields and callbacks. Service stock fields remain visible for compatibility. Decimal quantities are no longer truncated in the single-item form. Advanced attributes and mixed service/product persistence remain pending. Server authorization remains authoritative. 34 unit tests passed on Node 22.16.0; full build and browser/HTTP tests not run (dependencies absent). No remote changes.

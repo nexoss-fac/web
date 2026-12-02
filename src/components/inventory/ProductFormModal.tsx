@@ -32,6 +32,7 @@ import {
   CompressionResult,
 } from '../../utils/imageCompressor';
 import { removeBackgroundToWhite } from '../../utils/backgroundRemover';
+import { getCatalogFormProfile, parseCatalogQuantity } from '../../domain/catalogFormProfile';
 import { COMPANY_INDUSTRIES, resolveIndustryTemplate } from '../../domain/companyIndustries';
 
 interface ProductFormModalProps {
@@ -81,6 +82,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const industryKey = resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry'));
   const industry = COMPANY_INDUSTRIES[industryKey];
   const isFootwear = industryKey === 'footwear';
+  const formProfile = getCatalogFormProfile(industryKey);
   const defaultProductCategory = (industry.initialCategories as readonly string[]).includes('Productos terminados')
     ? 'Productos terminados'
     : industry.initialCategories[0];
@@ -107,7 +109,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   // Basic Info
   const [nombre, setNombre] = useState(editingProduct?.nombre || '');
   const [sku, setSku] = useState(editingProduct?.sku || '');
-  const [codigoBarras, setCodigoBarras] = useState(editingProduct?.codigo_barras || '');
+  const [codigoBarras, setCodigoBarras] = useState(isDuplicating ? '' : editingProduct?.codigo_barras || '');
   const [marca, setMarca] = useState(editingProduct?.marca || '');
   const [modeloFabricante, setModeloFabricante] = useState(editingProduct?.modelo || '');
   const [isBarcodeLookupLoading, setIsBarcodeLookupLoading] = useState(false);
@@ -165,7 +167,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [isRemovingBackground, setIsRemovingBackground] = useState(false);
 
   // Single Item Mode: single size & stock
-  const [singleTalla, setSingleTalla] = useState(editingProduct?.talla || (isFootwear ? '38' : 'Unidad'));
+  const [singleTalla, setSingleTalla] = useState(editingProduct?.talla || formProfile.defaultVariant);
   const [singleStock, setSingleStock] = useState(editingProduct?.stock?.toString() || '0');
 
   // Multi-Sizes Mode: Matrix of sizes & stocks
@@ -192,7 +194,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setClasificacionInventario(isFootwear ? 'Mercancía' : (editingProduct.clasificacion_inventario || 'Mercancía'));
     setNombre(editingProduct.nombre || '');
     setSku(editingProduct.sku || '');
-    setCodigoBarras(editingProduct.codigo_barras || '');
+    setCodigoBarras(isDuplicating ? '' : editingProduct.codigo_barras || '');
     setMarca(editingProduct.marca || '');
     setModeloFabricante(editingProduct.modelo || '');
     setBarcodeLookupMessage(null);
@@ -207,7 +209,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setDescripcion(editingProduct.descripcion || '');
     setGenero(editingProduct.genero || 'Unisex');
     setEsOriginal(editingProduct.es_original !== false);
-    setSingleTalla(editingProduct.talla || (isFootwear ? '38' : 'Unidad'));
+    setSingleTalla(editingProduct.talla || formProfile.defaultVariant);
     setSingleStock(editingProduct.stock?.toString() || '0');
     setAiAnalysisSuccess(null);
   }, [editingProduct?.id, isOpen]);
@@ -217,7 +219,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setSku(`${editingProduct.sku || 'ZAPATO'}-T${Date.now().toString().slice(-5)}`.toUpperCase());
     setCodigoBarras('');
     setSingleStock('0');
-    setSingleTalla(editingProduct.talla || '38');
+    setSingleTalla(editingProduct.talla || formProfile.defaultVariant);
   }, [isOpen, editingProduct?.id, isDuplicating]);
 
   useEffect(() => {
@@ -229,8 +231,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setCategoria(defaultProductCategory as ProductCategory);
       setClasificacionInventario(isFootwear ? 'Mercancía' : classificationForCategory(defaultProductCategory));
       setSingleStock('0');
+      setSingleTalla(formProfile.defaultVariant);
+      setEntryMode(isFootwear ? 'multi' : 'single');
     }
-  }, [isOpen, editingProduct?.id]);
+  }, [isOpen, editingProduct?.id, industryKey]);
 
   // Auto-fill from initialAiData
   useEffect(() => {
@@ -729,7 +733,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           nombre: imageFiles.length === 1 ? nombre.trim() : `${nombre.trim() || 'Producto'} ${i + 1}`,
           sku: imageFiles.length === 1 ? sku.trim().toUpperCase() : `${sku.trim().toUpperCase() || 'PROD'}-${String(i + 1).padStart(2,'0')}`,
           talla: singleTalla,
-          stock: parseInt(singleStock, 10) || 0,
+          stock: parseCatalogQuantity(singleStock),
           costo: Number(costo) || 0,
           precio: Number(precio) || 0,
           aiLoading: true,
@@ -816,7 +820,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const totalPairsCount =
     entryMode === 'multi'
       ? activeSizes.reduce((sum, s) => sum + s.stock, 0)
-      : parseInt(singleStock, 10) || 0;
+      : parseCatalogQuantity(singleStock);
 
   const handleLookupBarcode = async (scannedCode?: string) => {
     const code = (scannedCode ?? codigoBarras).replace(/\s+/g, '').trim();
@@ -852,7 +856,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     }
   };
 
-  const internalBarcodeForSku = (value: string) => {
+  const legacyInternalBarcodeForSku = (value: string) => {
     const source = value.trim().toUpperCase() || `AUTO-${Date.now()}`;
     let hash = 2166136261;
     for (let i = 0; i < source.length; i++) hash = Math.imul(hash ^ source.charCodeAt(i), 16777619);
@@ -896,7 +900,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       moneda: 'USD' as const,
       costo: parsedCosto,
       precio: parsedPrecio,
-      stock_minimo: parseInt(stockMinimo, 10) || 2,
+      stock_minimo: parseCatalogQuantity(stockMinimo, 2),
       activo: true,
       descripcion: descripcion.trim() || undefined,
       genero: genero.trim() || undefined,
@@ -926,7 +930,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           precio: Number(item.precio ?? parsedPrecio),
           nombre: item.nombre?.trim() || `${nombre.trim() || 'Producto por identificar'} ${index + 1}`,
           sku: variantSku,
-          codigo_barras: internalBarcodeForSku(variantSku),
+          codigo_barras: undefined,
           marca: item.marca?.trim() || baseProductData.marca,
           tipo: item.tipo || baseProductData.tipo,
           genero: item.genero || baseProductData.genero,
@@ -975,7 +979,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               color: variant.color,
               imagen: variant.imagen,
               sku: `${sku.trim().toUpperCase()}-${colorCode}-${formattedTalla}`,
-              codigo_barras: colorVariants.length === 1 && s.codigo_barras?.trim() ? s.codigo_barras.trim() : internalBarcodeForSku(`${sku.trim().toUpperCase()}-${colorCode}-${formattedTalla}`),
+              codigo_barras: undefined,
               talla: s.talla,
               stock: s.stock,
             });
@@ -990,7 +994,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             color: variant.color,
             imagen: variant.imagen,
             sku: `${sku.trim().toUpperCase()}-${formattedTalla}`,
-            codigo_barras: s.codigo_barras?.trim() || internalBarcodeForSku(`${sku.trim().toUpperCase()}-${formattedTalla}`),
+            codigo_barras: s.codigo_barras?.trim() || undefined,
             talla: s.talla,
             stock: s.stock,
           });
@@ -1007,9 +1011,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       onSave({
         ...baseProductData,
         sku: sku.trim().toUpperCase(),
-        codigo_barras: codigoBarras.replace(/\s+/g, '').trim() || internalBarcodeForSku(sku),
+        codigo_barras: codigoBarras.replace(/\s+/g, '').trim() || (isFootwear ? undefined : legacyInternalBarcodeForSku(sku)),
         talla: singleTalla,
-        stock: parseInt(singleStock, 10) || 0,
+        stock: parseCatalogQuantity(singleStock),
       });
     }
 
@@ -1026,7 +1030,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   ];
   const defaultCategories: { key: ProductCategory; label: string; icon: string }[] = isFootwear
     ? footwearCategories
-    : industry.initialCategories.map((category) => ({ key: category as ProductCategory, label: category, icon: 'Box' }));
+    : formProfile.categories.map((category) => ({ key: category as ProductCategory, label: category, icon: 'Box' }));
   const categoriesList = Array.from(new Set([
     ...defaultCategories.map((item) => item.key),
     ...configuredProductCategories,
@@ -1053,7 +1057,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               </h3>
               <p className="text-xs text-slate-300 mt-0.5">
                 {isDuplicating
-                  ? 'Se copiarán los datos del modelo. Cambia la talla y confirma el stock inicial.'
+                  ? `Se copiarán los datos. Revisa ${formProfile.variantLabel.toLocaleLowerCase('es')} y las existencias iniciales.`
                   : editingProduct
                   ? 'Modifica precios, existencias y datos del artículo'
                   : isFootwear
@@ -1426,6 +1430,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 <input
                   type="number"
                   min="0"
+                  step={formProfile.stockStep}
                   value={stockMinimo}
                   onChange={(e) => setStockMinimo(e.target.value)}
                   className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-slate-900 font-mono focus:outline-none focus:border-indigo-500"
@@ -1585,25 +1590,26 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
               <div>
                 <label className="block text-slate-700 font-bold mb-1">
-                  Talla del Producto *
+                  {formProfile.variantLabel} *
                 </label>
                 <input
                   type="text"
                   required
                   value={singleTalla}
                   onChange={(e) => setSingleTalla(e.target.value)}
-                  placeholder="Ej. 38, Ajustable, Pack x3..."
+                  placeholder={formProfile.variantPlaceholder}
                   className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-slate-900 font-mono font-bold text-xs"
                 />
               </div>
 
               <div>
                 <label className="block text-slate-700 font-bold mb-1">
-                  Cantidad Física en Stock *
+                  {formProfile.stockLabel} *
                 </label>
                 <input
                   type="number"
                   min="0"
+                  step={formProfile.stockStep}
                   required
                   value={singleStock}
                   onChange={(e) => setSingleStock(e.target.value)}

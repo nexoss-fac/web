@@ -1,4 +1,4 @@
-import { ShoeProduct } from '../types';
+import type { ShoeProduct } from '../types';
 import JsBarcode from 'jsbarcode';
 
 export type LabelFormat = 'thermal_40x20' | 'thermal_40x25' | 'thermal_50x15' | 'thermal_50x30' | 'thermal_50x70' | 'custom' | 'hangtag' | 'box';
@@ -47,7 +47,7 @@ function drawRoundedRect(
 }
 
 /**
- * Dibuja SKU en Code 128-B. JsBarcode genera start/stop y checksum.
+ * Dibuja el código guardado en Code 128. JsBarcode genera start/stop y checksum.
  * El dato se conserva exactamente; no se reemplazan caracteres por guiones.
  */
 function drawBarcode(ctx: CanvasRenderingContext2D, text: string, centerX: number, y: number, targetWidth: number, barHeight: number) {
@@ -61,7 +61,7 @@ function drawBarcode(ctx: CanvasRenderingContext2D, text: string, centerX: numbe
     JsBarcode(barcodeCanvas, value, {
       format: 'CODE128',
       displayValue: false,
-      width: 2,
+      width: 1,
       height: Math.max(24, Math.round(barHeight)),
       margin: 10,
       marginTop: 0,
@@ -75,12 +75,15 @@ function drawBarcode(ctx: CanvasRenderingContext2D, text: string, centerX: numbe
     console.error('SKU no válido para Code 128:', error);
     return;
   }
-  // Ajusta el código al ancho útil de la etiqueta para aprovechar el papel.
-  // La altura se controla por separado para conservar barras legibles en térmica.
-  const drawWidth = targetWidth;
-  const drawHeight = barHeight;
+  // Rasteriza las barras sobre píxeles enteros: el estiramiento fraccional da
+  // anchos distintos a módulos iguales y perjudica etiquetas densas ya emitidas.
+  const scaleX = ctx.getTransform().a || 1;
+  const availablePixels = Math.floor(targetWidth * scaleX);
+  const dotsPerModule = Math.floor(availablePixels / barcodeCanvas.width);
+  const drawWidth = Math.min(availablePixels, barcodeCanvas.width * Math.max(1, dotsPerModule)) / scaleX;
+  const drawX = Math.round((centerX - drawWidth / 2) * scaleX) / scaleX;
   ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(barcodeCanvas, centerX - drawWidth / 2, y, drawWidth, drawHeight);
+  ctx.drawImage(barcodeCanvas, drawX, y, drawWidth, barHeight);
 }
 
 /**
@@ -215,14 +218,14 @@ export function renderLabelToCanvas(
 
     // Código de barras ancho, centrado y legible.
     if (options.showBarcode && barcodeValue) {
-      const barcodeY = 122;
-      const barcodeHeight = 82;
+      const barcodeY = 120;
+      const barcodeHeight = 72;
       drawBarcode(ctx, barcodeValue, centerX, barcodeY, logicalWidth - margin * 2, barcodeHeight);
       ctx.fillStyle = '#050505';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.font = 'bold 14px monospace';
-      ctx.fillText(fitText(ctx, barcodeValue, logicalWidth - margin * 2), centerX, 215);
+      ctx.fillText(fitText(ctx, barcodeValue, logicalWidth - margin * 2), centerX, 204);
     } else {
       ctx.fillStyle = '#b91c1c';
       ctx.textAlign = 'center';
@@ -237,13 +240,14 @@ export function renderLabelToCanvas(
       ctx.fillStyle = '#050505';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      let priceFontSize = 112;
+      let priceFontSize = 74;
       ctx.font = `900 ${priceFontSize}px monospace`;
       while (priceFontSize > 54 && ctx.measureText(priceText).width > logicalWidth - margin * 2) {
         priceFontSize -= 2;
         ctx.font = `900 ${priceFontSize}px monospace`;
       }
-      ctx.fillText(priceText, centerX, 265);
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText(priceText, centerX, 287);
     }
     ctx.restore();
   } else {

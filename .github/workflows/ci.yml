@@ -5,6 +5,8 @@ on:
     branches:
       - codex/deploy-nexoss
       - feature/nexoss-universal-product-ai
+      - feature/nexoss-universal-catalog
+      - release/nexoss-catalog-and-labels
   pull_request:
     branches:
       - codex/deploy-nexoss
@@ -54,6 +56,8 @@ jobs:
         run: npm run test:auth
       - name: Multi-company and domain tests
         run: npm run test:multiempresa
+      - name: Universal catalog tests
+        run: node --experimental-strip-types --test src/domain/universalCatalog.test.ts src/domain/industryVocabulary.test.ts server/routes/catalogWrite.test.ts server/routes/catalogPersistence.test.ts src/domain/sectorSchema.test.ts src/domain/catalogFormProfile.test.ts
       - name: PostgreSQL integration tests
         run: npm run test:multiempresa:postgres
       - name: Production build
