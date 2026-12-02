@@ -659,6 +659,8 @@ export async function initDatabaseSchema() {
         notes TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), created_by VARCHAR(128) NOT NULL
       )`;
       await sql`CREATE INDEX IF NOT EXISTS health_appointments_start_idx ON health_appointments (starts_at, status)`;
+      await sql`ALTER TABLE health_appointments ADD COLUMN IF NOT EXISTS provider_ref VARCHAR(160)`;
+      await sql`ALTER TABLE health_appointments ADD COLUMN IF NOT EXISTS clinic_time_zone VARCHAR(80)`;
       await sql`CREATE TABLE IF NOT EXISTS health_consultations (
         id VARCHAR(64) PRIMARY KEY, patient_id VARCHAR(64) NOT NULL REFERENCES health_patients(id) ON DELETE RESTRICT,
         appointment_id VARCHAR(64) REFERENCES health_appointments(id) ON DELETE SET NULL,

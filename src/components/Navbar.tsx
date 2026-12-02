@@ -1,3 +1,4 @@
+import { OPEN_PROFESSIONAL_PROFILE_EVENT } from '../domain/doctorProfessionalProfile';
 import React, { useState, useMemo } from 'react';
 import {
   Store,
@@ -227,6 +228,11 @@ export const Sidebar: React.FC<{
               </div>
             );
           })}
+          {isHealthIndustry && companyRole === 'doctor' && <button id="sidebar-nav-professional-profile" type="button"
+            onClick={() => { setMobileOpen(false); window.dispatchEvent(new Event(OPEN_PROFESSIONAL_PROFILE_EVENT)); }}
+            className="w-full rounded-md p-2.5 text-left text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white">
+            Perfil profesional
+          </button>}
           {isCompanyAdmin && isManufacturingIndustry && !isHealthIndustry && (
             <button
               id="sidebar-nav-production"

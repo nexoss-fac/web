@@ -154,6 +154,7 @@ test('médico solo puede operar el expediente clínico y no puede cobrar ni acce
     ['POST', '/api/health/patients/123/exam-orders'],
     ['POST', '/api/health/patients/123/reports'],
     ['GET', '/api/health/providers'],
+    ['GET', '/api/health/appointment-providers'],
     ['GET', '/api/health/professional-profile'],
     ['GET', '/api/health/dental-catalog'],
     ['GET', '/api/company/identity'],

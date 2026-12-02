@@ -77,7 +77,7 @@ const ROLE_POLICY: Record<MembershipRole, RolePolicy> = {
   doctor: {
     allow: [
       { methods: 'read', route: /^\/company\/identity$/ },
-      { methods: 'read', route: /^\/health\/(?:patients(?:\/[^/]+\/record)?|providers|appointment-requests|blog)$/ },
+      { methods: 'read', route: /^\/health\/(?:patients(?:\/[^/]+\/record)?|providers|appointment-providers|appointment-requests|blog)$/ },
       { methods: 'read', route: /^\/health\/(?:professional-profile|dental-catalog)$/ },
       { methods: 'read', route: /^\/health\/patients\/[^/]+\/(?:odontogram|dental-studies(?:\/[^/]+\/file)?)$/ },
       { methods: ['POST'], route: /^\/health\/patients\/[^/]+\/(?:odontogram|dental-studies)$/ },
