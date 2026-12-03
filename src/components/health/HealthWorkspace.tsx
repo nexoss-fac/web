@@ -1,3 +1,4 @@
+import { PatientBloodTypeSelect } from './PatientBloodTypeSelect';
 import { ageAtIssue, describeExamMeasures, examMeasureFields, insertReportList, mergeExamMeasureLines, type ExamMeasures } from './clinicalReportEditor';
 import { MedicationCatalogSuggestions } from './MedicationCatalogSuggestions';
 import { hasUnfilledPrescriptionSlots, prescriptionDoseFormats, prescriptionFrequencyFormats } from '../../domain/clinicalMedicationCatalog';
@@ -375,7 +376,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
             {label && <legend className="px-1 text-sm font-semibold text-slate-700">{label}</legend>}
             {fields.map((field, fieldIndex) => <div key={field.key} className={field.wide ? 'sm:col-span-2' : ''}>
               <label htmlFor={modalTitleId + '-' + field.key} className="mb-1 block text-sm text-slate-700">{field.label}</label>
-              {field.wide ? <textarea id={modalTitleId + '-' + field.key} ref={field.key === 'instructions' ? indicationInput : formKind === 'report' && field.key === 'content' ? reportEditor : undefined} required={field.required && !(formKind === 'report' && field.key === 'content')} rows={field.key === 'content' ? 8 : 3} value={form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />
+              {field.key === 'bloodType' ? <PatientBloodTypeSelect id={modalTitleId + '-bloodType'} value={form.bloodType || ''} onChange={value=>setField('bloodType',value)} className={fieldClass} /> : field.wide ? <textarea id={modalTitleId + '-' + field.key} ref={field.key === 'instructions' ? indicationInput : formKind === 'report' && field.key === 'content' ? reportEditor : undefined} required={field.required && !(formKind === 'report' && field.key === 'content')} rows={field.key === 'content' ? 8 : 3} value={form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />
                 : <input id={modalTitleId + '-' + field.key} autoFocus={index === 0 && fieldIndex === 0} required={field.required && !(field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind))} readOnly={field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind)} type={field.type || 'text'} value={field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind) ? professional?.fullName || '' : form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />}
               {dentalCatalog && isDoctor && formPatient?.id === selectedId && field.wide && availableDictationCharacters(field.key, form[field.key]) > 0 && (formKind === 'clinicalHistory' || formKind === 'consultation') &&
                 <div className="mt-2">
