@@ -59,6 +59,7 @@ export function useCompanyDocumentIdentity(refreshKey?: string): CompanyDocument
     companyId,
     companyName: verified?.companyName ?? '',
     logoUrl: verified?.logoUrl ?? '',
+    printAddress: verified?.printAddress ?? '',
     loading: Boolean(companyId && loadedKey !== requestKey),
   };
 }

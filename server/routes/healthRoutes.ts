@@ -1,3 +1,4 @@
+import { parseReportRevision, reviseClinicalReport } from './clinicalReportRevision.ts';
 import { addClinicalMedication, archiveClinicalMedication, readClinicalMedicationCatalog } from './clinicalMedicationCatalog.ts';
 import { hasUnfilledPrescriptionSlots } from '../../src/domain/clinicalMedicationCatalog.ts';
 import { STARTER_DENTAL_SERVICES, isDentalWorkspace, normalizeDentalCatalog } from '../../src/domain/dentalCatalog.ts';
@@ -230,7 +231,9 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): v
         : Promise.resolve([]),
       sql`SELECT * FROM health_aesthetic_histories WHERE patient_id = ${patientId} ORDER BY performed_at DESC LIMIT 200`,
     ]);
-    return res.json({ patient: found[0], appointments, consultations, prescriptions, examOrders, reports, payments, aestheticHistories });
+    return res.json({ patient: found[0], appointments, consultations, prescriptions, examOrders, reports: reports.map(({ created_by, ...report }) => ({
+      ...report, can_edit: clinicalTenant(req).role === 'doctor' && created_by === clinicalTenant(req).uid,
+    })), payments, aestheticHistories });
   }));
 
   app.patch('/api/health/patients/:patientId/clinical-history', ...route(async (req, res, sql) => {
@@ -297,6 +300,21 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): v
       VALUES (${id}, ${patientId}, ${text(req.body?.consultationId, 64) || null}, ${title}, ${content}, ${provider.name}, ${provider.professionalTitle}, ${provider.specialty}, ${provider.mpps}, ${provider.cmeb}, ${identity(req)}) RETURNING *`;
     return res.status(201).json({ report: rows[0] });
   }));
+
+  app.patch('/api/health/patients/:patientId/reports/:reportId', ...route(async (req, res, sql) => {
+    res.set('Cache-Control', 'private, no-store');
+    const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id);
+    const { patientId, reportId } = req.params;
+    const change = parseReportRevision(req.body);
+    if (!validId(patientId) || !validId(reportId) || !change)
+      return res.status(400).json({ error: 'Revisa el título, el texto y la versión del informe.' });
+    const tenant = clinicalTenant(req);
+    if (!validateProfessionalProfile(await readProfessionalProfile(sql, tenant)).ok)
+      return res.status(409).json({ error: 'Completa tu perfil profesional antes de corregir este informe.' });
+    const saved = await reviseClinicalReport(sql, patientId, reportId, tenant.uid, change);
+    if (!saved) return res.status(409).json({ error: 'El informe cambió o no está disponible para tu usuario. Cierra y vuelve a abrir el expediente para revisar la versión actual.' });
+    return res.json({ revision: change.revision + 1 });
+  }, ['doctor']));
 
   app.post('/api/health/patients/:patientId/payments', ...route(async (req, res, sql) => {
     const patientId = text(req.params.patientId, 64); const concept = text(req.body?.concept, 240); const amount = Number(req.body?.amount);

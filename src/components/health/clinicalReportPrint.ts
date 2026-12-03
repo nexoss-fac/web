@@ -1,8 +1,11 @@
 import { companyDocumentLogoMarkup } from '../../domain/companyDocumentBrand.ts';
+import { examMeasureFields } from './clinicalReportEditor.ts';
+import { clinicalReportHeadings } from './clinicalWorkflow.ts';
 
 export interface ClinicalReportPrintInput {
   companyName?: string;
   companyLogo?: string;
+  companyAddress?: string;
   documentType?: 'report' | 'prescription' | 'examOrder';
   professionalTitle?: string;
   professionalSpecialty?: string;
@@ -10,7 +13,11 @@ export interface ClinicalReportPrintInput {
   professionalCmeb?: string;
   patientName: string;
   patientId?: string;
+  patientNationalId?: string;
+  patientPhone?: string;
+  patientAge?: string;
   date?: string;
+  revisedDate?: string;
   professional?: string;
   title?: string;
   content: string;
@@ -20,11 +27,76 @@ const escapeHtml = (input: string) => input.replace(/[&<>"']/g, (part) => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[part] ?? part
 ));
 
+const knownReportHeadings = new Set<string>(clinicalReportHeadings);
+
+function renderReportBody(value: string): string {
+  const blocks: string[] = [];
+  let paragraph: string[] = [];
+  let items: string[] = [];
+  let tag: 'ol' | 'ul' | undefined;
+  let firstNumber = 1;
+  const flushParagraph = () => {
+    if (paragraph.join('\n').trim()) blocks.push(`<p class="report-text">${escapeHtml(paragraph.join('\n').trim())}</p>`);
+    paragraph = [];
+  };
+  const flushList = () => {
+    if (tag && items.length) blocks.push(`<${tag} class="report-list"${tag === 'ol' && firstNumber !== 1 ? ` start="${firstNumber}"` : ''}>${items.map(item=>`<li>${escapeHtml(item)}</li>`).join('')}</${tag}>`);
+    tag = undefined; items = [];
+  };
+  for (const line of value.split('\n')) {
+    const item = line.match(/^\s*(?:[•*-]|(\d{1,3})[.)])\s+(\S.*)$/);
+    if (!item) { flushList(); paragraph.push(line); continue; }
+    flushParagraph();
+    const kind = item[1] ? 'ol' : 'ul';
+    if (tag !== kind) { flushList(); tag = kind; firstNumber = Number(item[1] || '1'); }
+    items.push(item[2]);
+  }
+  flushParagraph(); flushList();
+  return blocks.join('');
+}
+
+function renderPhysicalExam(lines: string[]): string {
+  const readings = new Map<string,string>();
+  const notes = lines.filter(line => {
+    const field = examMeasureFields.find(({label}) => line.trimStart().startsWith(label + ':'));
+    if (!field || readings.has(field.label)) return true;
+    const value = line.trimStart().slice(field.label.length + 1).trim();
+    if (!value) return false;
+    readings.set(field.label,value);
+    return false;
+  });
+  const grid = readings.size ? `<dl class="exam-measurements">${examMeasureFields.map(({label}) => {
+    const value = readings.get(label);
+    return value ? `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>` : '';
+  }).join('')}</dl>` : '';
+  return grid + renderReportBody(notes.join('\n').trim());
+}
+
+function renderReportSections(content: string): string {
+  const sections: { heading?: string; lines: string[] }[] = [];
+  let current: (typeof sections)[number] = { lines: [] };
+  for (const line of content.split(/\r?\n/)) {
+    const label = line.match(/^\s*([^:]+):(.*)$/);
+    const custom = line.match(/^\s*##\s+(.+?)\s*$/);
+    if (custom || (label && knownReportHeadings.has(label[1].trim()))) {
+      sections.push(current);
+      current = { heading: custom ? custom[1] : label![1].trim(), lines: custom ? [] : [label![2].trimStart()] };
+    } else current.lines.push(line);
+  }
+  sections.push(current);
+  return sections.map(({ heading, lines }) => {
+    const body = lines.join('\n').trim();
+    if (!body) return '';
+    const paragraph = heading === 'Examen físico' ? renderPhysicalExam(body.split('\n')) : renderReportBody(body);
+    return heading ? `<section class="report-section"><h2>${escapeHtml(heading)}</h2>${paragraph}</section>` : paragraph;
+  }).join('');
+}
+
 /** Renders only the explicitly supplied patient-facing report and its identifying fields. */
 export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): string {
   const company = input.companyName?.trim() || 'NEXOSS';
   const labels = {
-    report: { document: 'Informe clínico', body: 'Contenido del informe' },
+    report: { document: 'Informe clínico', body: '' },
     prescription: { document: 'Récipe médico', body: 'Medicamento e indicaciones' },
     examOrder: { document: 'Orden de exámenes', body: 'Examen e indicaciones' },
   };
@@ -38,11 +110,15 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
     ['CMEB', input.professionalCmeb],
   ].filter((entry): entry is [string, string] => typeof entry[1] === 'string' && Boolean(entry[1].trim()));
   const examOrder = input.documentType === 'examOrder';
+  const clinicalReport = !input.documentType || input.documentType === 'report';
+  const address = input.companyAddress?.trim();
   const fields: Array<[string, string]> = [
     ['Paciente', input.patientName.trim() || 'No indicado'],
     ['N.º de historia', input.patientId?.trim() || ''],
+    ...(clinicalReport ? [['Cédula / documento',input.patientNationalId?.trim() || ''], ['Teléfono',input.patientPhone?.trim() || ''], ['Edad',input.patientAge?.trim() || '']] as [string,string][] : []),
     ['Fecha de emisión', input.date?.trim() || ''],
-    ...(!examOrder ? [['Profesional responsable', input.professional?.trim() || ''] as [string,string]] : []),
+    ...(clinicalReport && input.revisedDate?.trim() ? [['Corregido el', input.revisedDate.trim()] as [string, string]] : []),
+    ...(!examOrder && !clinicalReport ? [['Profesional responsable', input.professional?.trim() || ''] as [string,string]] : []),
   ];
   const metadata = fields
     .filter(([, value]) => value)
@@ -54,6 +130,10 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
     ? [['Profesional responsable',input.professional.trim()],...issuer] : issuer;
   const issuerMarkup = issuerFields.length ? `<section class="issuer" aria-labelledby="datos-profesionales"><h2 id="datos-profesionales">Datos del profesional</h2><dl class="metadata">${issuerFields.map(([key,value]) => `<div><dt>${key}</dt><dd>${escapeHtml(value.trim())}</dd></div>`).join('')}</dl></section>` : '';
 
+
+  const reportCredentials = issuer.map(([name, value]) => `<span>${name}: ${escapeHtml(value.trim())}</span>`).join('');
+  const reportTitle = /^informe(?: clínico)?$/i.test(title) ? '' : title;
+  const reportBody = renderReportSections(content) || '<p>Sin contenido registrado.</p>';
 
   return `<!doctype html>
 <html lang="es">
@@ -88,12 +168,36 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
   .company, h1, dd, .report-text { overflow-wrap: anywhere; }
   .report-text { white-space: pre-wrap; margin: 0; orphans: 3; widows: 3; }
   .exam-issuer { margin-top: 18px; }
+  .report-sheet { display: flex; flex-direction: column; }
+  .report-professional { font-size: 13pt; line-height: 1.25; font-weight: 700; margin: 2px 0 4px; overflow-wrap: anywhere; }
+  .report-credentials { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 9pt; color: #3d4a60; }
+  .report-credentials span { overflow-wrap: anywhere; }
+  .report-title { text-align: center; margin: 0 0 12px; }
+  .report-subtitle { margin: -5px 0 16px; text-align: center; font-weight: 600; overflow-wrap: anywhere; }
+  .report-section { margin-top: 12px; }
+  .report-section h2 { margin-bottom: 4px; padding-bottom: 2px; border-bottom: 1px solid #d3dde5; }
+  .exam-measurements { display: grid; grid-template-columns: repeat(auto-fit,minmax(26mm,1fr)); margin: 6px 0 10px; border: 1px solid #d3dde5; border-radius: 3px; break-inside: avoid; }
+  .exam-measurements > div { padding: 5px 6px; text-align: center; border-inline-end: 1px solid #d3dde5; }
+  .exam-measurements > div:last-child { border-inline-end: 0; }
+  .exam-measurements dt { font-weight: 600; }
+  .report-end .signature { margin-right: auto; margin-left: auto; text-align: center; }
+  .signature-specialty { display: block; font-size: 8pt; overflow-wrap: anywhere; }
+  .report-text, .report-address { overflow-wrap: anywhere; }
+  .report-sheet .report-text, .report-list { margin-bottom: 10px; }
+  .report-list { padding-left: 1.5em; }
+  .report-list li { overflow-wrap: anywhere; }
+  .signature-name { display: block; font-weight: 700; margin-top: 3px; overflow-wrap: anywhere; }
+  .report-address { text-align: center; padding-top: 18px; font-size: 9pt; color: #3d4a60; white-space: pre-line; break-inside: avoid; }
+  .report-address span { display: block; border-top: 1px solid #a6b5c4; padding-top: 7px; }
   .signature { margin-top: 32px; width: min(100%, 75mm); border-top: 1px solid #64748b; padding-top: 4px; font-size: 9pt; color: #3d4a60; }
   @media screen and (max-width: 420px) { .metadata { grid-template-columns: 1fr; } }
   @media print {
     body { background: white; }
     .tools { display: none; }
     .sheet { width: auto; margin: 0; padding: 0; }
+    .report-sheet { display: block; }
+    .report-end { break-inside: avoid; }
+    .report-title { break-after: avoid; }
     .heading, .metadata > div, .signature, .issuer { break-inside: avoid; }
     h2 { break-after: avoid; }
   }
@@ -101,7 +205,27 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
 </head>
 <body>
 <div class="tools"><button id="print-report" type="button">Imprimir o guardar PDF</button></div>
-<main class="sheet">
+${clinicalReport ? `<main class="sheet report-sheet">
+  <header class="heading">
+    <div class="document-brand">
+      ${logo ? `<div class="brand-logo">${logo}</div>` : ''}
+      <div>
+        <p class="company">${escapeHtml(company)}</p>
+        ${input.professional?.trim() ? `<p class="report-professional">${escapeHtml(input.professional.trim())}</p>` : ''}
+        ${reportCredentials ? `<div class="report-credentials">${reportCredentials}</div>` : ''}
+      </div>
+    </div>
+  </header>
+  <h2>Datos del paciente</h2>
+  <dl class="metadata" aria-label="Datos del paciente">${metadata}</dl>
+  <h1 class="report-title">Informe</h1>
+  ${reportTitle ? `<p class="report-subtitle">${escapeHtml(reportTitle)}</p>` : ''}
+  <div>${reportBody}</div>
+  <div class="report-end">
+    <div class="signature">Firma y sello del profesional${input.professional?.trim() ? `<strong class="signature-name">${escapeHtml(input.professional.trim())}</strong>${input.professionalSpecialty?.trim() ? `<span class="signature-specialty">${escapeHtml(input.professionalSpecialty.trim())}</span>` : ''}` : ''}</div>
+    ${address ? `<footer class="report-address"><span>${escapeHtml(address)}</span></footer>` : ''}
+  </div>
+</main>` : `<main class="sheet">
   <header class="heading">
     <div class="document-brand">
       ${logo ? `<div class="brand-logo">${logo}</div>` : ''}
@@ -119,7 +243,7 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
   </section>
 ${examOrder && issuerMarkup ? `<div class="exam-issuer">${issuerMarkup}</div>` : ''}
   <footer class="signature">Firma y sello del profesional</footer>
-</main>
+</main>`}
 </body>
 </html>`;
 }
