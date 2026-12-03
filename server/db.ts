@@ -1,3 +1,4 @@
+import { initializeClinicBilling } from './routes/clinicBillingRoutes.ts';
 import { initializeMedicalAttachmentSchema } from './routes/medicalAttachmentRoutes.ts';
 import { initializeClinicalMedicationCatalog } from './routes/clinicalMedicationCatalog.ts';
 import { initDentalOdontogramSchema } from './routes/dentalOdontogramSchema.ts';
@@ -792,6 +793,7 @@ export async function initDatabaseSchema() {
       await sql`ALTER TABLE health_payments ADD COLUMN IF NOT EXISTS line_items JSONB NOT NULL DEFAULT '[]'::jsonb`;
       await sql`CREATE UNIQUE INDEX IF NOT EXISTS health_payments_invoice_uidx ON health_payments (invoice_number) WHERE invoice_number IS NOT NULL`;
       await initializeMedicalAttachmentSchema(sql);
+      await initializeClinicBilling(sql);
       if (tenant.healthSpecialty === 'dentistry') {
         await initDentalOdontogramSchema(sql);
         await initializeDentalStudySchema(sql);

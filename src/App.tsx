@@ -12,6 +12,7 @@ import { CompanyProfileId } from './components/companies/CompanyProfileSelector'
 import { FiscalFolder } from './components/fiscal/FiscalFolder';
 import { PublicFiscalBoard } from './components/fiscal/PublicFiscalBoard';
 import { PushNotificationSettings } from './components/common/PushNotificationSettings';
+import { ClinicBilling } from './components/health/ClinicBilling';
 import { HealthWorkspace } from './components/health/HealthWorkspace';
 import { AleAvatar } from './components/inventory/AleAvatar';
 import { AleInventoryAssistant } from './components/inventory/AleInventoryAssistant';
@@ -61,6 +62,7 @@ function AppContent() {
   // MAKD SHOP no utiliza el flujo de cobranza/supervisión de anaqueles.
   // La restricción es de presentación y navegación para esta empresa únicamente.
   const isMakdCompany = selectedCompanyName.toLowerCase().includes('makd');
+  const canUseClinicBilling = companyIndustry === 'health' && (isCompanyAdmin || companyRole === 'cashier');
   const isClinicStaff = isCompanyAdmin || companyRole === 'doctor';
   // Producción y trazabilidad solo corresponden a empresas que transforman/fabrican productos.
   const isManufacturingIndustry = companyIndustry === 'manufacturing' || companyIndustry === 'food_manufacturing';
@@ -96,9 +98,12 @@ function AppContent() {
     if ((userRole === 'cajera' || !isCompanyAdmin) && activeTab === 'admin') setActiveTab(companyIndustry === 'health' ? 'health' : 'pos');
     if (!isManufacturingIndustry && activeTab === 'production') setActiveTab('pos');
     if (isMakdCompany && activeTab === 'firmaContable') setActiveTab('pos');
+    if (companyIndustry === 'health' && companyRole === 'cashier' && activeTab !== 'clinicBilling' && activeTab !== 'pos') { setActiveTab('clinicBilling'); return; }
+    if (activeTab === 'clinicBilling' && !canUseClinicBilling) { setActiveTab(companyIndustry === 'health' ? 'health' : 'pos'); return; }
+    if (activeTab === 'clinicBilling') return;
     if (((userRole === 'cajera' && !['doctor', 'collector'].includes(companyRole)) || companyRole === 'cashier') && activeTab !== 'pos' && activeTab !== 'fiscal' && activeTab !== 'collections') setActiveTab('pos');
     if (activeTab === 'health' && companyIndustry === 'health' && !isClinicStaff) setActiveTab('pos');
-  }, [userRole, companyRole, isCompanyAdmin, isClinicStaff, isManufacturingIndustry, companyIndustry, activeTab, isMakdCompany]);
+  }, [userRole, companyRole, isCompanyAdmin, isClinicStaff, canUseClinicBilling, isManufacturingIndustry, companyIndustry, activeTab, isMakdCompany]);
   const handleCompanySelect = (companyId: string) => {
     setIsGlobalAleOpen(false);
     setPendingAleReview(null);
@@ -172,6 +177,7 @@ function AppContent() {
             {activeTab === 'collections' && !isMakdCompany && <CollectionsPanel key={activeCompanyId} companyId={activeCompanyId} role={companyRole} />}
             {activeTab === 'firmaContable' && isCompanyAdmin && !isMakdCompany && <AccountingFirmDashboard companyId={activeCompanyId} companyName={selectedCompanyName} onOpenBilling={() => setActiveTab('pos')} onOpenAccounting={() => setActiveTab('contabilidad')} />}
             {activeTab === 'fiscal' && <FiscalFolder key={activeCompanyId} companyId={activeCompanyId} companyName={selectedCompanyName} />}
+            {activeTab === 'clinicBilling' && canUseClinicBilling && activeCompanyId && <ClinicBilling key={activeCompanyId} companyId={activeCompanyId} canConfigure={isCompanyAdmin} />}
             {activeTab === 'health' && companyIndustry === 'health' && isClinicStaff && <HealthWorkspace key={activeCompanyId} canManagePayments={isCompanyAdmin} canManageInventory={isCompanyAdmin} companyName={selectedCompanyName} companyId={activeCompanyId} isDoctor={companyRole === 'doctor'} />}
           </Suspense>
         </main>

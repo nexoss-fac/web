@@ -76,6 +76,8 @@ const ROLE_POLICY: Record<MembershipRole, RolePolicy> = {
   },
   doctor: {
     allow: [
+      { methods: ['GET'], route: /^\/health\/billing\/settings$/ },
+      { methods: ['POST'], route: /^\/health\/billing\/patients\/[^/]+\/quotes$/ },
       { methods: 'read', route: /^\/company\/identity$/ },
       { methods: 'read', route: /^\/health\/(?:patients(?:\/[^/]+\/record)?|providers|appointment-requests|blog)$/ },
       { methods: 'read', route: /^\/health\/(?:professional-profile|dental-catalog|medication-catalog)$/ },
@@ -96,6 +98,8 @@ const ROLE_POLICY: Record<MembershipRole, RolePolicy> = {
   },
   cashier: {
     allow: [
+      { methods: ['GET'], route: /^\/health\/billing\/(?:queue|charges\/[^/]+\/receipts)$/ },
+      { methods: ['POST'], route: /^\/health\/billing\/charges\/[^/]+\/(?:issue|receipts)$/ },
       { methods: 'read', route: /^\/pos\/(?:state|version)$/ },
       { methods: 'read', route: /^\/company\/identity$/ },
       { methods: 'read', route: /^\/sales$/ },

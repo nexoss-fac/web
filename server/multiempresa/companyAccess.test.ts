@@ -214,3 +214,16 @@ test('permite a odontología rutas clínicas específicas sin dar acceso a caja 
   assert.equal(run('doctor', 'DELETE', '/api/health/patients/123/dental-studies/456/file', {}, 'health').status, 403);
   assert.equal(run('doctor', 'POST', '/api/health/patients/123/dental-studies/456/file', {}, 'health').status, 403);
 });
+
+test('facturación clínica permite una cola mínima a recepción sin abrir expedientes ni tarifas de administración', () => {
+  const getQueue = '/api/health/billing/queue';
+  const issue = '/api/health/billing/charges/test/issue';
+  assert.equal(run('cashier','GET',getQueue,{},'health').nextCalled,true);
+  assert.equal(run('cashier','POST',issue,{},'health').nextCalled,true);
+  assert.equal(run('cashier','GET','/api/health/patients/test/record',{},'health').nextCalled,false);
+  assert.equal(run('cashier','PUT','/api/health/billing/settings',{},'health').nextCalled,false);
+  assert.equal(run('cashier','GET',getQueue,{},'footwear').nextCalled,false);
+  assert.equal(run('doctor','POST','/api/health/billing/patients/test/quotes',{},'health').nextCalled,true);
+  assert.equal(run('doctor','GET',getQueue,{},'health').nextCalled,false);
+  assert.equal(run('doctor','POST',issue,{},'health').nextCalled,false);
+});
