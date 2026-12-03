@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { companyRoleDisplay } from './domain/companyRoleDisplay';
 import React, { useEffect, useState, lazy, Suspense } from 'react';
 import { Camera, Bot, ReceiptText, PackageSearch, ScanBarcode, ChevronUp, X } from 'lucide-react';
 import { StoreProvider, useStore } from './context/StoreContext';
@@ -12,6 +13,7 @@ import { CompanyProfileId } from './components/companies/CompanyProfileSelector'
 import { FiscalFolder } from './components/fiscal/FiscalFolder';
 import { PublicFiscalBoard } from './components/fiscal/PublicFiscalBoard';
 import { PushNotificationSettings } from './components/common/PushNotificationSettings';
+import { ClinicBilling } from './components/health/ClinicBilling';
 import { HealthWorkspace } from './components/health/HealthWorkspace';
 import { AleAvatar } from './components/inventory/AleAvatar';
 import { AleInventoryAssistant } from './components/inventory/AleInventoryAssistant';
@@ -61,6 +63,7 @@ function AppContent() {
   // MAKD SHOP no utiliza el flujo de cobranza/supervisión de anaqueles.
   // La restricción es de presentación y navegación para esta empresa únicamente.
   const isMakdCompany = selectedCompanyName.toLowerCase().includes('makd');
+  const canUseClinicBilling = companyIndustry === 'health' && (isCompanyAdmin || companyRole === 'cashier');
   const isClinicStaff = isCompanyAdmin || companyRole === 'doctor';
   // Producción y trazabilidad solo corresponden a empresas que transforman/fabrican productos.
   const isManufacturingIndustry = companyIndustry === 'manufacturing' || companyIndustry === 'food_manufacturing';
@@ -96,9 +99,12 @@ function AppContent() {
     if ((userRole === 'cajera' || !isCompanyAdmin) && activeTab === 'admin') setActiveTab(companyIndustry === 'health' ? 'health' : 'pos');
     if (!isManufacturingIndustry && activeTab === 'production') setActiveTab('pos');
     if (isMakdCompany && activeTab === 'firmaContable') setActiveTab('pos');
+    if (companyIndustry === 'health' && companyRole === 'cashier' && activeTab !== 'clinicBilling' && activeTab !== 'pos') { setActiveTab('clinicBilling'); return; }
+    if (activeTab === 'clinicBilling' && !canUseClinicBilling) { setActiveTab(companyIndustry === 'health' ? 'health' : 'pos'); return; }
+    if (activeTab === 'clinicBilling') return;
     if (((userRole === 'cajera' && !['doctor', 'collector'].includes(companyRole)) || companyRole === 'cashier') && activeTab !== 'pos' && activeTab !== 'fiscal' && activeTab !== 'collections') setActiveTab('pos');
     if (activeTab === 'health' && companyIndustry === 'health' && !isClinicStaff) setActiveTab('pos');
-  }, [userRole, companyRole, isCompanyAdmin, isClinicStaff, isManufacturingIndustry, companyIndustry, activeTab, isMakdCompany]);
+  }, [userRole, companyRole, isCompanyAdmin, isClinicStaff, canUseClinicBilling, isManufacturingIndustry, companyIndustry, activeTab, isMakdCompany]);
   const handleCompanySelect = (companyId: string) => {
     setIsGlobalAleOpen(false);
     setPendingAleReview(null);
@@ -151,6 +157,7 @@ function AppContent() {
           onToggleMobile={() => setMobileOpen(!mobileOpen)}
           activeCompanyId={activeCompanyId}
           activeCompanyName={selectedCompanyName}
+          companyRole={companyRole}
           onSelectCompany={handleCompanySelect}
           isCompanyAdmin={isCompanyAdmin}
         />
@@ -172,6 +179,7 @@ function AppContent() {
             {activeTab === 'collections' && !isMakdCompany && <CollectionsPanel key={activeCompanyId} companyId={activeCompanyId} role={companyRole} />}
             {activeTab === 'firmaContable' && isCompanyAdmin && !isMakdCompany && <AccountingFirmDashboard companyId={activeCompanyId} companyName={selectedCompanyName} onOpenBilling={() => setActiveTab('pos')} onOpenAccounting={() => setActiveTab('contabilidad')} />}
             {activeTab === 'fiscal' && <FiscalFolder key={activeCompanyId} companyId={activeCompanyId} companyName={selectedCompanyName} />}
+            {activeTab === 'clinicBilling' && canUseClinicBilling && activeCompanyId && <ClinicBilling key={activeCompanyId} companyId={activeCompanyId} canConfigure={isCompanyAdmin} />}
             {activeTab === 'health' && companyIndustry === 'health' && isClinicStaff && <HealthWorkspace key={activeCompanyId} canManagePayments={isCompanyAdmin} canManageInventory={isCompanyAdmin} companyName={selectedCompanyName} companyId={activeCompanyId} isDoctor={companyRole === 'doctor'} />}
           </Suspense>
         </main>
@@ -328,20 +336,17 @@ function AppContent() {
         <footer className="hidden lg:flex h-10 bg-slate-50 border-t border-slate-200 items-center justify-between px-4 sm:px-6 text-[10px] text-slate-400 shrink-0">
           <div className="flex items-center space-x-3 sm:space-x-4">
             <span className="font-semibold text-slate-600">NEXOSS</span>
-            {userRole === 'admin' && <>
-              <span className="hidden sm:inline">•</span>
-              <span className="hidden sm:inline">Entorno local de demostración</span>
-              <span className="hidden md:inline">•</span>
-              <span>Solo este equipo</span>
+            {isCompanyAdmin && <>
+              {import.meta.env.DEV && <><span className="hidden sm:inline">•</span><span>Entorno local</span></>}
               <span className="hidden sm:inline">•</span>
               <span>Stock Crítico: <strong className={criticalStockProducts.length > 0 ? 'text-rose-600 font-bold' : 'text-emerald-600 font-bold'}>{criticalStockProducts.length}</strong></span>
             </>}
           </div>
 
           <div className="flex items-center space-x-3 text-slate-500">
-            {userRole === 'admin' && <span>Catálogo: <strong className="text-slate-700">{products.length}</strong> modelos</span>}
+            {isCompanyAdmin && <span>Catálogo: <strong className="text-slate-700">{products.length}</strong> modelos</span>}
             <span>•</span>
-            <span className="uppercase font-bold text-indigo-600">Modo {userRole}</span>
+            <span className="uppercase font-bold text-indigo-600">{companyRoleDisplay(companyRole).badge}</span>
           </div>
         </footer>
 

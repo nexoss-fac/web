@@ -1,3 +1,5 @@
+import { initializeClinicBilling } from './routes/clinicBillingRoutes.ts';
+import { initializeDentalEvaluation } from './routes/dentalEvaluationStore.ts';
 import { initializeMedicalAttachmentSchema } from './routes/medicalAttachmentRoutes.ts';
 import { initializeClinicalMedicationCatalog } from './routes/clinicalMedicationCatalog.ts';
 import { initDentalOdontogramSchema } from './routes/dentalOdontogramSchema.ts';
@@ -653,6 +655,10 @@ export async function initDatabaseSchema() {
         general_clinical_info TEXT, allergies TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), created_by VARCHAR(128) NOT NULL
       )`;
+      await sql`CREATE TABLE IF NOT EXISTS health_patient_number_counters (
+        company_id VARCHAR(64) PRIMARY KEY,
+        last_number INTEGER NOT NULL CHECK (last_number BETWEEN 1 AND 9999999)
+      )`;
       await sql`CREATE INDEX IF NOT EXISTS health_patients_name_idx ON health_patients (LOWER(last_name), LOWER(first_name))`;
       await sql`CREATE TABLE IF NOT EXISTS health_appointments (
         id VARCHAR(64) PRIMARY KEY, patient_id VARCHAR(64) NOT NULL REFERENCES health_patients(id) ON DELETE RESTRICT,
@@ -792,8 +798,10 @@ export async function initDatabaseSchema() {
       await sql`ALTER TABLE health_payments ADD COLUMN IF NOT EXISTS line_items JSONB NOT NULL DEFAULT '[]'::jsonb`;
       await sql`CREATE UNIQUE INDEX IF NOT EXISTS health_payments_invoice_uidx ON health_payments (invoice_number) WHERE invoice_number IS NOT NULL`;
       await initializeMedicalAttachmentSchema(sql);
+      await initializeClinicBilling(sql);
       if (tenant.healthSpecialty === 'dentistry') {
         await initDentalOdontogramSchema(sql);
+        await initializeDentalEvaluation(sql);
         await initializeDentalStudySchema(sql);
       }
     }

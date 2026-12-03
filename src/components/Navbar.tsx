@@ -1,3 +1,4 @@
+import { companyRoleDisplay } from '../domain/companyRoleDisplay';
 import React, { useState, useMemo } from 'react';
 import {
   Store,
@@ -39,7 +40,7 @@ import { MakdLogo } from './common/MakdLogo';
 import { UserWindowModal } from './common/UserWindowModal';
 import { CompanyProfileId, CompanyProfileSelector } from './companies/CompanyProfileSelector';
 
-export type NavigationTab = 'pos' | 'health' | 'inventory' | 'layaways' | 'reports' | 'cash' | 'expenses' | 'conciliacion' | 'contabilidad' | 'inventoryReport' | 'fiscal' | 'production' | 'admin' | 'firmaContable' | 'collections';
+export type NavigationTab = 'pos' | 'clinicBilling' | 'health' | 'inventory' | 'layaways' | 'reports' | 'cash' | 'expenses' | 'conciliacion' | 'contabilidad' | 'inventoryReport' | 'fiscal' | 'production' | 'admin' | 'firmaContable' | 'collections';
 
 interface NavbarProps {
   activeTab: NavigationTab;
@@ -61,6 +62,7 @@ export const Sidebar: React.FC<{
   isMakdCompany?: boolean;
 }> = ({ activeTab, setActiveTab, mobileOpen, setMobileOpen, isCompanyAdmin = false, isHealthIndustry = false, companyRole = '', isManufacturingIndustry = false, companyName = '', isMakdCompany = false }) => {
   const { criticalStockProducts, userRole, layaways, logoutSession } = useStore();
+  const roleDisplay = companyRoleDisplay(companyRole);
   const activeLayawaysCount = layaways ? layaways.filter((l) => l.estado === 'activo').length : 0;
   const navGroups = [
     {
@@ -97,6 +99,7 @@ export const Sidebar: React.FC<{
   ];
   const healthNavGroups = [
     { id: 'health', label: 'Clínica', icon: HeartPulse, items: [{ id: 'health' as const, label: 'Salud', subtitle: 'Pacientes y atención', icon: HeartPulse, count: null }] },
+    { id: 'clinicBilling', label: 'Recepción', icon: Receipt, items: [{ id: 'clinicBilling' as const, label: 'Facturación', subtitle: 'Pendientes, cuentas y abonos', icon: Receipt, count: null }] },
     { id: 'management', label: 'Gestión empresarial', icon: Settings, items: [
       { id: 'admin' as const, label: 'Administrar empresa', subtitle: 'Invitar médico y cajera', icon: Settings, count: null },
       { id: 'contabilidad' as const, label: 'Contabilidad', icon: BookOpen, count: null },
@@ -108,7 +111,7 @@ export const Sidebar: React.FC<{
     : isHealthIndustry && companyRole === 'doctor'
     ? healthNavGroups.slice(0, 1)
     : isHealthIndustry && companyRole === 'cashier'
-      ? navGroups.slice(0, 1).map((group) => ({ ...group, items: group.items.filter((item) => item.id === 'pos') }))
+      ? [...healthNavGroups.filter(group=>group.id==='clinicBilling'), {...navGroups[0],items:navGroups[0].items.filter(item=>item.id==='pos')}]
       : isHealthIndustry ? healthNavGroups : userRole === 'cajera'
     ? navGroups.slice(0, 1).map((group) => ({ ...group, items: group.items.filter((item) => item.id === 'pos') }))
     : navGroups;
@@ -283,16 +286,16 @@ export const Sidebar: React.FC<{
         <div className="p-3 mx-3 mt-auto mb-2 bg-slate-800/90 rounded-xl border border-slate-700/80 flex items-center justify-between shadow-xs">
           <div className="flex items-center space-x-2.5 min-w-0">
             <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-              userRole === 'admin' ? 'bg-emerald-600/30 text-emerald-400 border border-emerald-500/30' : 'bg-indigo-600/30 text-indigo-400 border border-indigo-500/30'
+              roleDisplay.elevated ? 'bg-emerald-600/30 text-emerald-400 border border-emerald-500/30' : 'bg-indigo-600/30 text-indigo-400 border border-indigo-500/30'
             }`}>
-              {userRole === 'admin' ? <ShieldCheck className="w-4 h-4" /> : <User className="w-4 h-4" />}
+              {roleDisplay.elevated ? <ShieldCheck className="w-4 h-4" /> : <User className="w-4 h-4" />}
             </div>
             <div className="min-w-0">
               <span className="text-xs font-bold text-white block truncate">
-                {userRole === 'admin' ? 'Administrador' : 'Cajera Turno'}
+                {roleDisplay.label}
               </span>
               <span className="text-[10px] text-slate-400 block truncate">
-                {userRole === 'admin' ? 'Control Total' : 'Terminal POS'}
+                {companyName || 'Empresa activa'}
               </span>
             </div>
           </div>
@@ -316,9 +319,11 @@ export const Header: React.FC<{
   onToggleMobile: () => void;
   activeCompanyId: CompanyProfileId;
   activeCompanyName?: string;
+  companyRole?: string;
   onSelectCompany: (companyId: CompanyProfileId) => void;
   isCompanyAdmin?: boolean;
-}> = ({ activeTab, setActiveTab, onToggleMobile, activeCompanyId, activeCompanyName, onSelectCompany, isCompanyAdmin = false }) => {
+}> = ({ activeTab, setActiveTab, onToggleMobile, activeCompanyId, activeCompanyName, companyRole, onSelectCompany, isCompanyAdmin = false }) => {
+  const roleDisplay = companyRoleDisplay(companyRole);
   const {
     exchangeRate,
     setExchangeRate,
@@ -371,6 +376,7 @@ export const Header: React.FC<{
     switch (activeTab) {
       case 'pos':
         return 'Ventas';
+      case 'clinicBilling': return 'Facturación clínica';
       case 'health':
         return activeCompanyName?.trim() ? activeCompanyName.trim() + ' · Salud y bienestar' : 'Salud y bienestar';
       case 'inventory':
@@ -603,18 +609,15 @@ export const Header: React.FC<{
               <span className="text-[11px] font-bold text-slate-800 leading-none block truncate max-w-[90px]">
                 {currentUser?.displayName || currentUser?.email || 'Usuario'}
               </span>
-              <span className="text-[9px] text-indigo-600 font-bold uppercase leading-none block mt-0.5">
-                {userRole === 'admin' ? 'Admin' : 'Ventas'}
-              </span>
             </div>
             <span
               className={`px-1.5 py-0.5 rounded text-[10px] font-black uppercase tracking-wider ${
-                userRole === 'admin'
+                roleDisplay.elevated
                   ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                   : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
               }`}
             >
-              {userRole === 'admin' ? 'Admin' : 'POS'}
+              {roleDisplay.badge}
             </span>
           </button>
 
@@ -824,6 +827,7 @@ export const Header: React.FC<{
       {/* Ventana de usuario de la empresa de demostración */}
       <UserWindowModal
         isOpen={showUserModal}
+        companyRole={companyRole}
         onClose={() => setShowUserModal(false)}
       />
     </header>

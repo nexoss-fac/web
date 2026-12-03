@@ -1,3 +1,6 @@
+import { registerClinicBillingRoutes } from './clinicBillingRoutes.ts';
+import { appendDentalEvaluation, readDentalEvaluation } from './dentalEvaluationStore.ts';
+import { normalizeDentalEvaluation } from '../../src/domain/dentalEvaluation.ts';
 import { parseReportRevision, reviseClinicalReport } from './clinicalReportRevision.ts';
 import { addClinicalMedication, archiveClinicalMedication, readClinicalMedicationCatalog } from './clinicalMedicationCatalog.ts';
 import { hasUnfilledPrescriptionSlots } from '../../src/domain/clinicalMedicationCatalog.ts';
@@ -44,6 +47,7 @@ async function clinicalIssuer(req: Request, res: Response, sql: Sql) {
 }
 
 export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): void {
+  registerClinicBillingRoutes(app, {getNeonSql, initDatabaseSchema});
   const clinicStaffOnly: RequestHandler = (req, res, next) => {
     const role = (req as TenantAuthenticatedRequest).tenant?.role;
     if (!['owner', 'admin', 'doctor'].includes(String(role))) return res.status(403).json({ error: 'Tu rol no permite acceder al expediente clínico.' });
@@ -58,6 +62,32 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): v
     try { await initDatabaseSchema(); await handler(req, res, sql); }
     catch { return res.status(503).json({ error: 'No se pudo procesar la información clínica.' }); }
   }] as const;
+
+  const dentalEvaluationRoute = '/api/health/patients/:patientId/dental-evaluation';
+  const evaluationNumber = (input: unknown) => typeof input==='string' && /^[1-9][0-9]{0,8}$/.test(input) ? Number(input) : null;
+  app.get(dentalEvaluationRoute,...route(async(req,res,sql)=>{
+    res.set('Cache-Control','private, no-store');
+    const t=clinicalTenant(req);
+    if(!isDentalWorkspace(t.industryTemplate,t.healthSpecialty))return res.status(403).json({error:'Evaluación odontológica no disponible para esta empresa.'});
+    const {patientId}=req.params, revision=evaluationNumber(req.query.revision), before=evaluationNumber(req.query.before);
+    if(!/^[a-zA-Z0-9_-]{1,64}$/.test(patientId)||(req.query.revision!==undefined&&revision===null)||(req.query.before!==undefined&&before===null))
+      return res.status(400).json({error:'Revisa el expediente o la versión solicitada.'});
+    const data=await readDentalEvaluation(sql,t.companyId,patientId,revision,before);
+    return data ? res.json(data) : res.status(404).json({error:'Expediente o versión no encontrada.'});
+  }));
+  app.post(dentalEvaluationRoute,...route(async(req,res,sql)=>{
+    res.set('Cache-Control','private, no-store');
+    const t=clinicalTenant(req);
+    if(!isDentalWorkspace(t.industryTemplate,t.healthSpecialty))return res.status(403).json({error:'Evaluación odontológica no disponible para esta empresa.'});
+    const {patientId}=req.params, revision=req.body?.revision, fields=normalizeDentalEvaluation(req.body?.fields);
+    if(!/^[a-zA-Z0-9_-]{1,64}$/.test(patientId)||!Number.isInteger(revision)||revision<0||revision>=999999999||!fields)
+      return res.status(400).json({error:'Completa al menos un apartado de la evaluación.'});
+    const profile=await readProfessionalProfile(sql,t);
+    const author=validateProfessionalProfile(profile);
+    if(!author.ok)return res.status(409).json({error:'Completa el perfil profesional antes de guardar.'});
+    const record=await appendDentalEvaluation(sql,t.companyId,patientId,revision,fields,t.uid,author.profile.fullName);
+    return record ? res.status(201).json({record}) : res.status(409).json({error:'La evaluación cambió o el expediente no está disponible. No se sobrescribió ningún dato.'});
+  },['doctor']));
 
   app.get('/api/health/medication-catalog', ...route(async (req,res,sql) => {
     res.set('Cache-Control','private, no-store');
@@ -129,9 +159,21 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): v
   app.post('/api/health/patients', ...route(async (req, res, sql) => {
     const firstName = text(req.body?.firstName, 120); const lastName = text(req.body?.lastName, 120);
     if (!firstName || !lastName) return res.status(400).json({ error: 'Nombre y apellido del paciente son obligatorios.' });
-    const id = randomUUID(); const patientNumber = `HC-${id.slice(0, 8).toUpperCase()}`;
-    const result = await sql`INSERT INTO health_patients (id, patient_number, first_name, last_name, birth_date, phone, email, address, emergency_contact_name, emergency_contact_phone, general_clinical_info, allergies, national_id, occupation, gender, blood_type, personal_history, chronic_conditions, surgical_history, smoking_habits, current_medications, family_history, created_by)
-      VALUES (${id}, ${patientNumber}, ${firstName}, ${lastName}, ${text(req.body?.birthDate, 10) || null}, ${text(req.body?.phone, 40)}, ${text(req.body?.email, 180)}, ${text(req.body?.address, 1000)}, ${text(req.body?.emergencyContactName, 180)}, ${text(req.body?.emergencyContactPhone, 40)}, ${text(req.body?.generalClinicalInfo, 4000)}, ${text(req.body?.allergies, 2000)}, ${text(req.body?.nationalId, 40)}, ${text(req.body?.occupation, 180)}, ${text(req.body?.gender, 40)}, ${text(req.body?.bloodType, 12)}, ${text(req.body?.personalHistory, 4000)}, ${text(req.body?.chronicConditions, 4000)}, ${text(req.body?.surgicalHistory, 4000)}, ${text(req.body?.smokingHabits, 1000)}, ${text(req.body?.currentMedications, 4000)}, ${text(req.body?.familyHistory, 4000)}, ${identity(req)}) RETURNING id, patient_number, first_name, last_name, national_id, birth_date, phone, email`;
+    const id = randomUUID();
+    const company = clinicalTenant(req).companyId;
+    // Keep any legacy numeric histories (including unprefixed imports), but do not
+    // treat the former exactly eight-character UUID prefix as a legacy sequence.
+    const result = await sql`WITH established AS (
+      SELECT coalesce(max(substring(patient_number from '^(?:HC-)?([0-9]{1,7})$')::integer),0) AS last_number FROM health_patients
+    ), reserved AS (
+      INSERT INTO health_patient_number_counters (company_id,last_number) SELECT ${company}, established.last_number+1 FROM established
+      ON CONFLICT (company_id) DO UPDATE
+        SET last_number=greatest(health_patient_number_counters.last_number+1, EXCLUDED.last_number)
+      RETURNING last_number
+    )
+
+    INSERT INTO health_patients (id, patient_number, first_name, last_name, birth_date, phone, email, address, emergency_contact_name, emergency_contact_phone, general_clinical_info, allergies, national_id, occupation, gender, blood_type, personal_history, chronic_conditions, surgical_history, smoking_habits, current_medications, family_history, created_by)
+      SELECT ${id}, 'HC-'||lpad(last_number::text,greatest(5,length(last_number::text)),'0'), ${firstName}, ${lastName}, ${text(req.body?.birthDate, 10) || null}::date, ${text(req.body?.phone, 40)}, ${text(req.body?.email, 180)}, ${text(req.body?.address, 1000)}, ${text(req.body?.emergencyContactName, 180)}, ${text(req.body?.emergencyContactPhone, 40)}, ${text(req.body?.generalClinicalInfo, 4000)}, ${text(req.body?.allergies, 2000)}, ${text(req.body?.nationalId, 40)}, ${text(req.body?.occupation, 180)}, ${text(req.body?.gender, 40)}, ${text(req.body?.bloodType, 12)}, ${text(req.body?.personalHistory, 4000)}, ${text(req.body?.chronicConditions, 4000)}, ${text(req.body?.surgicalHistory, 4000)}, ${text(req.body?.smokingHabits, 1000)}, ${text(req.body?.currentMedications, 4000)}, ${text(req.body?.familyHistory, 4000)}, ${identity(req)} FROM reserved RETURNING id, patient_number, first_name, last_name, national_id, birth_date, phone, email`;
     return res.status(201).json({ patient: result[0] });
   }));
 

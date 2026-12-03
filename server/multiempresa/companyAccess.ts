@@ -76,11 +76,13 @@ const ROLE_POLICY: Record<MembershipRole, RolePolicy> = {
   },
   doctor: {
     allow: [
+      { methods: ['GET'], route: /^\/health\/billing\/settings$/ },
+      { methods: ['POST'], route: /^\/health\/billing\/patients\/[^/]+\/quotes$/ },
       { methods: 'read', route: /^\/company\/identity$/ },
       { methods: 'read', route: /^\/health\/(?:patients(?:\/[^/]+\/record)?|providers|appointment-requests|blog)$/ },
       { methods: 'read', route: /^\/health\/(?:professional-profile|dental-catalog|medication-catalog)$/ },
-      { methods: 'read', route: /^\/health\/patients\/[^/]+\/(?:odontogram|(?:dental-studies|medical-attachments)(?:\/[^/]+\/file)?)$/ },
-      { methods: ['POST'], route: /^\/health\/patients\/[^/]+\/(?:odontogram|dental-studies|medical-attachments)$/ },
+      { methods: 'read', route: /^\/health\/patients\/[^/]+\/(?:odontogram|dental-evaluation|(?:dental-studies|medical-attachments)(?:\/[^/]+\/file)?)$/ },
+      { methods: ['POST'], route: /^\/health\/patients\/[^/]+\/(?:odontogram|dental-evaluation|dental-studies|medical-attachments)$/ },
       { methods: ['PUT'], route: /^\/health\/professional-profile$/ },
       { methods: ['POST'], route: /^\/health\/medication-catalog$/ },
       { methods: ['PATCH'], route: /^\/health\/medication-catalog\/[^/]+\/archive$/ },
@@ -96,6 +98,8 @@ const ROLE_POLICY: Record<MembershipRole, RolePolicy> = {
   },
   cashier: {
     allow: [
+      { methods: ['GET'], route: /^\/health\/billing\/(?:queue|charges\/[^/]+\/receipts)$/ },
+      { methods: ['POST'], route: /^\/health\/billing\/charges\/[^/]+\/(?:issue|receipts)$/ },
       { methods: 'read', route: /^\/pos\/(?:state|version)$/ },
       { methods: 'read', route: /^\/company\/identity$/ },
       { methods: 'read', route: /^\/sales$/ },
