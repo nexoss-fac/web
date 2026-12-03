@@ -409,7 +409,7 @@ export const Header: React.FC<{
   };
 
   return (
-    <header className="h-16 bg-white border-b border-slate-200 flex items-center justify-between px-3 sm:px-6 shrink-0 z-30">
+    <header className="sticky top-0 h-16 bg-white border-b border-slate-200 flex items-center justify-between px-3 sm:px-6 shrink-0 z-30">
       {/* Left Title & Breadcrumb */}
       <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 mr-2">
         <button
