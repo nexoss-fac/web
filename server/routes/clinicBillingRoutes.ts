@@ -1,0 +1,150 @@
+import type { Express, Request, Response } from 'express';
+import { randomUUID } from 'node:crypto';
+import { CLINIC_BILLING, clinicChargeLines, clinicCurrencies, clinicMinorUnits, clinicPaymentMethods } from '../../src/domain/clinicBilling.ts';
+import type { getNeonSql as resolveSql } from '../db.ts';
+import type { TenantAuthenticatedRequest, TenantStorageContext } from '../multiempresa/companyAccess.ts';
+
+const admins = ['owner','admin'];
+const billing = [...admins,'cashier'];
+const clinical = [...admins,'doctor'];
+type Sql = NonNullable<ReturnType<typeof resolveSql>>;
+const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(id);
+const safe = (input: unknown, length: number) => typeof input === 'string' && input.length <= length
+  && !/[\p{Cc}\p{Cf}]/u.test(input) ? input.trim() : '';
+const currency = (input: unknown) => clinicCurrencies.find(c => c === input);
+
+export async function initializeClinicBilling(sql: Sql) {
+  await sql`CREATE TABLE IF NOT EXISTS health_billing_settings (
+    company_id varchar(64) PRIMARY KEY, prefix varchar(12) NOT NULL DEFAULT 'CL',
+    next_number integer NOT NULL DEFAULT 1 CHECK (next_number BETWEEN 1 AND 1000000000),
+    issued_count integer NOT NULL DEFAULT 0,
+    tariffs jsonb NOT NULL DEFAULT '[]'::jsonb)`;
+  await sql`CREATE TABLE IF NOT EXISTS health_billing_charges (
+    company_id varchar(64) NOT NULL, id uuid NOT NULL, patient_id varchar(64) NOT NULL REFERENCES health_patients(id) ON DELETE RESTRICT,
+    author_id varchar(128) NOT NULL, lines jsonb NOT NULL, currency varchar(3) NOT NULL CHECK (currency IN ('USD','VES')),
+    total_cents integer NOT NULL CHECK (total_cents > 0), paid_cents integer NOT NULL DEFAULT 0 CHECK (paid_cents BETWEEN 0 AND total_cents),
+    created_at timestamptz NOT NULL DEFAULT now(), billed_at timestamptz, bill_number varchar(24),
+    fiscal_reference varchar(65), billed_by varchar(128), bill_name varchar(185), bill_document varchar(40),
+    PRIMARY KEY (company_id,id), UNIQUE (company_id,bill_number))`;
+  await sql`CREATE INDEX IF NOT EXISTS health_clinic_billing_queue ON health_billing_charges (company_id, created_at DESC, id)`;
+  await sql`CREATE UNIQUE INDEX IF NOT EXISTS health_clinic_billing_fiscal_reference ON health_billing_charges (company_id, lower(fiscal_reference)) WHERE fiscal_reference IS NOT NULL`;
+  await sql`CREATE TABLE IF NOT EXISTS health_billing_receipts (
+    company_id varchar(64) NOT NULL, id uuid NOT NULL, charge_id uuid NOT NULL, amount_cents integer NOT NULL CHECK (amount_cents > 0),
+    method varchar(24) NOT NULL, registered_by varchar(128) NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY(company_id,id), FOREIGN KEY (company_id,charge_id) REFERENCES health_billing_charges(company_id,id) ON DELETE RESTRICT)`;
+  await sql`CREATE INDEX IF NOT EXISTS health_billing_receipts_charge_idx ON health_billing_receipts(company_id,charge_id,created_at)`;
+}
+
+const isUUID = (input: unknown): input is string => typeof input === 'string'
+  && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(input);
+
+export function registerClinicBillingRoutes(app: Express, deps: {getNeonSql:typeof resolveSql;initDatabaseSchema:()=>Promise<void>}) {
+  const withRole = (roles: string[], handler:(req:Request,res:Response,sql:Sql,t:TenantStorageContext)=>Promise<unknown>) =>
+    async (req:Request,res:Response) => {
+      res.set('Cache-Control','private, no-store');
+      const t = (req as TenantAuthenticatedRequest).tenant;
+      if (!t?.uid || !validId(t.companyId) || t.industryTemplate !== 'health' || !roles.includes(t.role)) {
+        res.status(403).json({error:'Tu rol no permite esta operación de facturación clínica.'}); return;
+      }
+      const sql = deps.getNeonSql();
+      if (!sql) { res.status(503).json({error:'Facturación clínica no disponible.'}); return; }
+      try { await deps.initDatabaseSchema(); await handler(req,res,sql,t); }
+      catch(e) {
+        if ((e as {code?:string})?.code === '23505') res.status(409).json({error:'Ese número externo o esa operación ya está registrada. Actualiza la lista.'});
+        else res.status(503).json({error:'No se pudo completar la operación. Revisa la lista antes de reintentar.'});
+      }
+    };
+
+  app.get(CLINIC_BILLING + '/settings',withRole([...billing,'doctor'],async(_req,res,sql,t)=>{
+    const [settings] = await sql`SELECT prefix,next_number,issued_count,tariffs FROM health_billing_settings WHERE company_id = ${t.companyId}`;
+    return res.json({settings:settings || {prefix:'CL',next_number:1,issued_count:0,tariffs:[]}});
+  }));
+
+  app.put(CLINIC_BILLING + '/settings',withRole(admins,async(req,res,sql,t)=>{
+    const prefix = safe(req.body?.prefix,12).toUpperCase();
+    const next = req.body?.nextNumber;
+    const input: unknown = req.body?.tariffs;
+    if (!/^[A-Z0-9]{1,12}$/.test(prefix) || !Number.isInteger(next) || next < 1 || next > 999999999 || !Array.isArray(input) || input.length>80)
+      return res.status(400).json({error:'Revisa el prefijo, el correlativo y la lista de tarifas.'});
+    const seen = new Set<string>();
+    const tariffs = [];
+    for (const row of input) {
+      const service = safe(row?.service,120), c = currency(row?.currency), unitCents = clinicMinorUnits(row?.price);
+      if (!service || !c || unitCents === null || seen.has(c+service.toLowerCase())) return res.status(400).json({error:'Revisa los nombres y precios de las tarifas sin duplicar.'});
+      seen.add(c+service.toLowerCase()); tariffs.push({service,currency:c,unitCents});
+    }
+    await sql`INSERT INTO health_billing_settings (company_id,prefix,next_number,tariffs)
+      VALUES(${t.companyId},${prefix},${next},${JSON.stringify(tariffs)}::jsonb)
+      ON CONFLICT(company_id) DO UPDATE SET tariffs=EXCLUDED.tariffs,
+      prefix=CASE WHEN health_billing_settings.issued_count=0 THEN EXCLUDED.prefix ELSE health_billing_settings.prefix END,
+      next_number=CASE WHEN health_billing_settings.issued_count=0 THEN EXCLUDED.next_number ELSE health_billing_settings.next_number END`;
+    return res.json({saved:true});
+  }));
+
+  app.post(CLINIC_BILLING + '/patients/:patientId/quotes',withRole(clinical,async(req,res,sql,t)=>{
+    const patientId=req.params.patientId, requestId=req.body?.requestId;
+    const c=currency(req.body?.currency), quote=clinicChargeLines(req.body?.lines);
+    if (!validId(patientId) || !isUUID(requestId) || !c || !quote) return res.status(400).json({error:'Completa los tratamientos y sus precios.'});
+    const [created] = await sql`INSERT INTO health_billing_charges (company_id,id,patient_id,author_id,lines,currency,total_cents)
+      SELECT ${t.companyId},${requestId}::uuid,p.id,${t.uid},${JSON.stringify(quote.lines)}::jsonb,${c},${quote.total}
+      FROM health_patients p WHERE p.id=${patientId} ON CONFLICT (company_id,id) DO NOTHING RETURNING id`;
+    if (!created) {
+      const [prior]=await sql`SELECT id FROM health_billing_charges WHERE company_id=${t.companyId} AND id=${requestId}::uuid AND author_id=${t.uid} AND patient_id=${patientId} AND currency=${c} AND lines=${JSON.stringify(quote.lines)}::jsonb`;
+      return prior ? res.json({saved:true,id:prior.id}) : res.status(409).json({error:'El presupuesto no se pudo guardar. Verifica el expediente.'});
+    }
+    return res.status(201).json({saved:true,id:created.id});
+  }));
+
+  app.get(CLINIC_BILLING + '/queue', withRole(billing,async(req,res,sql,t)=>{
+    const issued = req.query.state === 'issued';
+    const offset=req.query.offset===undefined?0:Number(req.query.offset);
+    if (!Number.isInteger(offset)||offset<0||offset>20000) return res.status(400).json({error:'Página no válida.'});
+    const rows=await sql`SELECT c.id,c.lines,c.currency,c.total_cents,c.paid_cents,c.created_at,c.billed_at,c.bill_number,c.fiscal_reference,
+      coalesce(c.bill_name,trim(concat_ws(' ',p.first_name,p.last_name))) AS patient_name,
+      coalesce(c.bill_document,p.national_id) AS patient_document
+      FROM health_billing_charges c JOIN health_patients p ON p.id=c.patient_id WHERE c.company_id=${t.companyId} AND (c.billed_at IS NOT NULL)=${issued}
+      ORDER BY c.created_at DESC,c.id DESC LIMIT 31 OFFSET ${offset}`;
+    return res.json({charges:rows.slice(0,30),nextOffset:rows.length>30?offset+30:null});
+  }));
+
+  app.post(CLINIC_BILLING + '/charges/:id/issue',withRole(billing,async(req,res,sql,t)=>{
+    const {id}=req.params, fiscal=safe(req.body?.fiscalReference,65);
+    if (!isUUID(id) || (req.body?.fiscalReference && !fiscal)) return res.status(400).json({error:'Revisa el documento y la referencia fiscal externa.'});
+    const [row]=await sql`WITH pending AS MATERIALIZED (
+      SELECT c.id,p.first_name,p.last_name,p.national_id FROM health_billing_charges c JOIN health_patients p ON p.id=c.patient_id
+      WHERE c.company_id=${t.companyId} AND c.id=${id}::uuid AND c.billed_at IS NULL FOR UPDATE OF c
+    ), number AS (
+      INSERT INTO health_billing_settings (company_id,next_number,issued_count) SELECT ${t.companyId},2,1 FROM pending
+      ON CONFLICT (company_id) DO UPDATE SET next_number=health_billing_settings.next_number + 1,issued_count=health_billing_settings.issued_count+1
+      RETURNING prefix,next_number-1 AS assigned
+    )
+    UPDATE health_billing_charges c SET billed_at=now(), billed_by=${t.uid},
+      bill_number=number.prefix||'-'||lpad(number.assigned::text,greatest(6,length(number.assigned::text)),'0'),
+      fiscal_reference=${fiscal||null},bill_name=trim(concat_ws(' ',pending.first_name,pending.last_name)),bill_document=pending.national_id
+    FROM pending,number WHERE c.company_id=${t.companyId} AND c.id=pending.id RETURNING c.bill_number`;
+    return row ? res.status(201).json({billNumber:row.bill_number}) : res.status(409).json({error:'Este presupuesto ya se emitió o no está disponible.'});
+  }));
+
+  app.get(CLINIC_BILLING + '/charges/:id/receipts',withRole(billing,async(req,res,sql,t)=>{
+    const {id}=req.params;
+    if (!isUUID(id)) return res.status(400).json({error:'Cuenta no válida.'});
+    const rows=await sql`SELECT id,amount_cents,method,created_at FROM health_billing_receipts
+      WHERE company_id=${t.companyId} AND charge_id=${id}::uuid ORDER BY created_at DESC,id DESC LIMIT 100`;
+    return res.json({receipts:rows});
+  }));
+
+  app.post(CLINIC_BILLING + '/charges/:id/receipts',withRole(billing,async(req,res,sql,t)=>{
+    const {id}=req.params, requestId=req.body?.requestId;
+    const cents=clinicMinorUnits(req.body?.amount);
+    const method=clinicPaymentMethods.find(m=>m===req.body?.method);
+    if (!isUUID(id) || !isUUID(requestId) || !method || cents===null) return res.status(400).json({error:'Completa el monto y la forma de pago.'});
+    const [row]=await sql`WITH credited AS (
+      UPDATE health_billing_charges SET paid_cents=paid_cents+${cents}
+      WHERE company_id=${t.companyId} AND id=${id}::uuid AND billed_at IS NOT NULL AND total_cents-paid_cents>=${cents}
+      RETURNING id,paid_cents,total_cents
+    )
+    INSERT INTO health_billing_receipts (company_id,id,charge_id,amount_cents,method,registered_by)
+    SELECT ${t.companyId},${requestId}::uuid,id,${cents},${method},${t.uid} FROM credited RETURNING id`;
+    return row ? res.status(201).json({recorded:true}) : res.status(409).json({error:'El abono supera el saldo o la cuenta no está disponible. Actualiza la lista.'});
+  }));
+}

@@ -1,3 +1,4 @@
+import { companyRoleDisplay } from '../../domain/companyRoleDisplay';
 import React, { useEffect, useState } from 'react';
 import { useStore } from '../../context/StoreContext';
 import { MakdLogo } from './MakdLogo';
@@ -13,11 +14,13 @@ import {
 
 interface UserWindowModalProps {
   isOpen: boolean;
+  companyRole?: string;
   onClose: () => void;
 }
 
-export const UserWindowModal: React.FC<UserWindowModalProps> = ({ isOpen, onClose }) => {
-  const { userRole, currentUser, exchangeRate, logoutSession } = useStore();
+export const UserWindowModal: React.FC<UserWindowModalProps> = ({ isOpen, onClose, companyRole }) => {
+  const { currentUser, exchangeRate, logoutSession } = useStore();
+  const roleDisplay = companyRoleDisplay(companyRole);
   const [companyIdentity, setCompanyIdentity] = useState<{
     legalName?: string; tradeName?: string; address?: string; logoUrl?: string;
     mainBranchName?: string; mainBranchAddress?: string;
@@ -73,24 +76,24 @@ export const UserWindowModal: React.FC<UserWindowModalProps> = ({ isOpen, onClos
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 flex items-center justify-between">
                 <div className="flex items-center space-x-3">
                   <div className={`w-10 h-10 rounded-full font-bold flex items-center justify-center text-sm border shadow-2xs ${
-                    userRole === 'admin'
+                    roleDisplay.elevated
                       ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
                       : 'bg-indigo-100 text-indigo-700 border-indigo-200'
                   }`}>
-                    {userRole === 'admin' ? 'AD' : 'CJ'}
+                    {roleDisplay.initials}
                   </div>
                   <div>
                     <h3 className="text-sm font-bold text-slate-900">
-                      {currentUser?.displayName || currentUser?.email || (userRole === 'admin' ? 'Administrador' : 'Cajera de turno')}
+                      {currentUser?.displayName || currentUser?.email || 'Usuario'}
                     </h3>
                     <p className="text-[11px] text-slate-500 flex items-center space-x-1">
-                      {userRole === 'admin' ? (
+                      {roleDisplay.elevated ? (
                         <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
                       ) : (
                         <User className="w-3.5 h-3.5 text-indigo-600" />
                       )}
-                      <span className={`font-semibold uppercase ${userRole === 'admin' ? 'text-emerald-700' : 'text-indigo-700'}`}>
-                        {userRole === 'admin' ? 'Administrador General' : 'Operador de Ventas'}
+                      <span className={`font-semibold uppercase ${roleDisplay.elevated ? 'text-emerald-700' : 'text-indigo-700'}`}>
+                        {roleDisplay.label}
                       </span>
                     </p>
                   </div>
@@ -137,7 +140,7 @@ export const UserWindowModal: React.FC<UserWindowModalProps> = ({ isOpen, onClos
                   Perfil asignado por la empresa
                 </label>
                 <p className="text-xs text-slate-600">
-                  {userRole === 'admin' ? 'Administrador de la empresa' : 'Operador de ventas'}
+                  {roleDisplay.label}
                 </p>
               </div>
           </>
@@ -161,7 +164,7 @@ export const UserWindowModal: React.FC<UserWindowModalProps> = ({ isOpen, onClos
               onClick={onClose}
               className="w-full py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
             >
-              Listo / Continuar en la Tienda
+              Listo / Volver a la empresa
             </button>
           </div>
         </div>
