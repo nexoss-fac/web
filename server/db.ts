@@ -705,6 +705,14 @@ export async function initDatabaseSchema() {
       await sql`ALTER TABLE health_patient_reports ADD COLUMN IF NOT EXISTS provider_title VARCHAR(180),
         ADD COLUMN IF NOT EXISTS provider_specialty VARCHAR(180), ADD COLUMN IF NOT EXISTS provider_mpps VARCHAR(40),
         ADD COLUMN IF NOT EXISTS provider_cmeb VARCHAR(40)`;
+      await sql`ALTER TABLE health_patient_reports ADD COLUMN IF NOT EXISTS revision INTEGER NOT NULL DEFAULT 1,
+        ADD COLUMN IF NOT EXISTS revised_at TIMESTAMPTZ`;
+      await sql`CREATE TABLE IF NOT EXISTS health_patient_report_revisions (
+        report_id VARCHAR(64) NOT NULL REFERENCES health_patient_reports(id) ON DELETE RESTRICT,
+        revision INTEGER NOT NULL, title VARCHAR(240) NOT NULL, patient_visible_content TEXT NOT NULL,
+        replaced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), replaced_by VARCHAR(128) NOT NULL,
+        PRIMARY KEY (report_id, revision)
+      )`;
       await sql`ALTER TABLE health_prescriptions ADD COLUMN IF NOT EXISTS provider_title VARCHAR(180),
         ADD COLUMN IF NOT EXISTS provider_specialty VARCHAR(180), ADD COLUMN IF NOT EXISTS provider_mpps VARCHAR(40),
         ADD COLUMN IF NOT EXISTS provider_cmeb VARCHAR(40)`;

@@ -103,7 +103,7 @@ test('uses distinct printable titles for a récipe and an exam order', () => {
   assert.match(buildClinicalReportPrintHtml({ ...fixture, documentType: 'examOrder' }), /<title>Orden de exámenes/);
 });
 
-test('exam order prints patient identity before the exam and issuer; other documents keep their existing order',()=>{
+test('exam order prints patient identity before the exam and issuer; the prescription is unchanged',()=>{
  const inputs={...fixture,title:'Examen ficticio A',content:'Indicación de prueba',professionalMpps:'MPPS-ejemplo'};
  const html=buildClinicalReportPrintHtml({...inputs,documentType:'examOrder'});
  assert.ok(html.indexOf('Datos del paciente') < html.indexOf(inputs.patientName));
@@ -111,9 +111,26 @@ test('exam order prints patient identity before the exam and issuer; other docum
  assert.ok(html.indexOf(inputs.title) < html.indexOf(inputs.content));
  assert.ok(html.indexOf(inputs.content) < html.indexOf('Datos del profesional'));
  assert.ok(html.indexOf('Datos del profesional')<html.indexOf('Firma y sello'));
- for(const type of ['report','prescription'] as const){
+ for(const type of ['prescription'] as const){
   const other=buildClinicalReportPrintHtml({...inputs,documentType:type});
   assert.ok(other.indexOf(inputs.title)<other.indexOf(inputs.patientName));
   assert.ok(other.indexOf('Datos del profesional')<other.indexOf(inputs.content));
  }
+});
+
+test('report puts professional details first, formats filled sections, and uses a safe clinic footer', () => {
+  const html = buildClinicalReportPrintHtml({
+    ...fixture, title: 'Informe', companyAddress: 'Clínica <ficticia>',
+    professionalMpps: 'MPPS-PRUEBA', professionalCmeb: 'CMEB-PRUEBA',
+    content: 'Antecedentes: Primera nota.\nSegunda línea.\n\nExamen físico:\n\nPlan de tratamiento: Plan ficticio.\n\n## Control <ficticio>\nTexto libre.',
+  });
+  assert.match(html, /<h1 class="report-title">Informe<\/h1>/);
+  assert.doesNotMatch(html, /Contenido del informe|<h2>Examen físico|report-subtitle">Informe|<dt>Profesional responsable/);
+  assert.ok(html.indexOf('MPPS-PRUEBA') < html.indexOf(fixture.patientName));
+  assert.ok(html.indexOf(fixture.patientName) < html.indexOf('>Informe</h1>'));
+  assert.match(html, /<h2>Antecedentes<\/h2><p class="report-text">Primera nota\.\nSegunda línea\./);
+  assert.match(html, /<h2>Control &lt;ficticio&gt;<\/h2>/);
+  assert.ok(html.indexOf('Firma y sello') < html.indexOf('Clínica &lt;ficticia&gt;'));
+  assert.doesNotMatch(buildClinicalReportPrintHtml({ ...fixture, documentType: 'examOrder', companyAddress: 'No mostrar' }), /No mostrar/);
+  assert.doesNotMatch(buildClinicalReportPrintHtml({ ...fixture, companyAddress: ' ' }), /<footer class="report-address">/);
 });

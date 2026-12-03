@@ -84,7 +84,7 @@ const ROLE_POLICY: Record<MembershipRole, RolePolicy> = {
       { methods: ['PUT'], route: /^\/health\/professional-profile$/ },
       { methods: ['POST'], route: /^\/health\/medication-catalog$/ },
       { methods: ['PATCH'], route: /^\/health\/medication-catalog\/[^/]+\/archive$/ },
-      { methods: ['PATCH'], route: /^\/health\/patients\/[^/]+\/clinical-history$/ },
+      { methods: ['PATCH'], route: /^\/health\/patients\/[^/]+\/(?:clinical-history|reports\/[^/]+)$/ },
       { methods: 'write', route: /^\/health\/(?:patients(?:\/[^/]+\/(?:appointments|consultations|prescriptions|exam-orders|reports|aesthetic-histories))?|appointment-requests(?:\/[^/]+)?)$/ },
     ],
   },

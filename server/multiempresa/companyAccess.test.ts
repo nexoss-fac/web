@@ -162,6 +162,7 @@ test('médico solo puede operar el expediente clínico y no puede cobrar ni acce
     ['GET', '/api/company/identity'],
     ['PUT', '/api/health/professional-profile'],
     ['PATCH', '/api/health/patients/123/clinical-history'],
+    ['PATCH', '/api/health/patients/123/reports/abc'],
   ]) {
     assert.equal(run('doctor', method, url, {}, 'health').nextCalled, true, `${method} ${url}`);
   }

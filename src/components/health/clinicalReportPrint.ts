@@ -1,8 +1,10 @@
 import { companyDocumentLogoMarkup } from '../../domain/companyDocumentBrand.ts';
+import { clinicalReportHeadings } from './clinicalWorkflow.ts';
 
 export interface ClinicalReportPrintInput {
   companyName?: string;
   companyLogo?: string;
+  companyAddress?: string;
   documentType?: 'report' | 'prescription' | 'examOrder';
   professionalTitle?: string;
   professionalSpecialty?: string;
@@ -11,6 +13,7 @@ export interface ClinicalReportPrintInput {
   patientName: string;
   patientId?: string;
   date?: string;
+  revisedDate?: string;
   professional?: string;
   title?: string;
   content: string;
@@ -20,11 +23,33 @@ const escapeHtml = (input: string) => input.replace(/[&<>"']/g, (part) => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[part] ?? part
 ));
 
+const knownReportHeadings = new Set<string>(clinicalReportHeadings);
+
+function renderReportSections(content: string): string {
+  const sections: { heading?: string; lines: string[] }[] = [];
+  let current: (typeof sections)[number] = { lines: [] };
+  for (const line of content.split(/\r?\n/)) {
+    const label = line.match(/^\s*([^:]+):(.*)$/);
+    const custom = line.match(/^\s*##\s+(.+?)\s*$/);
+    if (custom || (label && knownReportHeadings.has(label[1].trim()))) {
+      sections.push(current);
+      current = { heading: custom ? custom[1] : label![1].trim(), lines: custom ? [] : [label![2].trimStart()] };
+    } else current.lines.push(line);
+  }
+  sections.push(current);
+  return sections.map(({ heading, lines }) => {
+    const body = lines.join('\n').trim();
+    if (!body) return '';
+    const paragraph = `<p class="report-text">${escapeHtml(body)}</p>`;
+    return heading ? `<section class="report-section"><h2>${escapeHtml(heading)}</h2>${paragraph}</section>` : paragraph;
+  }).join('');
+}
+
 /** Renders only the explicitly supplied patient-facing report and its identifying fields. */
 export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): string {
   const company = input.companyName?.trim() || 'NEXOSS';
   const labels = {
-    report: { document: 'Informe clínico', body: 'Contenido del informe' },
+    report: { document: 'Informe clínico', body: '' },
     prescription: { document: 'Récipe médico', body: 'Medicamento e indicaciones' },
     examOrder: { document: 'Orden de exámenes', body: 'Examen e indicaciones' },
   };
@@ -38,11 +63,14 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
     ['CMEB', input.professionalCmeb],
   ].filter((entry): entry is [string, string] => typeof entry[1] === 'string' && Boolean(entry[1].trim()));
   const examOrder = input.documentType === 'examOrder';
+  const clinicalReport = !input.documentType || input.documentType === 'report';
+  const address = input.companyAddress?.trim();
   const fields: Array<[string, string]> = [
     ['Paciente', input.patientName.trim() || 'No indicado'],
     ['N.º de historia', input.patientId?.trim() || ''],
     ['Fecha de emisión', input.date?.trim() || ''],
-    ...(!examOrder ? [['Profesional responsable', input.professional?.trim() || ''] as [string,string]] : []),
+    ...(clinicalReport && input.revisedDate?.trim() ? [['Corregido el', input.revisedDate.trim()] as [string, string]] : []),
+    ...(!examOrder && !clinicalReport ? [['Profesional responsable', input.professional?.trim() || ''] as [string,string]] : []),
   ];
   const metadata = fields
     .filter(([, value]) => value)
@@ -54,6 +82,10 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
     ? [['Profesional responsable',input.professional.trim()],...issuer] : issuer;
   const issuerMarkup = issuerFields.length ? `<section class="issuer" aria-labelledby="datos-profesionales"><h2 id="datos-profesionales">Datos del profesional</h2><dl class="metadata">${issuerFields.map(([key,value]) => `<div><dt>${key}</dt><dd>${escapeHtml(value.trim())}</dd></div>`).join('')}</dl></section>` : '';
 
+
+  const reportCredentials = issuer.map(([name, value]) => `<span>${name}: ${escapeHtml(value.trim())}</span>`).join('');
+  const reportTitle = /^informe(?: clínico)?$/i.test(title) ? '' : title;
+  const reportBody = renderReportSections(content) || '<p>Sin contenido registrado.</p>';
 
   return `<!doctype html>
 <html lang="es">
@@ -88,12 +120,27 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
   .company, h1, dd, .report-text { overflow-wrap: anywhere; }
   .report-text { white-space: pre-wrap; margin: 0; orphans: 3; widows: 3; }
   .exam-issuer { margin-top: 18px; }
+  .report-sheet { display: flex; flex-direction: column; }
+  .report-professional { font-size: 13pt; line-height: 1.25; font-weight: 700; margin: 2px 0 4px; overflow-wrap: anywhere; }
+  .report-credentials { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 9pt; color: #3d4a60; }
+  .report-credentials span { overflow-wrap: anywhere; }
+  .report-title { text-align: center; margin: 0 0 12px; }
+  .report-subtitle { margin: -5px 0 16px; text-align: center; font-weight: 600; overflow-wrap: anywhere; }
+  .report-section { margin-top: 12px; }
+  .report-section h2 { margin-bottom: 2px; }
+  .report-text, .report-address { overflow-wrap: anywhere; }
+  .report-sheet .report-text { margin-bottom: 10px; }
+  .report-address { text-align: center; padding-top: 18px; font-size: 9pt; color: #3d4a60; white-space: pre-line; break-inside: avoid; }
+  .report-address span { display: block; border-top: 1px solid #a6b5c4; padding-top: 7px; }
   .signature { margin-top: 32px; width: min(100%, 75mm); border-top: 1px solid #64748b; padding-top: 4px; font-size: 9pt; color: #3d4a60; }
   @media screen and (max-width: 420px) { .metadata { grid-template-columns: 1fr; } }
   @media print {
     body { background: white; }
     .tools { display: none; }
     .sheet { width: auto; margin: 0; padding: 0; }
+    .report-sheet { display: block; }
+    .report-end { break-inside: avoid; }
+    .report-title { break-after: avoid; }
     .heading, .metadata > div, .signature, .issuer { break-inside: avoid; }
     h2 { break-after: avoid; }
   }
@@ -101,7 +148,26 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
 </head>
 <body>
 <div class="tools"><button id="print-report" type="button">Imprimir o guardar PDF</button></div>
-<main class="sheet">
+${clinicalReport ? `<main class="sheet report-sheet">
+  <header class="heading">
+    <div class="document-brand">
+      ${logo ? `<div class="brand-logo">${logo}</div>` : ''}
+      <div>
+        <p class="company">${escapeHtml(company)}</p>
+        ${input.professional?.trim() ? `<p class="report-professional">${escapeHtml(input.professional.trim())}</p>` : ''}
+        ${reportCredentials ? `<div class="report-credentials">${reportCredentials}</div>` : ''}
+      </div>
+    </div>
+  </header>
+  <dl class="metadata" aria-label="Datos del paciente">${metadata}</dl>
+  <h1 class="report-title">Informe</h1>
+  ${reportTitle ? `<p class="report-subtitle">${escapeHtml(reportTitle)}</p>` : ''}
+  <div>${reportBody}</div>
+  <div class="report-end">
+    <div class="signature">Firma y sello del profesional</div>
+    ${address ? `<footer class="report-address"><span>${escapeHtml(address)}</span></footer>` : ''}
+  </div>
+</main>` : `<main class="sheet">
   <header class="heading">
     <div class="document-brand">
       ${logo ? `<div class="brand-logo">${logo}</div>` : ''}
@@ -119,7 +185,7 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
   </section>
 ${examOrder && issuerMarkup ? `<div class="exam-issuer">${issuerMarkup}</div>` : ''}
   <footer class="signature">Firma y sello del profesional</footer>
-</main>
+</main>`}
 </body>
 </html>`;
 }
