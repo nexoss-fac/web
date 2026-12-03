@@ -83,6 +83,7 @@ const ROLE_POLICY: Record<MembershipRole, RolePolicy> = {
       { methods: 'read', route: /^\/health\/(?:professional-profile|dental-catalog|medication-catalog)$/ },
       { methods: 'read', route: /^\/health\/patients\/[^/]+\/(?:odontogram|dental-evaluation|(?:dental-studies|medical-attachments)(?:\/[^/]+\/file)?)$/ },
       { methods: ['POST'], route: /^\/health\/patients\/[^/]+\/(?:odontogram|dental-evaluation|dental-studies|medical-attachments)$/ },
+      { methods: ['GET', 'POST'], route: /^\/health\/patients\/[^/]+\/dental-studies\/[^/]+\/review$/ },
       { methods: ['PUT'], route: /^\/health\/professional-profile$/ },
       { methods: ['POST'], route: /^\/health\/medication-catalog$/ },
       { methods: ['PATCH'], route: /^\/health\/medication-catalog\/[^/]+\/archive$/ },
