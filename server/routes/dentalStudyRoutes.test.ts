@@ -189,7 +189,7 @@ test('private study HTTP flow keeps metadata and exact bytes scoped to tenant an
 
     const reviewUrl = origin + dentalRadiographReviewPath('patient-a', rxId);
     const assessment = { ...emptyDentalRadiographReview(), findings: 'Hallazgo ficticio revisado.', nextStep: 'Correlacionar con la consulta de prueba.' };
-    const writeReview = (revision: number, url = reviewUrl, headers = auth, fields = assessment) =>
+    const writeReview = (revision: number, url = reviewUrl, headers: Record<string, string> = auth, fields = assessment) =>
       fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ revision, assessment: fields }) });
 
     const beforeDenied = dbCalls;
