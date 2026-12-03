@@ -1,3 +1,4 @@
+import { registerMedicalAttachmentRoutes } from './server/routes/medicalAttachmentRoutes.ts';
 import { adjustNeonStock, mergeManualStockMovements, parseStockAdjustment } from './server/inventory/manualStockAdjustment.ts';
 import { getSectorSchema } from './src/domain/sectorSchema.ts';
 import { Client as CatalogPgClient } from 'pg';
@@ -1071,6 +1072,7 @@ async function startServer() {
   registerHealthRoutes(app, adminOnly);
   registerDentalOdontogramRoutes(app);
   registerDentalStudyRoutes(app, { getNeonSql, initDatabaseSchema });
+  registerMedicalAttachmentRoutes(app, { getNeonSql, initDatabaseSchema });
 
   // Contactos de clientes privados por empresa: la conexión SQL se resuelve desde
   // el contexto autenticado del tenant; nunca se usa una tabla global compartida.

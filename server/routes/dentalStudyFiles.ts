@@ -63,8 +63,8 @@ function isPdf(data: Buffer): boolean {
  * This is structural validation, not sanitization or interpretation.
  * PDFs are served as downloads only; the application never renders them.
  */
-export function sniffDentalStudyFile(data: unknown): DentalStudyMime | null {
-  if (!Buffer.isBuffer(data) || data.length === 0 || data.length > DENTAL_STUDY_MAX_BYTES) return null;
+export function sniffDentalStudyFile(data: unknown, maxBytes = DENTAL_STUDY_MAX_BYTES): DentalStudyMime | null {
+  if (!Buffer.isBuffer(data) || data.length === 0 || data.length > maxBytes) return null;
   if (isJpeg(data)) return 'image/jpeg';
   if (isPng(data)) return 'image/png';
   if (isPdf(data)) return 'application/pdf';
