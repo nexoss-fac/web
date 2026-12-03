@@ -47,7 +47,7 @@ export function DentalActaSignaturePanel({path,company,revision,currentDoctor,el
   {status?.consumed_at&&<div className="space-y-2">
    <p className="text-sm">Acta firmada. Esta copia conserva los datos y el texto originales.</p>
    <button type="button" className={button} disabled={busy} onClick={()=>run(async s=>{const r=await request<{html:string}>(url+'/document'+query,s);if(!s.aborted)setPreview(r.html);})}>Abrir copia firmada</button>
-   {preview&&<><iframe sandbox referrerPolicy="no-referrer" className="h-96 w-full border" title="Acta firmada" srcDoc={preview}/><button type="button" className={button} onClick={()=>{
+   {preview&&<><iframe sandbox="" referrerPolicy="no-referrer" className="h-96 w-full border" title="Acta firmada" srcDoc={preview}/><button type="button" className={button} onClick={()=>{
     const u=URL.createObjectURL(new Blob([preview],{type:'text/html;charset=utf-8'}));const a=document.createElement('a');a.href=u;a.download='acta-firmada.html';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);
    }}>Descargar copia imprimible</button></>}
   </div>}
