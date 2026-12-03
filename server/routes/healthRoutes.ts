@@ -1,3 +1,4 @@
+import { registerClinicBillingRoutes } from './clinicBillingRoutes.ts';
 import { parseReportRevision, reviseClinicalReport } from './clinicalReportRevision.ts';
 import { addClinicalMedication, archiveClinicalMedication, readClinicalMedicationCatalog } from './clinicalMedicationCatalog.ts';
 import { hasUnfilledPrescriptionSlots } from '../../src/domain/clinicalMedicationCatalog.ts';
@@ -44,6 +45,7 @@ async function clinicalIssuer(req: Request, res: Response, sql: Sql) {
 }
 
 export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): void {
+  registerClinicBillingRoutes(app, {getNeonSql, initDatabaseSchema});
   const clinicStaffOnly: RequestHandler = (req, res, next) => {
     const role = (req as TenantAuthenticatedRequest).tenant?.role;
     if (!['owner', 'admin', 'doctor'].includes(String(role))) return res.status(403).json({ error: 'Tu rol no permite acceder al expediente clínico.' });

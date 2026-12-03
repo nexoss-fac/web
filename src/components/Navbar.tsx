@@ -39,7 +39,7 @@ import { MakdLogo } from './common/MakdLogo';
 import { UserWindowModal } from './common/UserWindowModal';
 import { CompanyProfileId, CompanyProfileSelector } from './companies/CompanyProfileSelector';
 
-export type NavigationTab = 'pos' | 'health' | 'inventory' | 'layaways' | 'reports' | 'cash' | 'expenses' | 'conciliacion' | 'contabilidad' | 'inventoryReport' | 'fiscal' | 'production' | 'admin' | 'firmaContable' | 'collections';
+export type NavigationTab = 'pos' | 'clinicBilling' | 'health' | 'inventory' | 'layaways' | 'reports' | 'cash' | 'expenses' | 'conciliacion' | 'contabilidad' | 'inventoryReport' | 'fiscal' | 'production' | 'admin' | 'firmaContable' | 'collections';
 
 interface NavbarProps {
   activeTab: NavigationTab;
@@ -97,6 +97,7 @@ export const Sidebar: React.FC<{
   ];
   const healthNavGroups = [
     { id: 'health', label: 'Clínica', icon: HeartPulse, items: [{ id: 'health' as const, label: 'Salud', subtitle: 'Pacientes y atención', icon: HeartPulse, count: null }] },
+    { id: 'clinicBilling', label: 'Recepción', icon: Receipt, items: [{ id: 'clinicBilling' as const, label: 'Facturación', subtitle: 'Pendientes, cuentas y abonos', icon: Receipt, count: null }] },
     { id: 'management', label: 'Gestión empresarial', icon: Settings, items: [
       { id: 'admin' as const, label: 'Administrar empresa', subtitle: 'Invitar médico y cajera', icon: Settings, count: null },
       { id: 'contabilidad' as const, label: 'Contabilidad', icon: BookOpen, count: null },
@@ -108,7 +109,7 @@ export const Sidebar: React.FC<{
     : isHealthIndustry && companyRole === 'doctor'
     ? healthNavGroups.slice(0, 1)
     : isHealthIndustry && companyRole === 'cashier'
-      ? navGroups.slice(0, 1).map((group) => ({ ...group, items: group.items.filter((item) => item.id === 'pos') }))
+      ? [...healthNavGroups.filter(group=>group.id==='clinicBilling'), {...navGroups[0],items:navGroups[0].items.filter(item=>item.id==='pos')}]
       : isHealthIndustry ? healthNavGroups : userRole === 'cajera'
     ? navGroups.slice(0, 1).map((group) => ({ ...group, items: group.items.filter((item) => item.id === 'pos') }))
     : navGroups;
@@ -371,6 +372,7 @@ export const Header: React.FC<{
     switch (activeTab) {
       case 'pos':
         return 'Ventas';
+      case 'clinicBilling': return 'Facturación clínica';
       case 'health':
         return activeCompanyName?.trim() ? activeCompanyName.trim() + ' · Salud y bienestar' : 'Salud y bienestar';
       case 'inventory':
