@@ -22,7 +22,14 @@ test('a response for another tenant can never provide the active document logo',
   assert.equal(parseCompanyDocumentIdentity(response, 'company-a'), null);
   assert.equal(parseCompanyDocumentIdentity({ company: { logoUrl: logo } }, 'company-b'), null);
   assert.deepEqual(parseCompanyDocumentIdentity(response, 'company-b'), {
-    companyId: 'company-b', companyName: 'Marca B', logoUrl: logo,
+    companyId: 'company-b', companyName: 'Marca B', logoUrl: logo, printAddress: '',
   });
   assert.equal(parseCompanyDocumentIdentity({ company: { id: 'company-b', logoUrl: false } }, 'company-b')?.logoUrl, '');
+});
+
+test('uses only the matching clinic and prefers the main branch address', () => {
+  const company = { id: 'clinic-a', address: 'Dirección fiscal', mainBranchAddress: ' Dirección sede ' };
+  assert.equal(parseCompanyDocumentIdentity({ company }, 'clinic-b'), null);
+  assert.equal(parseCompanyDocumentIdentity({ company }, 'clinic-a')?.printAddress, 'Dirección sede');
+  assert.equal(parseCompanyDocumentIdentity({ company: { ...company, mainBranchAddress: ' ' } }, 'clinic-a')?.printAddress, 'Dirección fiscal');
 });
