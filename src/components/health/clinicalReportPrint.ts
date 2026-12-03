@@ -12,6 +12,9 @@ export interface ClinicalReportPrintInput {
   professionalCmeb?: string;
   patientName: string;
   patientId?: string;
+  patientNationalId?: string;
+  patientPhone?: string;
+  patientAge?: string;
   date?: string;
   revisedDate?: string;
   professional?: string;
@@ -24,6 +27,32 @@ const escapeHtml = (input: string) => input.replace(/[&<>"']/g, (part) => (
 ));
 
 const knownReportHeadings = new Set<string>(clinicalReportHeadings);
+
+function renderReportBody(value: string): string {
+  const blocks: string[] = [];
+  let paragraph: string[] = [];
+  let items: string[] = [];
+  let tag: 'ol' | 'ul' | undefined;
+  let firstNumber = 1;
+  const flushParagraph = () => {
+    if (paragraph.join('\n').trim()) blocks.push(`<p class="report-text">${escapeHtml(paragraph.join('\n').trim())}</p>`);
+    paragraph = [];
+  };
+  const flushList = () => {
+    if (tag && items.length) blocks.push(`<${tag} class="report-list"${tag === 'ol' && firstNumber !== 1 ? ` start="${firstNumber}"` : ''}>${items.map(item=>`<li>${escapeHtml(item)}</li>`).join('')}</${tag}>`);
+    tag = undefined; items = [];
+  };
+  for (const line of value.split('\n')) {
+    const item = line.match(/^\s*(?:[•*-]|(\d{1,3})[.)])\s+(\S.*)$/);
+    if (!item) { flushList(); paragraph.push(line); continue; }
+    flushParagraph();
+    const kind = item[1] ? 'ol' : 'ul';
+    if (tag !== kind) { flushList(); tag = kind; firstNumber = Number(item[1] || '1'); }
+    items.push(item[2]);
+  }
+  flushParagraph(); flushList();
+  return blocks.join('');
+}
 
 function renderReportSections(content: string): string {
   const sections: { heading?: string; lines: string[] }[] = [];
@@ -40,7 +69,7 @@ function renderReportSections(content: string): string {
   return sections.map(({ heading, lines }) => {
     const body = lines.join('\n').trim();
     if (!body) return '';
-    const paragraph = `<p class="report-text">${escapeHtml(body)}</p>`;
+    const paragraph = renderReportBody(body);
     return heading ? `<section class="report-section"><h2>${escapeHtml(heading)}</h2>${paragraph}</section>` : paragraph;
   }).join('');
 }
@@ -68,6 +97,7 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
   const fields: Array<[string, string]> = [
     ['Paciente', input.patientName.trim() || 'No indicado'],
     ['N.º de historia', input.patientId?.trim() || ''],
+    ...(clinicalReport ? [['Cédula / documento',input.patientNationalId?.trim() || ''], ['Teléfono',input.patientPhone?.trim() || ''], ['Edad',input.patientAge?.trim() || '']] as [string,string][] : []),
     ['Fecha de emisión', input.date?.trim() || ''],
     ...(clinicalReport && input.revisedDate?.trim() ? [['Corregido el', input.revisedDate.trim()] as [string, string]] : []),
     ...(!examOrder && !clinicalReport ? [['Profesional responsable', input.professional?.trim() || ''] as [string,string]] : []),
@@ -129,7 +159,10 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
   .report-section { margin-top: 12px; }
   .report-section h2 { margin-bottom: 2px; }
   .report-text, .report-address { overflow-wrap: anywhere; }
-  .report-sheet .report-text { margin-bottom: 10px; }
+  .report-sheet .report-text, .report-list { margin-bottom: 10px; }
+  .report-list { padding-left: 1.5em; }
+  .report-list li { overflow-wrap: anywhere; }
+  .signature-name { display: block; font-weight: 700; margin-top: 3px; overflow-wrap: anywhere; }
   .report-address { text-align: center; padding-top: 18px; font-size: 9pt; color: #3d4a60; white-space: pre-line; break-inside: avoid; }
   .report-address span { display: block; border-top: 1px solid #a6b5c4; padding-top: 7px; }
   .signature { margin-top: 32px; width: min(100%, 75mm); border-top: 1px solid #64748b; padding-top: 4px; font-size: 9pt; color: #3d4a60; }
@@ -164,7 +197,7 @@ ${clinicalReport ? `<main class="sheet report-sheet">
   ${reportTitle ? `<p class="report-subtitle">${escapeHtml(reportTitle)}</p>` : ''}
   <div>${reportBody}</div>
   <div class="report-end">
-    <div class="signature">Firma y sello del profesional</div>
+    <div class="signature">Firma y sello del profesional${input.professional?.trim() ? `<strong class="signature-name">${escapeHtml(input.professional.trim())}</strong>` : ''}</div>
     ${address ? `<footer class="report-address"><span>${escapeHtml(address)}</span></footer>` : ''}
   </div>
 </main>` : `<main class="sheet">

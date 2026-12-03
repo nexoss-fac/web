@@ -1,3 +1,4 @@
+import { ageAtIssue, describeExamMeasures, examMeasureFields, insertReportList, mergeExamMeasureLines, type ExamMeasures } from './clinicalReportEditor';
 import { MedicationCatalogSuggestions } from './MedicationCatalogSuggestions';
 import { hasUnfilledPrescriptionSlots, prescriptionDoseFormats, prescriptionFrequencyFormats } from '../../domain/clinicalMedicationCatalog';
 import { DentalOdontogramPanel } from './DentalOdontogramPanel';
@@ -87,6 +88,8 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [record, setRecord] = useState<RecordData | null>(null);
+  const [examMeasures, setExamMeasures] = useState<ExamMeasures>({});
+  const reportEditor = useRef<HTMLTextAreaElement>(null);
   const [editingReport, setEditingReport] = useState<{ id: string; revision: number; companyId: string } | null>(null);
   const [formKind, setFormKind] = useState<FormKind | null>(null);
   const [dentalRecordView, setDentalRecordView] = useState<{ patientId: string; view: 'chart' | 'studies' } | null>(null);
@@ -184,6 +187,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
   }, [loadPatients]);
   const openForm = (kind: FormKind) => {
     setEditingReport(null);
+    setExamMeasures({});
     setDictationField(null);
     if (kind !== 'patient' && (!record || record.patient.id !== selectedId)) return;
     setFormError('');
@@ -192,7 +196,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
     });
     const initial = kind === 'clinicalHistory' && record ? patientClinicalHistory(record.patient)
       : kind === 'payment' ? { currency: 'USD', status: 'paid' }
-      : kind === 'appointment' ? { durationMinutes: '30' } : {};
+      : kind === 'appointment' ? { durationMinutes: '30' } : kind === 'report' ? { title: 'Informe' } : {};
     setInitialHistory(kind === 'clinicalHistory' ? initial : {});
     setForm(initial);
     setFormKind(kind);
@@ -231,8 +235,10 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
     if (formKind === 'prescription' && hasUnfilledPrescriptionSlots(payload.dosage,payload.frequency,payload.duration,payload.instructions)) {
       setFormError('Completa o quita los espacios en blanco de las sugerencias antes de guardar el récipe.'); return;
     }
-    if (formKind === 'report' && typeof payload.content === 'string') {
-      payload.content = removeEmptyClinicalReportHeadings(payload.content);
+    if (formKind === 'report') {
+      const measures = describeExamMeasures(examMeasures);
+      if (measures.error) { setFormError(measures.error); return; }
+      payload.content = removeEmptyClinicalReportHeadings(mergeExamMeasureLines(typeof payload.content === 'string' ? payload.content : '', measures.lines));
       if (!payload.content) { setFormError('Escribe el contenido que se entregará al paciente.'); return; }
     }
     if (typeof payload.instructions === 'string') payload.instructions = removeEmptyIndicationSections(payload.instructions);
@@ -270,6 +276,9 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
       companyAddress: kind === 'reports' && matches ? brand.printAddress : undefined,
       patientName: [record.patient.first_name, record.patient.last_name].filter(Boolean).join(' '),
       patientId: record.patient.patient_number,
+      patientNationalId: kind === 'reports' ? record.patient.national_id : undefined,
+      patientPhone: kind === 'reports' ? record.patient.phone : undefined,
+      patientAge: kind === 'reports' ? ageAtIssue(record.patient.birth_date, issued) : undefined,
       date: Number.isFinite(issued.getTime()) ? issued.toLocaleDateString('es-VE') : undefined,
       revisedDate: kind === 'reports' && Number.isFinite(revised.getTime()) ? revised.toLocaleDateString('es-VE') : undefined,
       professional: item.provider_name,
@@ -365,14 +374,33 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
             {label && <legend className="px-1 text-sm font-semibold text-slate-700">{label}</legend>}
             {fields.map((field, fieldIndex) => <div key={field.key} className={field.wide ? 'sm:col-span-2' : ''}>
               <label htmlFor={modalTitleId + '-' + field.key} className="mb-1 block text-sm text-slate-700">{field.label}</label>
-              {field.wide ? <textarea id={modalTitleId + '-' + field.key} ref={field.key === 'instructions' ? indicationInput : undefined} required={field.required} rows={field.key === 'content' ? 8 : 3} value={form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />
+              {field.wide ? <textarea id={modalTitleId + '-' + field.key} ref={field.key === 'instructions' ? indicationInput : formKind === 'report' && field.key === 'content' ? reportEditor : undefined} required={field.required && !(formKind === 'report' && field.key === 'content')} rows={field.key === 'content' ? 8 : 3} value={form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />
                 : <input id={modalTitleId + '-' + field.key} autoFocus={index === 0 && fieldIndex === 0} required={field.required && !(field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind))} readOnly={field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind)} type={field.type || 'text'} value={field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind) ? professional?.fullName || '' : form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />}
               {dentalCatalog && isDoctor && formPatient?.id === selectedId && field.wide && availableDictationCharacters(field.key, form[field.key]) > 0 && (formKind === 'clinicalHistory' || formKind === 'consultation') &&
                 <div className="mt-2">
                   <button type="button" aria-expanded={dictationField === field.key} className="rounded-lg border border-teal-700 px-3 py-1.5 text-xs font-semibold text-teal-900" onClick={() => setDictationField(current => current === field.key ? null : field.key)}>Dictar: {field.label}</button>
                   {dictationField === field.key && <ClinicalDictation key={field.key} contextKey={(companyId || '') + ':' + formPatient.id + ':' + field.key} label={field.label} maxLength={availableDictationCharacters(field.key, form[field.key])} onApply={dictated => setForm(current => ({ ...current, [field.key]: [current[field.key], dictated].filter(Boolean).join('\n') }))} />}
                 </div>}
-              {formKind === 'report' && field.key === 'content' && <button type="button" onClick={() => setForm(current => ({...current, content:addClinicalReportOutline(current.content || '')}))} className="mt-2 rounded-lg border border-teal-700 px-3 py-2 text-xs font-semibold text-teal-900">Insertar secciones del informe</button>}
+              {formKind === 'report' && field.key === 'content' && <>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button type="button" onClick={() => setForm(current => ({...current, content:addClinicalReportOutline(current.content || '')}))} className="rounded-lg border border-teal-700 px-3 py-2 text-xs font-semibold text-teal-900">Insertar secciones del informe</button>
+                  {(['Viñetas', 'Numeración'] as const).map((label, index) => <button type="button" key={label} className="rounded-lg border border-teal-700 px-3 py-2 text-xs font-semibold text-teal-900" onClick={() => {
+                    const editor = reportEditor.current;
+                    if (!editor) return;
+                    const next = insertReportList(editor.value, editor.selectionStart, editor.selectionEnd, index === 1);
+                    setField('content', next.text);
+                    requestAnimationFrame(() => { editor.focus(); editor.setSelectionRange(next.cursor, next.cursor); });
+                  }}>{label}</button>)}
+                </div>
+                <fieldset className="mt-3 grid gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-2">
+                  <legend className="px-1 text-sm font-semibold">Examen físico: mediciones</legend>
+                  <p className="text-xs text-slate-600 sm:col-span-2">Registra solo los valores que mediste. Al guardar se incorporan a Examen físico. Para quitar una medida anterior, borra su línea en el texto.</p>
+                  {examMeasureFields.map(({ key, label, unit, hint }) => <label key={key} className="text-sm">
+                    {label} ({unit})<input type="text" inputMode={key === 'pani' ? 'text' : 'decimal'} maxLength={16} placeholder={hint} value={examMeasures[key] || ''}
+                      className={fieldClass} onChange={event => setExamMeasures(current => ({...current,[key]:event.target.value}))} />
+                  </label>)}
+                </fieldset>
+              </>}
               {formKind==='prescription'&&field.key==='medicationName'&&companyId&&formPatient?.id===selectedId&&
                 <MedicationCatalogSuggestions key={companyId+':'+formPatient.id} companyId={companyId} query={form.medicationName||''}
                   canEdit={isDoctor&&Boolean(professional)} onSelect={label=>setField('medicationName',label)} />}

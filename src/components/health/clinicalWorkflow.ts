@@ -54,7 +54,13 @@ export function addClinicalReportOutline(value: string): string {
 
 export function removeEmptyClinicalReportHeadings(value: string): string {
   const headings = new Set<string>(clinicalReportHeadings.map(heading => heading + ':'));
-  return value.split(/\r?\n/).filter(line => !headings.has(line.trim())).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  const lines = value.split(/\r?\n/).filter(line => !/^\s*(?:[•*-]|\d{1,3}[.)])\s*$/.test(line));
+  return lines.filter((line, i) => {
+    if (!headings.has(line.trim())) return true;
+    const next = lines.slice(i + 1).find(candidate => candidate.trim());
+    return !!next && !clinicalReportHeadings.some(heading => next.trimStart().startsWith(heading + ':'))
+      && !/^\s*##\s+/.test(next);
+  }).join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export function printableClinicalDocument(kind: 'reports' | 'prescriptions' | 'examOrders', item: Record<string, unknown>) {
