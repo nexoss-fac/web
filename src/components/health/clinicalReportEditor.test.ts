@@ -15,6 +15,7 @@ test('measurements format manual inputs with units and do not infer absent value
   assert.deepEqual(describeExamMeasures({pani:'120 / 80',fc:'81',spo2:'98',capillary:'2',weight:'60,4'}).lines,
     ['PANI: 120/80 mmHg','FC: 81 lpm','SatO₂: 98 %','Llenado capilar: 2 s','Peso: 60,4 kg']);
   assert.match(describeExamMeasures({pani:'120'}).error || '',/PANI/);
+  assert.deepEqual(describeExamMeasures({capillary:'> 4'}).lines,['Llenado capilar: >4 s']);
   const draft = 'Antecedentes: Pendiente.\n\nExamen físico:\nFC: 70 lpm\nTexto del médico.\n\nImpresión diagnóstica:\n• Hallazgo.';
   const merged = removeEmptyClinicalReportHeadings(mergeExamMeasureLines(draft,['FC: 81 lpm']));
   assert.match(merged,/Examen físico:\nFC: 81 lpm\nTexto del médico\./);

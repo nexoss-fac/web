@@ -1,4 +1,5 @@
 import { companyDocumentLogoMarkup } from '../../domain/companyDocumentBrand.ts';
+import { examMeasureFields } from './clinicalReportEditor.ts';
 import { clinicalReportHeadings } from './clinicalWorkflow.ts';
 
 export interface ClinicalReportPrintInput {
@@ -54,6 +55,23 @@ function renderReportBody(value: string): string {
   return blocks.join('');
 }
 
+function renderPhysicalExam(lines: string[]): string {
+  const readings = new Map<string,string>();
+  const notes = lines.filter(line => {
+    const field = examMeasureFields.find(({label}) => line.trimStart().startsWith(label + ':'));
+    if (!field || readings.has(field.label)) return true;
+    const value = line.trimStart().slice(field.label.length + 1).trim();
+    if (!value) return false;
+    readings.set(field.label,value);
+    return false;
+  });
+  const grid = readings.size ? `<dl class="exam-measurements">${examMeasureFields.map(({label}) => {
+    const value = readings.get(label);
+    return value ? `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>` : '';
+  }).join('')}</dl>` : '';
+  return grid + renderReportBody(notes.join('\n').trim());
+}
+
 function renderReportSections(content: string): string {
   const sections: { heading?: string; lines: string[] }[] = [];
   let current: (typeof sections)[number] = { lines: [] };
@@ -69,7 +87,7 @@ function renderReportSections(content: string): string {
   return sections.map(({ heading, lines }) => {
     const body = lines.join('\n').trim();
     if (!body) return '';
-    const paragraph = renderReportBody(body);
+    const paragraph = heading === 'Examen físico' ? renderPhysicalExam(body.split('\n')) : renderReportBody(body);
     return heading ? `<section class="report-section"><h2>${escapeHtml(heading)}</h2>${paragraph}</section>` : paragraph;
   }).join('');
 }
@@ -157,7 +175,13 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
   .report-title { text-align: center; margin: 0 0 12px; }
   .report-subtitle { margin: -5px 0 16px; text-align: center; font-weight: 600; overflow-wrap: anywhere; }
   .report-section { margin-top: 12px; }
-  .report-section h2 { margin-bottom: 2px; }
+  .report-section h2 { margin-bottom: 4px; padding-bottom: 2px; border-bottom: 1px solid #d3dde5; }
+  .exam-measurements { display: grid; grid-template-columns: repeat(auto-fit,minmax(26mm,1fr)); margin: 6px 0 10px; border: 1px solid #d3dde5; border-radius: 3px; break-inside: avoid; }
+  .exam-measurements > div { padding: 5px 6px; text-align: center; border-inline-end: 1px solid #d3dde5; }
+  .exam-measurements > div:last-child { border-inline-end: 0; }
+  .exam-measurements dt { font-weight: 600; }
+  .report-end .signature { margin-right: auto; margin-left: auto; text-align: center; }
+  .signature-specialty { display: block; font-size: 8pt; overflow-wrap: anywhere; }
   .report-text, .report-address { overflow-wrap: anywhere; }
   .report-sheet .report-text, .report-list { margin-bottom: 10px; }
   .report-list { padding-left: 1.5em; }
@@ -192,12 +216,13 @@ ${clinicalReport ? `<main class="sheet report-sheet">
       </div>
     </div>
   </header>
+  <h2>Datos del paciente</h2>
   <dl class="metadata" aria-label="Datos del paciente">${metadata}</dl>
   <h1 class="report-title">Informe</h1>
   ${reportTitle ? `<p class="report-subtitle">${escapeHtml(reportTitle)}</p>` : ''}
   <div>${reportBody}</div>
   <div class="report-end">
-    <div class="signature">Firma y sello del profesional${input.professional?.trim() ? `<strong class="signature-name">${escapeHtml(input.professional.trim())}</strong>` : ''}</div>
+    <div class="signature">Firma y sello del profesional${input.professional?.trim() ? `<strong class="signature-name">${escapeHtml(input.professional.trim())}</strong>${input.professionalSpecialty?.trim() ? `<span class="signature-specialty">${escapeHtml(input.professionalSpecialty.trim())}</span>` : ''}` : ''}</div>
     ${address ? `<footer class="report-address"><span>${escapeHtml(address)}</span></footer>` : ''}
   </div>
 </main>` : `<main class="sheet">

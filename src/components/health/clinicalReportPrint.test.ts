@@ -146,3 +146,11 @@ test('prints recorded identification, lists and the issuer name only on the repo
   const order = buildClinicalReportPrintHtml({...input,documentType:'examOrder'});
   for (const value of Object.values(extra)) assert.equal(order.includes(value),false);
 });
+
+test('the physical exam groups only recorded readings and preserves free notes', () => {
+  const html = buildClinicalReportPrintHtml({...fixture, content:'Examen físico:\nPANI: 99/60 mmHg\nLlenado capilar: >4 s\nObservación de muestra.'});
+  assert.match(html,/<dl class="exam-measurements"><div><dt>PANI<\/dt><dd>99\/60 mmHg<\/dd><\/div>/);
+  assert.match(html,/<dt>Llenado capilar<\/dt><dd>&gt;4 s<\/dd>/);
+  assert.doesNotMatch(html,/<dt>FC<\/dt>/);
+  assert.match(html,/<p class="report-text">Observación de muestra.<\/p>/);
+});

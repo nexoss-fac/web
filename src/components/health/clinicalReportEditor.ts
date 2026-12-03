@@ -15,9 +15,10 @@ export function describeExamMeasures(input: ExamMeasures) {
   for (const { key, label, unit } of examMeasureFields) {
     const value = input[key]?.trim();
     if (!value) continue;
-    const valid = key === 'pani' ? /^\d{1,3}\s*\/\s*\d{1,3}$/.test(value) : /^\d{1,4}(?:[,.]\d{1,3})?$/.test(value);
+    const valid = key === 'pani' ? /^\d{1,3}\s*\/\s*\d{1,3}$/.test(value) : key === 'capillary' ? /^(?:[<>≤≥]\s*)?\d{1,4}(?:[,.]\d{1,3})?$/.test(value)
+      : /^\d{1,4}(?:[,.]\d{1,3})?$/.test(value);
     if (!valid) return { error: 'Revisa el formato de ' + label + '.' } as const;
-    lines.push(label + ': ' + value.replace(/\s*\/\s*/g, '/') + ' ' + unit);
+    lines.push(label + ': ' + value.replace(/\s*\/\s*/g, '/').replace(/^([<>≤≥])\s+/, '$1') + ' ' + unit);
   }
   return { lines } as const;
 }
