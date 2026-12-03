@@ -1,3 +1,4 @@
+import { isClinicalProfessional, type ClinicalPrincipal } from './clinicalProfessionalAccess.ts';
 import type { NeonQueryFunction } from '@neondatabase/serverless';
 
 import { professionalProfileFields, type DoctorProfessionalProfile } from '../../src/domain/doctorProfessionalProfile.ts';
@@ -57,9 +58,9 @@ export async function saveProfessionalProfile(
 
 /** Resolve the issuer from the authenticated doctor, never from a submitted credential. */
 export async function resolveClinicalIssuer(
-  sql: ProfileSql, tenant: ProfileIdentity & { role: string }, legacyName: string,
+  sql: ProfileSql, tenant: ProfileIdentity & ClinicalPrincipal, legacyName: string,
 ): Promise<ReportIssuer | null> {
-  if (tenant.role !== 'doctor') return legacyName ? {
+  if (!isClinicalProfessional(tenant)) return legacyName ? {
     name: legacyName, professionalTitle: null, specialty: null, mpps: null, cmeb: null,
   } : null;
   const profile = await readProfessionalProfile(sql, tenant);

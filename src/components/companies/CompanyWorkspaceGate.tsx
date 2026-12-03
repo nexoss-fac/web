@@ -6,6 +6,7 @@ import { AlertCircle, Building2, LoaderCircle, LogOut, Plus, ShieldCheck } from 
 import type { FirebaseUser } from '../../lib/firebase';
 
 import { LoginPage } from '../auth/LoginPage';
+import { ClinicalAccessContext } from '../../context/ClinicalAccessContext';
 import { DoctorProfessionalProfile } from './DoctorProfessionalProfile';
 
 import { refreshCurrentFirebaseUser, resendVerificationEmail } from '../../lib/firebase';
@@ -84,6 +85,24 @@ export const CompanyWorkspaceGate: React.FC<Props> = ({ user, loading, onTenantS
   const [mode, setMode] = useState<'list' | 'register' | 'onboarding' | 'admin'>('list');
 
   const [activeCompany, setActiveCompany] = useState<Company | null>(null);
+  const [clinicalGrant, setClinicalGrant] = useState<string | null>(null);
+  const clinicalGrantKey = user?.emailVerified && activeCompany?.status === 'active'
+    && activeCompany.role === 'owner'
+    && resolveIndustryTemplate(activeCompany.industryTemplate, activeCompany.activity || '') === 'health'
+    ? user.uid + ':' + activeCompany.id : null;
+  const grantCompanyId = activeCompany?.id;
+  useEffect(() => {
+    setClinicalGrant(null);
+    if (!clinicalGrantKey || !grantCompanyId) return;
+    const controller = new AbortController();
+    void fetch('/api/health/clinical-capabilities', { headers: { 'X-Company-Id': grantCompanyId }, signal: controller.signal, cache: 'no-store' })
+      .then(async response => {
+        if (!response.ok) return;
+        const data = await response.json();
+        if (!controller.signal.aborted && data.canPractice === true) setClinicalGrant(clinicalGrantKey);
+      }).catch(() => undefined);
+    return () => controller.abort();
+  }, [clinicalGrantKey, grantCompanyId]);
 
   const [step, setStep] = useState(2);
 
@@ -242,9 +261,10 @@ export const CompanyWorkspaceGate: React.FC<Props> = ({ user, loading, onTenantS
 
   if (activeCompany?.status === 'active' && localStorage.getItem('nexoss_active_company_id') === activeCompany.id && mode === 'list') {
     const isClinicDoctor = activeCompany.role === 'doctor' && resolveIndustryTemplate(activeCompany.industryTemplate, activeCompany.activity || '') === 'health';
-    return <>{children}{isClinicDoctor && <DoctorProfessionalProfile
+    const clinicalOwner = Boolean(clinicalGrantKey && clinicalGrant === clinicalGrantKey);
+    return <ClinicalAccessContext.Provider value={clinicalOwner ? activeCompany.id : null}>{children}{(isClinicDoctor || clinicalOwner) && <DoctorProfessionalProfile
       key={user.uid + ':' + activeCompany.id} companyId={activeCompany.id}
-      companyName={activeCompany.tradeName || activeCompany.legalName} suggestedName={user.displayName} />}</>;
+      companyName={activeCompany.tradeName || activeCompany.legalName} suggestedName={user.displayName} />}</ClinicalAccessContext.Provider>;
   }
 
 

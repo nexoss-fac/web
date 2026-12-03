@@ -80,7 +80,7 @@ const ROLE_POLICY: Record<MembershipRole, RolePolicy> = {
       { methods: ['POST'], route: /^\/health\/billing\/patients\/[^/]+\/quotes$/ },
       { methods: 'read', route: /^\/company\/identity$/ },
       { methods: 'read', route: /^\/health\/(?:patients(?:\/[^/]+\/record)?|providers|appointment-requests|blog)$/ },
-      { methods: 'read', route: /^\/health\/(?:professional-profile|dental-catalog|medication-catalog)$/ },
+      { methods: 'read', route: /^\/health\/(?:professional-profile|clinical-capabilities|dental-catalog|medication-catalog)$/ },
       { methods: 'read', route: /^\/health\/patients\/[^/]+\/(?:odontogram|dental-evaluation|(?:dental-studies|medical-attachments)(?:\/[^/]+\/file)?)$/ },
       { methods: ['POST'], route: /^\/health\/patients\/[^/]+\/(?:odontogram|dental-evaluation|dental-studies|medical-attachments)$/ },
       { methods: ['PUT'], route: /^\/health\/professional-profile$/ },

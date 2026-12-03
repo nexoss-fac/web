@@ -1,3 +1,4 @@
+import { hasDentalOwnerClinicalGrant } from './clinicalProfessionalAccess.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { NeonQueryFunction } from '@neondatabase/serverless';
@@ -53,4 +54,39 @@ test('la operación manual de administración no adjudica credenciales a un terc
   });
   assert.equal(await resolveClinicalIssuer(sql, { ...identity, role: 'owner' }, ''), null);
   assert.equal(queries.length, 0);
+});
+
+const dentalOwner = {
+  companyId: '00000000-1111-4222-8333-000000000001', uid: 'verified-auth-subject',
+  platformUserId: '00000000-1111-4222-8333-000000000010',
+  role: 'owner', industryTemplate: 'health', healthSpecialty: 'dentistry',
+};
+const grant = dentalOwner.companyId + ':' + dentalOwner.platformUserId;
+
+test('la facultad clínica se limita a la propietaria verificada de esa clínica odontológica', () => {
+  assert.equal(hasDentalOwnerClinicalGrant(dentalOwner, grant), true);
+  assert.equal(hasDentalOwnerClinicalGrant(dentalOwner, ''), false);
+  assert.equal(hasDentalOwnerClinicalGrant(dentalOwner, grant + ',' + grant), false);
+  for (const change of [
+    { role: 'admin' }, { role: 'cashier' }, { role: 'collector' },
+    { companyId: '00000000-1111-4222-8333-000000000002' },
+    { platformUserId: '00000000-1111-4222-8333-000000000011' },
+    { platformUserId: undefined }, { industryTemplate: 'footwear' }, { healthSpecialty: undefined },
+  ]) assert.equal(hasDentalOwnerClinicalGrant({ ...dentalOwner, ...change }, grant), false);
+  assert.equal(dentalOwner.role, 'owner');
+});
+
+test('el permiso adicional usa solo el perfil propio, incluso si el formulario envía otro profesional', async () => {
+  const key = 'NEXOSS_DENTAL_OWNER_CLINICAL_GRANT';
+  const old = process.env[key];
+  process.env[key] = grant;
+  try {
+    const queries: { query: string; params: unknown[] }[] = [];
+    const author = await resolveClinicalIssuer(fakeSql([profile], queries), dentalOwner, 'Identidad ajena');
+    assert.equal(author?.name, profile.fullName);
+    assert.deepEqual(queries[0].params, [dentalOwner.companyId, dentalOwner.uid]);
+    assert.equal(await resolveClinicalIssuer(fakeSql([], []), dentalOwner, 'Identidad ajena'), null);
+  } finally {
+    if (old === undefined) delete process.env[key]; else process.env[key] = old;
+  }
 });

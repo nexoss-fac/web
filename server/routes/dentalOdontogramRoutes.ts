@@ -5,6 +5,7 @@ import { isDentalWorkspace } from '../../src/domain/dentalCatalog.ts';
 import { getNeonSql, initDatabaseSchema } from '../db.ts';
 import type { TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
 import type { DentalOdontogramSql } from './dentalOdontogramSchema.ts';
+import { isClinicalProfessional } from './clinicalProfessionalAccess.ts';
 import { readProfessionalProfile, validateProfessionalProfile } from './professionalProfile.ts';
 
 type DentalScope = { companyId: string; patientId: string };
@@ -62,7 +63,7 @@ export async function appendDentalOdontogram(
   return (rows[0] as DentalRevision | undefined) ?? 'conflict';
 }
 
-const isProfessional = (role: string) => role === 'doctor';
+
 const canRead = (role: string) => ['owner', 'admin', 'doctor'].includes(role);
 const validPatientId = (id: string | undefined): id is string => Boolean(id && /^[A-Za-z0-9_-]{1,64}$/.test(id));
 function queryRevision(value: unknown): number | null | undefined {
@@ -82,7 +83,7 @@ export function registerDentalOdontogramRoutes(app: Express, dependencies = {
       const patientId = req.params.patientId;
       res.set('Cache-Control', 'no-store');
       if (!tenant || !isDentalWorkspace(tenant.industryTemplate, tenant.healthSpecialty)
-          || !canRead(tenant.role) || (req.method !== 'GET' && !isProfessional(tenant.role))) {
+          || !canRead(tenant.role) || (req.method !== 'GET' && !isClinicalProfessional(tenant))) {
         return res.status(403).json({ error: 'No tienes autorización para esta operación del odontograma.' });
       }
       if (!validPatientId(patientId)) return res.status(400).json({ error: 'Identificador de paciente no válido.' });
@@ -101,7 +102,7 @@ export function registerDentalOdontogramRoutes(app: Express, dependencies = {
     if (revision === undefined || before === undefined) return res.status(400).json({ error: 'Versión no válida.' });
     const result = await readDentalOdontogram(sql, scope, revision, before);
     if (typeof result === 'string') return res.status(404).json({ error: 'No se encontró el expediente o la versión solicitada.' });
-    return res.json({ ...result, canEdit: isProfessional(tenant.role) });
+    return res.json({ ...result, canEdit: isClinicalProfessional(tenant) });
   }));
   app.post(url, route(async (req, res, sql, scope, tenant) => {
     const validated = validateDentalChartSave(req.body);

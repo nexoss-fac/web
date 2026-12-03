@@ -53,6 +53,11 @@ test('la persistencia enlaza empresa y paciente y no actualiza versiones previas
 
 const packagePath = process.env.DENTAL_ODONTOGRAM_PGLITE_MODULE;
 test('API local y PostgreSQL de prueba: guarda, reabre, aísla, controla rol y secuencia', { skip: !packagePath }, async () => {
+  const company = '00000000-1111-4222-8333-000000000001';
+  const owner = '00000000-1111-4222-8333-000000000010';
+  const envKey = 'NEXOSS_DENTAL_OWNER_CLINICAL_GRANT';
+  const previousGrant = process.env[envKey];
+  process.env[envKey] = company + ':' + owner;
   const { PGlite } = await import(packagePath!);
   const pg = new PGlite();
   const sql = (async (parts: TemplateStringsArray, ...args: unknown[]) => {
@@ -73,6 +78,7 @@ test('API local y PostgreSQL de prueba: guarda, reabre, aísla, controla rol y s
   app.use(express.json(), (req, _res, next) => {
     // Synthetic upstream tenant context for exercising the HTTP contract only.
     (req as TenantAuthenticatedRequest).tenant = {
+      platformUserId: req.get('x-test-platform-user'),
       companyId: req.get('x-test-company') || 'clinica-ficticia', uid: req.get('x-test-uid') || 'doctor-1',
       role: (req.get('x-test-role') || 'doctor') as 'doctor', industryTemplate: 'health',
       healthSpecialty: req.get('x-test-general') ? undefined : 'dentistry',
@@ -92,6 +98,15 @@ test('API local y PostgreSQL de prueba: guarda, reabre, aísla, controla rol y s
       body: data === undefined ? undefined : JSON.stringify(data),
     });
   try {
+    const scopeHeaders = { 'x-test-role': 'owner', 'x-test-company': company, 'x-test-platform-user': owner };
+    assert.equal((await (await send('segundo-paciente', undefined, scopeHeaders)).json()).canEdit, true);
+    assert.equal((await send('segundo-paciente', { revision: 0, chart: mixed }, scopeHeaders)).status, 409);
+    assert.equal((await send('segundo-paciente', { revision: 0, chart: mixed }, { ...scopeHeaders, 'x-test-platform-user': 'someone-else' })).status, 403);
+    await pg.query('INSERT INTO health_professional_profiles VALUES ($1,$2,$3,$4,$5,$6,$7)',
+      [company, 'owner-with-profile', 'Odontóloga propietaria ficticia', 'Dra.', 'Test', '123', '123']);
+    const ownerWrite = await send('segundo-paciente', { revision: 0, chart: mixed }, { ...scopeHeaders, 'x-test-uid': 'owner-with-profile' });
+    assert.equal(ownerWrite.status, 201);
+    assert.equal((await ownerWrite.json()).author, 'Odontóloga propietaria ficticia');
     const empty = await send();
     assert.equal(empty.status, 200);
     assert.equal(empty.headers.get('cache-control'), 'no-store');
@@ -139,6 +154,7 @@ test('API local y PostgreSQL de prueba: guarda, reabre, aísla, controla rol y s
     assert.deepEqual(older.history.map(entry => entry.revision), [4, 3, 2, 1]);
     assert.equal(older.nextBefore, null);
   } finally {
+    if (previousGrant === undefined) delete process.env[envKey]; else process.env[envKey] = previousGrant;
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     await pg.close();
   }

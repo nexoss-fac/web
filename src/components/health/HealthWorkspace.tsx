@@ -10,6 +10,7 @@ import { DentalStudiesPanel } from './DentalStudiesPanel';
 import { ClinicalDictation } from './ClinicalDictation';
 import { DentalCatalogPanel, type OpenDentalCatalog } from './DentalCatalogPanel';
 import type { DentalService } from '../../domain/dentalCatalog';
+import { ClinicalAccessContext } from '../../context/ClinicalAccessContext';
 import React, { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { CalendarDays, ClipboardPlus, FileText, FlaskConical, HeartPulse, Plus, Printer, Search, Stethoscope, Users, Wallet, X } from 'lucide-react';
 import { openClinicalReportPrint } from './clinicalReportPrint';
@@ -84,7 +85,10 @@ function availableDictationCharacters(field: string, existing = ''): number {
   return Math.max(0, (clinicalDictationFieldLimits[field] ?? 4000) - existing.length - (existing ? 1 : 0));
 }
 const isClinicalIssuance = (kind: FormKind | null) => kind === 'report' || kind === 'prescription' || kind === 'examOrder' || kind === 'consultation';
-export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageInventory?: boolean; companyName?: string; companyId?: string; isDoctor?: boolean }> = ({ canManagePayments = true, canManageInventory = true, companyName, companyId, isDoctor = false }) => {
+export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageInventory?: boolean; companyName?: string; companyId?: string; isDoctor?: boolean }> = ({ canManagePayments = true, canManageInventory = true, companyName, companyId, isDoctor: doctorRole = false }) => {
+  const clinicalOwnerCompany = React.useContext(ClinicalAccessContext);
+  const hasClinicalGrant = Boolean(companyId && clinicalOwnerCompany === companyId);
+  const isDoctor = doctorRole || hasClinicalGrant;
   const brand = useCompanyDocumentIdentity();
   const [professional, setProfessional] = useState<ActiveProfessional | null>(null);
   const [section, setSection] = useState<Section>('patients');
@@ -228,14 +232,14 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
       setFormError('Cambió la clínica activa. Vuelve a abrir el expediente correcto.');
       return;
     }
-    if (isDoctor && isClinicalIssuance(formKind) && !professional) {
+    if (usesProfessionalProfile(formKind) && !professional) {
       setFormError('Completa tu perfil profesional antes de emitir el documento.');
       return;
     }
     const payload: Record<string, unknown> = editingHistory
       ? Object.fromEntries(clinicalHistoryKeys.filter(key => (form[key] ?? '') !== (initialHistory[key] ?? '')).map(key => [key, form[key] ?? '']))
       : { ...form };
-    if (isDoctor && isClinicalIssuance(formKind)) delete payload.providerName;
+    if (usesProfessionalProfile(formKind)) delete payload.providerName;
     if (formKind === 'prescription' && hasUnfilledPrescriptionSlots(payload.dosage,payload.frequency,payload.duration,payload.instructions)) {
       setFormError('Completa o quita los espacios en blanco de las sugerencias antes de guardar el récipe.'); return;
     }
@@ -297,6 +301,8 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
     <button type="button" onClick={() => openReportEdit(item)}
       className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900">Editar informe</button>
   );
+  const usesProfessionalProfile = (kind: FormKind) => (isDoctor && isClinicalIssuance(kind))
+    || (hasClinicalGrant && (kind === 'clinicalHistory' || kind === 'consultation'));
   const medicationOptions = formKind === 'prescription' && formPatient?.id === record?.patient.id
     ? recentMedicationNames(record?.prescriptions || []) : [];
   const draftIndicationOptions = formKind === 'prescription' ? (['Cómo usar', 'Vía de administración', 'Precauciones', 'Cuándo contactar a la clínica', 'Seguimiento'] as const)
@@ -344,7 +350,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
         {recordLists.map(({ key, title, kind, empty }) => <section key={key}><div className="mb-2 flex items-center justify-between"><h3 className="font-semibold">{title}</h3>{kind && <button onClick={() => openForm(kind)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">Nueva entrada</button>}</div>{record[key].length === 0 ? <p className="text-sm text-slate-500">{empty}</p> : <div className="space-y-2">{record[key].map((item: any) => <article key={item.id} className="rounded-lg border border-slate-200 bg-white p-3"><strong className="text-sm">{item.title || item.medication_name || item.exam_name || item.treatment_type || item.diagnosis || item.reason || 'Registro'}</strong><p className="mt-1 whitespace-pre-wrap text-sm text-slate-600">{item.patient_visible_content || item.aftercare_recommendations || item.observations || item.instructions || item.findings || item.treatment_plan || item.symptoms || item.status || ''}</p><div className="mt-2 flex flex-wrap items-center justify-between gap-2"><small className="text-slate-600">{new Date(item.issued_at || item.ordered_at || item.consulted_at || item.starts_at || item.created_at).toLocaleString()}</small>{key === 'reports' && editReportButton(item)}{(key === 'reports' || key === 'prescriptions' || key === 'examOrders') && printableClinicalDocument(key, item).content && <button type="button" disabled={brand.loading} onClick={() => printDocument(key, item)} className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900"><Printer className="mr-1 inline h-4 w-4" />Vista de impresión</button>}</div></article>)}</div>}</section>)}
       </div>}</main>
     </div>}
-    {section === 'dental' && dentalCatalog && <DentalCatalogPanel catalog={dentalCatalog} canEdit={canManagePayments && !isDoctor} save={saveDentalCatalog} />}
+    {section === 'dental' && dentalCatalog && <DentalCatalogPanel catalog={dentalCatalog} canEdit={canManagePayments && !doctorRole} save={saveDentalCatalog} />}
     {section === 'appointments' && <RecordSection title="Citas" records={record?.appointments || []} empty="Selecciona un paciente en Pacientes para ver o registrar citas." onAdd={() => record && openForm('appointment')} />}
     {canManagePayments && section === 'payments' && <RecordSection title="Pagos" records={record?.payments || []} empty="Selecciona un paciente en Pacientes para ver o registrar pagos." onAdd={() => record && openForm('payment')} />}
     {canManageInventory && section === 'inventory' && <Suspense fallback={<p className="text-sm text-slate-500">Cargando inventario…</p>}><InventoryManager /></Suspense>}
@@ -362,7 +368,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
           <p className="mt-2"><a href="https://www.vademecum.es/ve/medicamentos" target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"
             className="font-semibold text-teal-900 underline underline-offset-2">Consultar Vademecum Venezuela</a> <span className="text-xs text-slate-600">(sitio externo, sin enviar el nombre del paciente ni lo que escribiste en el récipe)</span></p>
         </div>}
-        {isDoctor && isClinicalIssuance(formKind) && !professional && <div className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+        {usesProfessionalProfile(formKind) && !professional && <div className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
           Completa tu nombre, título, especialidad, MPPS y CMEB antes de emitir. <button type="button" className="font-semibold underline" onClick={() => window.dispatchEvent(new Event('nexoss:open-professional-profile'))}>Abrir perfil profesional</button>
         </div>}
         {formKind === 'report' && <p className="mb-4 rounded-lg bg-teal-50 p-3 text-sm text-teal-900">Escribe solo lo que se entregará al paciente. Las notas internas no se copian al informe.{editingReport && ' Al guardar se conserva la versión anterior; los PDF ya descargados no cambian.'}</p>}
@@ -384,7 +390,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
             {fields.map((field, fieldIndex) => <div key={field.key} className={field.wide ? 'sm:col-span-2' : ''}>
               <label htmlFor={modalTitleId + '-' + field.key} className="mb-1 block text-sm text-slate-700">{field.label}</label>
               {field.key === 'bloodType' ? <PatientBloodTypeSelect id={modalTitleId + '-bloodType'} value={form.bloodType || ''} onChange={value=>setField('bloodType',value)} className={fieldClass} /> : field.wide ? <textarea id={modalTitleId + '-' + field.key} ref={field.key === 'instructions' ? indicationInput : formKind === 'report' && field.key === 'content' ? reportEditor : undefined} required={field.required && !(formKind === 'report' && field.key === 'content')} rows={field.key === 'content' ? 8 : 3} value={form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />
-                : <input id={modalTitleId + '-' + field.key} autoFocus={index === 0 && fieldIndex === 0} required={field.required && !(field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind))} readOnly={field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind)} type={field.type || 'text'} value={field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind) ? professional?.fullName || '' : form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />}
+                : <input id={modalTitleId + '-' + field.key} autoFocus={index === 0 && fieldIndex === 0} required={field.required && !(field.key === 'providerName' && usesProfessionalProfile(formKind))} readOnly={field.key === 'providerName' && usesProfessionalProfile(formKind)} type={field.type || 'text'} value={field.key === 'providerName' && usesProfessionalProfile(formKind) ? professional?.fullName || '' : form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />}
               {dentalCatalog && isDoctor && formPatient?.id === selectedId && field.wide && availableDictationCharacters(field.key, form[field.key]) > 0 && (formKind === 'clinicalHistory' || formKind === 'consultation') &&
                 <div className="mt-2">
                   <button type="button" aria-expanded={dictationField === field.key} className="rounded-lg border border-teal-700 px-3 py-1.5 text-xs font-semibold text-teal-900" onClick={() => setDictationField(current => current === field.key ? null : field.key)}>Dictar: {field.label}</button>
@@ -442,7 +448,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
         </div>
         <div className="mt-5 flex flex-wrap justify-end gap-2">
           <button type="button" disabled={saving} onClick={() => setFormKind(null)} className="rounded-lg border border-slate-300 px-4 py-2">Cancelar</button>
-          <button disabled={saving || (isDoctor && isClinicalIssuance(formKind) && !professional)} className="rounded-lg bg-[#102b4c] px-4 py-2 font-semibold text-white disabled:opacity-50">{saving ? 'Guardando…' : formKind === 'report' && editingReport ? 'Guardar cambios' : 'Guardar'}</button>
+          <button disabled={saving || (usesProfessionalProfile(formKind) && !professional)} className="rounded-lg bg-[#102b4c] px-4 py-2 font-semibold text-white disabled:opacity-50">{saving ? 'Guardando…' : formKind === 'report' && editingReport ? 'Guardar cambios' : 'Guardar'}</button>
         </div>
       </form>
     </div>}

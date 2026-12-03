@@ -18,6 +18,7 @@ import { randomUUID } from 'node:crypto';
 import { getNeonSql, initDatabaseSchema } from '../db.ts';
 import type { TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
 import { updatePatientClinicalHistory, validateClinicalHistoryPatch } from './clinicalHistoryPatch.ts';
+import { isClinicalProfessional, hasDentalOwnerClinicalGrant } from './clinicalProfessionalAccess.ts';
 import { readProfessionalProfile, resolveClinicalIssuer, saveProfessionalProfile, validateProfessionalProfile } from './professionalProfile.ts';
 
 type Sql = NonNullable<ReturnType<typeof getNeonSql>>;
@@ -45,7 +46,7 @@ async function clinicalIssuer(req: Request, res: Response, sql: Sql) {
   const tenant = clinicalTenant(req);
   const issuer = await resolveClinicalIssuer(sql, tenant, text(req.body?.providerName, 180));
   if (!issuer) {
-    if (tenant.role === 'doctor') {
+    if (isClinicalProfessional(tenant)) {
       res.status(409).json({ code: 'PROFESSIONAL_PROFILE_REQUIRED', error: 'Completa tu perfil profesional (título, especialidad, MPPS y CMEB) para emitir este documento.' });
     } else {
       res.status(400).json({ error: 'Indica el profesional responsable del documento.' });
@@ -63,8 +64,9 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler, ac
     next();
   };
   const route = (handler: (req: Request, res: Response, sql: Sql) => Promise<unknown>, allowedRoles: string[] = ['owner', 'admin', 'doctor']) => [clinicStaffOnly, async (req: Request, res: Response) => {
-    const role = (req as TenantAuthenticatedRequest).tenant?.role;
-    if (!allowedRoles.includes(String(role))) return res.status(403).json({ error: 'Tu rol no permite esta operación clínica.' });
+    const tenant = clinicalTenant(req);
+    const role = tenant.role;
+    if (!allowedRoles.includes(role) && !(allowedRoles.includes('doctor') && isClinicalProfessional(tenant))) return res.status(403).json({ error: 'Tu rol no permite esta operación clínica.' });
     if (!authorizedClinic(req, res)) return;
     const sql = getNeonSql();
     if (!sql) return res.status(503).json({ error: 'La base de datos clínica no está disponible.' });
@@ -256,6 +258,12 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler, ac
     return res.json({ enabled: true, services, revision: rows[0].revision });
   }, ['owner', 'admin']));
 
+  app.get('/api/health/clinical-capabilities', clinicStaffOnly, (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    if (!authorizedClinic(req, res)) return;
+    return res.json({ canPractice: isClinicalProfessional(clinicalTenant(req)) });
+  });
+
   app.get('/api/health/professional-profile', ...route(async (req, res, sql) => {
     res.set('Cache-Control', 'no-store');
     const profile = await readProfessionalProfile(sql, clinicalTenant(req));
@@ -393,7 +401,7 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler, ac
       sql`SELECT * FROM health_aesthetic_histories WHERE patient_id = ${patientId} ORDER BY performed_at DESC LIMIT 200`,
     ]);
     return res.json({ patient: found[0], appointments, consultations, prescriptions, examOrders, reports: reports.map(({ created_by, ...report }) => ({
-      ...report, can_edit: clinicalTenant(req).role === 'doctor' && created_by === clinicalTenant(req).uid,
+      ...report, can_edit: isClinicalProfessional(clinicalTenant(req)) && created_by === clinicalTenant(req).uid,
     })), payments, aestheticHistories });
   }));
 
@@ -403,6 +411,9 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler, ac
     if (typeof patientId !== 'string' || !patientId.trim() || patientId.length > 64 || patientId.includes('\0')) {
       return res.status(400).json({ error: 'Indica un paciente válido.' });
     }
+    const tenant = clinicalTenant(req);
+    if (hasDentalOwnerClinicalGrant(tenant) && !validateProfessionalProfile(await readProfessionalProfile(sql, tenant)).ok)
+      return res.status(409).json({ code: 'PROFESSIONAL_PROFILE_REQUIRED', error: 'Completa tu perfil profesional antes de guardar la historia clínica.' });
     const patch = validateClinicalHistoryPatch(req.body);
     if (patch.valid === false) return res.status(400).json({ error: patch.error });
     const patient = await updatePatientClinicalHistory(sql, patientId, patch.values);
@@ -419,8 +430,14 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler, ac
   }));
 
   app.post('/api/health/patients/:patientId/consultations', ...route(async (req, res, sql) => {
-    const patientId = text(req.params.patientId, 64); const provider = text(req.body?.providerName, 180);
-    if (!provider) return res.status(400).json({ error: 'Indica el profesional responsable de la consulta.' });
+    const patientId = text(req.params.patientId, 64);
+    const tenant = clinicalTenant(req);
+    const isGrantedOwner = hasDentalOwnerClinicalGrant(tenant);
+    const provider = isGrantedOwner ? (await clinicalIssuer(req, res, sql))?.name : text(req.body?.providerName, 180);
+    if (!provider) {
+      if (isGrantedOwner) return;
+      return res.status(400).json({ error: 'Indica el profesional responsable de la consulta.' });
+    }
     const id = randomUUID();
     const rows = await sql`INSERT INTO health_consultations (id, patient_id, appointment_id, provider_name, reason, symptoms, findings, diagnosis, treatment_plan, internal_notes, created_by)
       VALUES (${id}, ${patientId}, ${text(req.body?.appointmentId, 64) || null}, ${provider}, ${text(req.body?.reason, 2000)}, ${text(req.body?.symptoms, 4000)}, ${text(req.body?.findings, 4000)}, ${text(req.body?.diagnosis, 4000)}, ${text(req.body?.treatmentPlan, 4000)}, ${text(req.body?.internalNotes, 6000)}, ${identity(req)}) RETURNING *`;
