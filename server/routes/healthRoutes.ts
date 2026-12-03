@@ -1,3 +1,5 @@
+import { dispatchDentalPlan, readDentalPlan, saveDentalPlan } from './dentalPlanStore.ts';
+import { normalizeDentalPlan, planRevision } from '../../src/domain/dentalPlan.ts';
 import { registerClinicBillingRoutes } from './clinicBillingRoutes.ts';
 import { appendDentalEvaluation, readDentalEvaluation } from './dentalEvaluationStore.ts';
 import { normalizeDentalEvaluation } from '../../src/domain/dentalEvaluation.ts';
@@ -87,6 +89,46 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): v
     if(!author.ok)return res.status(409).json({error:'Completa el perfil profesional antes de guardar.'});
     const record=await appendDentalEvaluation(sql,t.companyId,patientId,revision,fields,t.uid,author.profile.fullName);
     return record ? res.status(201).json({record}) : res.status(409).json({error:'La evaluación cambió o el expediente no está disponible. No se sobrescribió ningún dato.'});
+  },['doctor']));
+
+  const planRoute='/api/health/patients/:patientId/dental-plan';
+  const planAccess=(req:Request,res:Response)=>{
+    res.set('Cache-Control','private, no-store');
+    const t=clinicalTenant(req);
+    if(!isDentalWorkspace(t.industryTemplate,t.healthSpecialty)){
+      res.status(403).json({error:'El plan por etapas solo está disponible en Odontología.'});return null;
+    }
+    if(!/^[a-zA-Z0-9_-]{1,64}$/.test(req.params.patientId)){
+      res.status(400).json({error:'Expediente no válido.'});return null;
+    }
+    return t;
+  };
+  app.get(planRoute,...route(async(req,res,sql)=>{
+    const t=planAccess(req,res);if(!t)return;
+    const revision=evaluationNumber(req.query.revision),before=evaluationNumber(req.query.before);
+    if((req.query.revision!==undefined&&revision===null)||(req.query.before!==undefined&&before===null))
+      return res.status(400).json({error:'Versión no válida.'});
+    const data=await readDentalPlan(sql,t.companyId,req.params.patientId,revision,before);
+    return data?res.json(data):res.status(404).json({error:'Expediente o versión no encontrada.'});
+  }));
+  app.post(planRoute,...route(async(req,res,sql)=>{
+    const t=planAccess(req,res);if(!t)return;
+    const revision=req.body?.revision,plan=normalizeDentalPlan(req.body?.plan);
+    if(!planRevision(revision)||!plan)return res.status(400).json({error:'Revisa las etapas, los tratamientos, las fechas y los montos.'});
+    const author=validateProfessionalProfile(await readProfessionalProfile(sql,t));
+    if(!author.ok)return res.status(409).json({error:'Completa tu perfil profesional antes de guardar.'});
+    const {fullName,professionalTitle,specialty,mpps,cmeb}=author.profile;
+    const record=await saveDentalPlan(sql,t.companyId,req.params.patientId,revision,plan,t.uid,{fullName,professionalTitle,specialty,mpps,cmeb});
+    return record?res.status(201).json({record}):res.status(409).json({error:'El plan cambió o se intentó modificar un precio o un concepto ya enviado. No se sobrescribió nada.'});
+  },['doctor']));
+  app.post(planRoute+'/dispatch',...route(async(req,res,sql)=>{
+    const t=planAccess(req,res);if(!t)return;
+    const revision=req.body?.revision;
+    if(!planRevision(revision)||revision===0)return res.status(400).json({error:'Guarda primero una versión del plan.'});
+    if(!validateProfessionalProfile(await readProfessionalProfile(sql,t)).ok)
+      return res.status(409).json({error:'Completa tu perfil profesional antes de enviar.'});
+    const chargeId=await dispatchDentalPlan(sql,t.companyId,req.params.patientId,revision,req.body?.ids,t.uid);
+    return chargeId?res.status(201).json({chargeId}):res.status(409).json({error:'No se envió. Verifica la versión, la vigencia, que las etapas seleccionadas estén aceptadas, tengan precio y no se hayan enviado antes.'});
   },['doctor']));
 
   app.get('/api/health/medication-catalog', ...route(async (req,res,sql) => {
