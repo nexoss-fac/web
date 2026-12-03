@@ -13,6 +13,12 @@ export function signingKey(env:NodeJS.ProcessEnv=process.env){
  const k=env.NEXOSS_DENTAL_ACTA_OTP_KEY;
  return env.NEXOSS_DENTAL_ACTA_SIGNING_ENABLED==='true'&&typeof k==='string'&&/^[0-9a-f]{64}$/i.test(k)?k:null;
 }
+export function signingCompanyIds(env:NodeJS.ProcessEnv=process.env):string[] {
+ return (env.NEXOSS_DENTAL_ACTA_COMPANY_IDS||'').split(',').map(x=>x.trim()).filter(x=>/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x));
+}
+export function companySigningKey(company:string, env:NodeJS.ProcessEnv=process.env){
+ return signingCompanyIds(env).includes(company)?signingKey(env):null;
+}
 export type ActaTrace=number[][][];
 export function validateTrace(input:unknown):ActaTrace|null{
  if(!Array.isArray(input)||!input.length||input.length>24)return null;

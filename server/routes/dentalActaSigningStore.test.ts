@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {actaHash,codeHash,credentials,signingKey,validateTrace} from './dentalActaSigningStore.ts';
+import {actaHash,codeHash,companySigningKey,credentials,signingKey,validateTrace} from './dentalActaSigningStore.ts';
 import {createActaSnapshot,renderSignedActa} from './dentalActaSnapshot.ts';
 import {blankPlan} from '../../src/domain/dentalPlan.ts';
 import {actaPublicCsp,actaPublicPage} from './dentalActaPublicPage.ts';
@@ -32,4 +32,12 @@ test('pantalla móvil aislada: requiere código, revisión y confirmación',()=>
  assert.match(actaPublicPage,/accepted:true/);
  assert.match(actaPublicCsp,/frame-ancestors 'none'/);
  assert.match(actaPublicCsp,/script-src 'sha256-/);
+});
+
+test('el piloto habilita solo las empresas configuradas y nunca habilita todas por defecto',()=>{
+ const a='11111111-1111-4111-9111-111111111111', b='22222222-2222-4222-9222-222222222222';
+ const env={NEXOSS_DENTAL_ACTA_SIGNING_ENABLED:'true',NEXOSS_DENTAL_ACTA_OTP_KEY:key};
+ assert.equal(companySigningKey(a,env),null);
+ assert.equal(companySigningKey(a,{...env,NEXOSS_DENTAL_ACTA_COMPANY_IDS:'invalid,'+a}),key);
+ assert.equal(companySigningKey(b,{...env,NEXOSS_DENTAL_ACTA_COMPANY_IDS:a}),null);
 });

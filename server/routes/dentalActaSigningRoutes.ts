@@ -1,6 +1,6 @@
 import type {Express,Request,Response} from 'express';
 import type {getNeonSql} from '../db.ts';
-import {actaCode,actaHash,actaToken,codeHash,completeActa,signingKey,unlockActa,validateTrace} from './dentalActaSigningStore.ts';
+import {actaCode,actaHash,actaToken,codeHash,companySigningKey,completeActa,signingCompanyIds,signingKey,unlockActa,validateTrace} from './dentalActaSigningStore.ts';
 import {actaPublicCsp,actaPublicPage} from './dentalActaPublicPage.ts';
 type Sql=NonNullable<ReturnType<typeof getNeonSql>>;
 export const actaCompany=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
@@ -12,7 +12,7 @@ type Access=<T>(companyId:string,work:(sql:Sql)=>Promise<T>)=>Promise<T|null>;
 export function registerDentalActaPublic(app:Express,access:Access){
  app.get('/firmar-acta',(_req,res)=>{
   privateActaHeaders(res);res.set('Content-Security-Policy',actaPublicCsp);
-  if(!signingKey())return res.status(404).type('text').send(unavailable);
+  if(!signingKey()||!signingCompanyIds().length)return res.status(404).type('text').send(unavailable);
   return res.type('html').send(actaPublicPage);
  });
  const windows=new Map<string,{end:number;count:number}>();
@@ -32,8 +32,9 @@ export function registerDentalActaPublic(app:Express,access:Access){
   return async(req:Request,res:Response)=>{
    privateActaHeaders(res);
    const {company,token,code,session,reviewDigest,trace,accepted}=req.body??{};
-   const key=signingKey(), bad=()=>res.status(404).json({error:unavailable});
-   if(!key||!req.is('application/json')||!actaCompany(company)||!actaToken(token)||Number(req.get('content-length')??0)>45000)return bad();
+   const bad=()=>res.status(404).json({error:unavailable});
+   if(!req.is('application/json')||!actaCompany(company)||!actaToken(token)||Number(req.get('content-length')??0)>45000)return bad();
+   const key=companySigningKey(company);if(!key)return bad();
    if(req.get('Sec-Fetch-Site')&&req.get('Sec-Fetch-Site')!=='same-origin')return bad();
    if(mode==='review'){
     if(!actaCode(code))return bad();

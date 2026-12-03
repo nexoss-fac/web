@@ -1,4 +1,4 @@
-import {actaStatus,credentials,issueActa,readSignedActa,revokeActa,signingKey} from './dentalActaSigningStore.ts';
+import {actaStatus,companySigningKey,credentials,issueActa,readSignedActa,revokeActa} from './dentalActaSigningStore.ts';
 import {createActaSnapshot,renderSignedActa} from './dentalActaSnapshot.ts';
 import {actaCompany,privateActaHeaders} from './dentalActaSigningRoutes.ts';
 import {signedActaCsp} from './dentalActaPublicPage.ts';
@@ -142,7 +142,7 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler, ac
   app.post(signatureRoute,...route(async(req,res,sql)=>{
     privateActaHeaders(res);
     const t=planAccess(req,res);if(!t)return;
-    const key=signingKey();
+    const key=companySigningKey(t.companyId);
     if(!key||!actaCompany(t.companyId))return res.status(503).json({error:'La firma del acta aún no está habilitada.'});
     const patient=req.params.patientId, revision=req.body?.revision, mode=req.body?.mode;
     if(!planRevision(revision)||revision===0||(mode!=='clinic'&&mode!=='remote')||req.body?.contactConfirmed!==true)
@@ -186,7 +186,7 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler, ac
     const t=planAccess(req,res);if(!t)return;
     const revision=evaluationNumber(req.query.revision);
     if(!revision)return res.status(400).json({error:'Versión no válida.'});
-    return res.json({enabled:Boolean(signingKey()&&actaCompany(t.companyId)),status:await actaStatus(sql,t.companyId,req.params.patientId,revision)});
+    return res.json({enabled:Boolean(companySigningKey(t.companyId)),status:await actaStatus(sql,t.companyId,req.params.patientId,revision)});
   }));
   app.delete(signatureRoute,...route(async(req,res,sql)=>{
     privateActaHeaders(res);

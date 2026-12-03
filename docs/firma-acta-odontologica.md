@@ -1,1 +1,3 @@
 Firma electrónica no certificada de acta de conocimiento. No incluye firma certificada, firma de la odontóloga, ni consentimiento informado. Detrás de NEXOSS_DENTAL_ACTA_SIGNING_ENABLED=true y NEXOSS_DENTAL_ACTA_OTP_KEY (64 caracteres hex aleatorios secretos), deshabilitada por defecto. El envío remoto usa la configuración del correo existente, únicamente al correo del paciente adulto que la odontóloga verificó; representantes se atienden presencialmente. El código no va en el enlace.
+
+Configura NEXOSS_DENTAL_ACTA_COMPANY_IDS con los UUID de las empresas habilitadas separados por comas. Sin una empresa explícita no se pueden emitir, abrir ni firmar enlaces nuevos. Las copias firmadas existentes se pueden consultar con el rol clínico autorizado.
