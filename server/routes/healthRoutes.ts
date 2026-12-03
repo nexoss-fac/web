@@ -1,3 +1,9 @@
+import {actaStatus,credentials,issueActa,readSignedActa,revokeActa,signingKey} from './dentalActaSigningStore.ts';
+import {createActaSnapshot,renderSignedActa} from './dentalActaSnapshot.ts';
+import {actaCompany,privateActaHeaders} from './dentalActaSigningRoutes.ts';
+import {signedActaCsp} from './dentalActaPublicPage.ts';
+import {mailConfigProblem,readMailConfig,sendMail} from '../mail/mailer.ts';
+import type {PlanVersion} from '../../src/domain/dentalPlan.ts';
 import { dispatchDentalPlan, readDentalPlan, saveDentalPlan } from './dentalPlanStore.ts';
 import { normalizeDentalPlan, planRevision } from '../../src/domain/dentalPlan.ts';
 import { registerClinicBillingRoutes } from './clinicBillingRoutes.ts';
@@ -48,7 +54,8 @@ async function clinicalIssuer(req: Request, res: Response, sql: Sql) {
   return issuer;
 }
 
-export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): void {
+type ActaBrand = {legalName:string;tradeName:string;address:string;logoUrl:string;workspace?:Record<string,unknown>};
+export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler, actaBrand: (companyId:string)=>Promise<ActaBrand|null> = async()=>null): void {
   registerClinicBillingRoutes(app, {getNeonSql, initDatabaseSchema});
   const clinicStaffOnly: RequestHandler = (req, res, next) => {
     const role = (req as TenantAuthenticatedRequest).tenant?.role;
@@ -130,6 +137,76 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): v
     const chargeId=await dispatchDentalPlan(sql,t.companyId,req.params.patientId,revision,req.body?.ids,t.uid);
     return chargeId?res.status(201).json({chargeId}):res.status(409).json({error:'No se envió. Verifica la versión, la vigencia, que las etapas seleccionadas estén aceptadas, tengan precio y no se hayan enviado antes.'});
   },['doctor']));
+
+  const signatureRoute=planRoute+'/signature';
+  app.post(signatureRoute,...route(async(req,res,sql)=>{
+    privateActaHeaders(res);
+    const t=planAccess(req,res);if(!t)return;
+    const key=signingKey();
+    if(!key||!actaCompany(t.companyId))return res.status(503).json({error:'La firma del acta aún no está habilitada.'});
+    const patient=req.params.patientId, revision=req.body?.revision, mode=req.body?.mode;
+    if(!planRevision(revision)||revision===0||(mode!=='clinic'&&mode!=='remote')||req.body?.contactConfirmed!==true)
+      return res.status(400).json({error:'Confirma la identificación presencial o el correo registrado.'});
+    const professional=validateProfessionalProfile(await readProfessionalProfile(sql,t));
+    if(!professional.ok)return res.status(409).json({error:'Completa tu perfil profesional primero.'});
+    const [row]=await sql`SELECT p.first_name,p.last_name,p.national_id,p.patient_number,p.email,p.birth_date::text AS birth_date,v.revision,v.plan,v.author,v.saved_at
+      FROM health_patients p JOIN health_dental_plan_versions v ON v.patient_id=p.id
+      WHERE p.id=${patient} AND v.company_id=${t.companyId} AND v.revision=${revision} AND v.author_id=${t.uid} LIMIT 1`;
+    if(!row)return res.status(404).json({error:'No se encontró la versión firmable de tu plan.'});
+    const version=row as PlanVersion, email=String(row.email||'').trim();
+    const signer=version.plan.signer;
+    const birth=String(row.birth_date??'').slice(0,10);
+    const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Caracas',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+    const adult=/^\d{4}-\d{2}-\d{2}$/.test(birth)&&Number(today.slice(0,4))-Number(birth.slice(0,4))-(today.slice(5)<birth.slice(5)?1:0)>=18;
+    if((signer&&(!version.plan.signerDocument||!version.plan.signerRelation))||(!signer&&!adult))
+      return res.status(400).json({error:'Completa la fecha de nacimiento o identifica al representante, con documento y vínculo.'});
+    if(!signer&&!row.national_id)return res.status(400).json({error:'Completa el documento del paciente antes de pedir la firma.'});
+    if(mode==='remote'&&(signer||!adult||!/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email)))
+      return res.status(400).json({error:'Por ahora la firma remota es para pacientes adultos con correo registrado. Para representantes, usa el QR presencial.'});
+    const mail=readMailConfig();
+    if(mode==='remote'&&mailConfigProblem(mail))return res.status(503).json({error:'La clínica aún no puede enviar códigos por correo. Usa el QR presencial.'});
+    const brand=await actaBrand(t.companyId);
+    if(!brand)return res.status(503).json({error:'No se pudo verificar la identidad de la clínica.'});
+    const snapshot=createActaSnapshot(version,{companyName:brand.tradeName||brand.legalName,logo:brand.logoUrl,address:typeof brand.workspace?.mainBranchAddress==='string'?brand.workspace.mainBranchAddress:brand.address,
+      patientName:[row.first_name,row.last_name].filter(Boolean).join(' '),historyNumber:String(row.patient_number||''),document:String(row.national_id||'')});
+    const c=credentials(key);
+    const entry=await issueActa(sql,{company:t.companyId,patient,revision,issuer:t.uid,mode,html:snapshot,digest:c.digest,secret:c.secret});
+    if(!entry)return res.status(409).json({error:'Hay un enlace vigente, la versión cambió o el acta ya se firmó. Revisa el estado antes de generar otro.'});
+    if(mode==='remote'){
+      const mailResult=await sendMail({to:email,subject:'Código de acceso de NEXOSS',text:'Tu código de un solo uso es '+c.code+'. Si no lo solicitaste, ignora este mensaje. No lo compartas.',html:'<p>Tu código de un solo uso es <strong>'+c.code+'</strong>.</p><p>Si no lo solicitaste, ignora este mensaje. No lo compartas.</p>'},mail);
+      if(!mailResult.sent){
+        await revokeActa(sql,t.companyId,patient,revision,t.uid,String(entry.id));
+        return res.status(503).json({error:'No se pudo enviar el código. El enlace se anuló.'});
+      }
+    }
+    return res.status(201).json({fragment:t.companyId+'.'+c.token,expiresAt:entry.expires_at,code:mode==='clinic'?c.code:undefined});
+  },['doctor']));
+  app.get(signatureRoute,...route(async(req,res,sql)=>{
+    privateActaHeaders(res);
+    const t=planAccess(req,res);if(!t)return;
+    const revision=evaluationNumber(req.query.revision);
+    if(!revision)return res.status(400).json({error:'Versión no válida.'});
+    return res.json({enabled:Boolean(signingKey()&&actaCompany(t.companyId)),status:await actaStatus(sql,t.companyId,req.params.patientId,revision)});
+  }));
+  app.delete(signatureRoute,...route(async(req,res,sql)=>{
+    privateActaHeaders(res);
+    const t=planAccess(req,res);if(!t)return;
+    const revision=evaluationNumber(req.query.revision);
+    if(!revision)return res.status(400).json({error:'Versión no válida.'});
+    const revoked=await revokeActa(sql,t.companyId,req.params.patientId,revision,t.uid);
+    return revoked?res.json({revoked:true}):res.status(409).json({error:'El enlace ya no está abierto o no te pertenece.'});
+  },['doctor']));
+  app.get(signatureRoute+'/document',...route(async(req,res,sql)=>{
+    privateActaHeaders(res);
+    const t=planAccess(req,res);if(!t)return;
+    const revision=evaluationNumber(req.query.revision);
+    if(!revision)return res.status(400).json({error:'Versión no válida.'});
+    const row=await readSignedActa(sql,t.companyId,req.params.patientId,revision);
+    const html=row&&renderSignedActa(row.review_html,row.review_digest,row.signature,row.consumed_at,row.mode);
+    if(!html)return res.status(404).json({error:'No hay acta firmada disponible para esta versión.'});
+    res.set('Content-Security-Policy',signedActaCsp);
+    return res.json({html});
+  }));
 
   app.get('/api/health/medication-catalog', ...route(async (req,res,sql) => {
     res.set('Cache-Control','private, no-store');

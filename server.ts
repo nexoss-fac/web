@@ -1,3 +1,4 @@
+import { registerDentalActaPublic } from './server/routes/dentalActaSigningRoutes.ts';
 import { registerMedicalAttachmentRoutes } from './server/routes/medicalAttachmentRoutes.ts';
 import { adjustNeonStock, mergeManualStockMovements, parseStockAdjustment } from './server/inventory/manualStockAdjustment.ts';
 import { getSectorSchema } from './src/domain/sectorSchema.ts';
@@ -551,6 +552,21 @@ async function startServer() {
     }),
   });
 
+  registerDentalActaPublic(app, async (companyId, work) => {
+    if (!usePostgresControlPlane()) return null;
+    try {
+      const tenant = await getPostgresControlPlane().findPublicBoardTenant(companyId);
+      if (!tenant || tenant.companyId !== companyId) return null;
+      const identity = await getPostgresControlPlane().getCompanyIdentity(companyId);
+      if(identity?.workspace?.healthSpecialty !== 'dentistry' || identity.workspace.industryTemplate !== 'health') return null;
+      const connectionString = await new LocalEnvironmentTenantSecretProvider().getConnectionString(tenant.secretReference,tenant.encryptedConnectionSecret);
+      return await tenantStorageContext.run({companyId, uid:'public-acta',role:'auditor',industryTemplate:'health',healthSpecialty:'dentistry',connectionString},async()=>{
+        const sql=getNeonSql();
+        return sql ? work(sql) : null;
+      });
+    } catch { return null; }
+  });
+
   // Salud permanece pública. Todas las rutas API operativas declaradas debajo
   // requieren un token Firebase verificado por el servidor.
   app.use('/api', requireFirebaseAuth);
@@ -1069,7 +1085,7 @@ async function startServer() {
   const adminOnly = requireTenantRole('owner', 'admin');
   const pushDeviceAccess = requireTenantRole('owner', 'admin', 'collector');
   registerSharedContactsRoutes(app);
-  registerHealthRoutes(app, adminOnly);
+  registerHealthRoutes(app, adminOnly, async companyId => usePostgresControlPlane() ? getPostgresControlPlane().getCompanyIdentity(companyId) : null);
   registerDentalOdontogramRoutes(app);
   registerDentalStudyRoutes(app, { getNeonSql, initDatabaseSchema });
   registerMedicalAttachmentRoutes(app, { getNeonSql, initDatabaseSchema });

@@ -1,3 +1,4 @@
+import {DentalActaSignaturePanel} from './DentalActaSignaturePanel';
 import {useEffect,useRef,useState} from 'react';
 import {clinicCurrencies,clinicMinorUnits,clinicMoney} from '../../domain/clinicBilling';
 import {blankPlan,caracasDay,DENTAL_PLAN_LIMIT,dentalPlanPath,dentalPlanStatuses,normalizeDentalPlan,planCharge,planTotal,type DentalPlan,type Dispatch,type PlanRow,type PlanVersion} from '../../domain/dentalPlan';
@@ -126,6 +127,7 @@ export function DentalPlanPanel({companyId,patientId,isDoctor,services,print,bra
      <p>Recepción recibirá {selected.lines.length} concepto(s) por {clinicMoney(selected.total,shown.currency)}. Esto no emite una factura.</p>
      <div className="mt-2 flex gap-2"><button className={action} type="button" disabled={!canEdit} onClick={dispatch}>Confirmar envío</button><button className={action} type="button" disabled={busy} onClick={()=>setConfirmSend(false)}>Cancelar</button></div>
    </div>}
+   {saved&&<DentalActaSignaturePanel key={companyId+'/'+patientId+'/'+saved.revision} path={path} company={companyId} revision={saved.revision} currentDoctor={isDoctor} eligible={!historical&&!changed}/>}
    {!!data.history.length&&<details><summary className="cursor-pointer text-sm font-semibold">Historial de versiones</summary><ul className="space-y-1 pt-2">
     {data.history.map(h=><li key={h.revision}><button className={action} type="button" disabled={busy} onClick={()=>run(async s=>{const result=await request<PlanEnvelope>(path+'?revision='+h.revision,s);if(!s.aborted){setHistorical(result.record);setConfirmSend(false);}})}>Versión {h.revision} · {new Date(h.saved_at).toLocaleString('es-VE',{timeZone:'America/Caracas'})} · {h.author_name}</button></li>)}
    </ul>{data.nextBefore&&<button className={action} type="button" disabled={busy} onClick={()=>run(async s=>{const result=await request<PlanEnvelope>(path+'?before='+data.nextBefore,s);if(!s.aborted)setData({...data,history:[...data.history,...result.history],nextBefore:result.nextBefore});})}>Ver versiones anteriores</button>}</details>}

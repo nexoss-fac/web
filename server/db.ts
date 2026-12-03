@@ -1,3 +1,4 @@
+import { initializeDentalActaSigning } from './routes/dentalActaSigningStore.ts';
 import { initializeDentalPlan } from './routes/dentalPlanStore.ts';
 import { initializeClinicBilling } from './routes/clinicBillingRoutes.ts';
 import { initializeDentalEvaluation } from './routes/dentalEvaluationStore.ts';
@@ -804,6 +805,7 @@ export async function initDatabaseSchema() {
         await initDentalOdontogramSchema(sql);
         await initializeDentalEvaluation(sql);
         await initializeDentalPlan(sql);
+        await initializeDentalActaSigning(sql);
         await initializeDentalStudySchema(sql);
       }
     }

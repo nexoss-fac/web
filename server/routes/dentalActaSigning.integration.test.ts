@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {randomUUID} from 'node:crypto';
+import {Pool} from 'pg';
+import {initializeDentalPlan,saveDentalPlan} from './dentalPlanStore.ts';
+import {initializeDentalActaSigning,actaHash,codeHash,completeActa,credentials,issueActa,revokeActa,readSignedActa,unlockActa} from './dentalActaSigningStore.ts';
+import {blankPlan} from '../../src/domain/dentalPlan.ts';
+const connectionString=process.env.CONTROL_PLANE_TEST_DATABASE_URL?.trim();
+const secretKey='35'.repeat(32);
+const author={fullName:'Dra. Ficticia',professionalTitle:'Odontóloga',specialty:'Odontología',mpps:'TEST',cmeb:'TEST'};
+const trace=[[[10,20],[120,180],[220,160],[320,235],[420,135]]];
+test('acta por QR y remota: un solo acceso y firma, expiración, separación y versión inmutable',{skip:!connectionString},async()=>{
+ const schema='acta_'+randomUUID().replaceAll('-','');
+ const admin=new Pool({connectionString,max:1,connectionTimeoutMillis:5000});
+ const pool=new Pool({connectionString,max:4,connectionTimeoutMillis:5000,options:'-c search_path='+schema});
+ const sql=(async (pieces:TemplateStringsArray,...params:unknown[])=>{
+  const query=pieces.reduce((t,p,i)=>t+(i?'$'+i:'')+p,'');
+  return (await pool.query(query,params)).rows;
+ }) as unknown as Parameters<typeof initializeDentalActaSigning>[0];
+ const company='clinicaA',patient='paciente1',issuer='doctor1',html='<p>Documento ficticio fijado.</p>';
+ try{
+  await admin.query('CREATE SCHEMA '+schema);
+  await pool.query("CREATE TABLE health_patients(id varchar(64) PRIMARY KEY); INSERT INTO health_patients VALUES('paciente1'),('paciente2')");
+  await initializeDentalPlan(sql);await initializeDentalActaSigning(sql);await initializeDentalActaSigning(sql);
+  const plan=blankPlan();
+  assert.ok(await saveDentalPlan(sql,company,patient,0,plan,issuer,author));
+  const qr=credentials(secretKey);
+  const input={company,patient,revision:1,issuer,mode:'clinic' as const,html,digest:qr.digest,secret:qr.secret};
+  assert.ok(await issueActa(sql,input));
+  assert.equal(await issueActa(sql,{...input,issuer:'doctor2'}),null);
+  assert.equal(await issueActa(sql,input),null);
+  assert.equal(await unlockActa(sql,'clinicaB',qr.digest,qr.secret),null);
+  assert.equal(await unlockActa(sql,company,qr.digest,codeHash(secretKey,qr.token,qr.code==='111111'?'222222':'111111')),null);
+  const [a,b]=await Promise.all([unlockActa(sql,company,qr.digest,qr.secret),unlockActa(sql,company,qr.digest,qr.secret)]);
+  assert.equal([a,b].filter(Boolean).length,1);
+  const session=a??b;
+  assert.equal(session?.html,html);
+  assert.ok(session);
+  assert.equal(await completeActa(sql,company,qr.digest,session.session,'0'.repeat(64),trace),null);
+  const [first,second]=await Promise.all([completeActa(sql,company,qr.digest,session.session,session.digest,trace),completeActa(sql,company,qr.digest,session.session,session.digest,trace)]);
+  assert.equal([first,second].filter(Boolean).length,1);
+  assert.equal(await unlockActa(sql,company,qr.digest,qr.secret),null);
+  assert.equal(await readSignedActa(sql,'clinicaB',patient,1),null);
+  assert.equal(await readSignedActa(sql,company,'paciente2',1),null);
+  assert.equal((await readSignedActa(sql,company,patient,1))?.review_digest,actaHash(html));
+  assert.ok(await saveDentalPlan(sql,company,patient,1,plan,issuer,author));
+  const remote=credentials(secretKey);
+  const secondInput={...input,mode:'remote' as const,digest:remote.digest,secret:remote.secret,revision:2};
+  assert.ok(await issueActa(sql,secondInput));
+  assert.equal(await revokeActa(sql,company,patient,2,'doctor2'),false);
+  const opened=await unlockActa(sql,company,remote.digest,remote.secret);assert.ok(opened);
+  assert.ok(await saveDentalPlan(sql,company,patient,2,plan,issuer,author));
+  assert.equal(await completeActa(sql,company,remote.digest,opened.session,opened.digest,trace),null);
+  assert.equal((await readSignedActa(sql,company,patient,1))?.review_html,html);
+  const expired=credentials(secretKey);
+  assert.ok(await issueActa(sql,{...secondInput,revision:3,digest:expired.digest,secret:expired.secret}));
+  await pool.query("UPDATE health_dental_acta_signing SET expires_at=now()-interval '1 second' WHERE revision=3");
+  assert.equal(await unlockActa(sql,company,expired.digest,expired.secret),null);
+  const again=credentials(secretKey);
+  assert.ok(await issueActa(sql,{...secondInput,revision:3,digest:again.digest,secret:again.secret}));
+  const last=await unlockActa(sql,company,again.digest,again.secret);assert.ok(last);
+  assert.ok(await completeActa(sql,company,again.digest,last.session,last.digest,trace));
+ }finally{
+  await pool.end();await admin.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');await admin.end();
+ }
+});
