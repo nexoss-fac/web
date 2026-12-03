@@ -129,9 +129,21 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): v
   app.post('/api/health/patients', ...route(async (req, res, sql) => {
     const firstName = text(req.body?.firstName, 120); const lastName = text(req.body?.lastName, 120);
     if (!firstName || !lastName) return res.status(400).json({ error: 'Nombre y apellido del paciente son obligatorios.' });
-    const id = randomUUID(); const patientNumber = `HC-${id.slice(0, 8).toUpperCase()}`;
-    const result = await sql`INSERT INTO health_patients (id, patient_number, first_name, last_name, birth_date, phone, email, address, emergency_contact_name, emergency_contact_phone, general_clinical_info, allergies, national_id, occupation, gender, blood_type, personal_history, chronic_conditions, surgical_history, smoking_habits, current_medications, family_history, created_by)
-      VALUES (${id}, ${patientNumber}, ${firstName}, ${lastName}, ${text(req.body?.birthDate, 10) || null}, ${text(req.body?.phone, 40)}, ${text(req.body?.email, 180)}, ${text(req.body?.address, 1000)}, ${text(req.body?.emergencyContactName, 180)}, ${text(req.body?.emergencyContactPhone, 40)}, ${text(req.body?.generalClinicalInfo, 4000)}, ${text(req.body?.allergies, 2000)}, ${text(req.body?.nationalId, 40)}, ${text(req.body?.occupation, 180)}, ${text(req.body?.gender, 40)}, ${text(req.body?.bloodType, 12)}, ${text(req.body?.personalHistory, 4000)}, ${text(req.body?.chronicConditions, 4000)}, ${text(req.body?.surgicalHistory, 4000)}, ${text(req.body?.smokingHabits, 1000)}, ${text(req.body?.currentMedications, 4000)}, ${text(req.body?.familyHistory, 4000)}, ${identity(req)}) RETURNING id, patient_number, first_name, last_name, national_id, birth_date, phone, email`;
+    const id = randomUUID();
+    const company = clinicalTenant(req).companyId;
+    // Keep any legacy numeric histories (including unprefixed imports), but do not
+    // treat the former exactly eight-character UUID prefix as a legacy sequence.
+    const result = await sql`WITH established AS (
+      SELECT coalesce(max(substring(patient_number from '^(?:HC-)?([0-9]{1,7})$')::integer),0) AS last_number FROM health_patients
+    ), reserved AS (
+      INSERT INTO health_patient_number_counters (company_id,last_number) SELECT ${company}, established.last_number+1 FROM established
+      ON CONFLICT (company_id) DO UPDATE
+        SET last_number=greatest(health_patient_number_counters.last_number+1, EXCLUDED.last_number)
+      RETURNING last_number
+    )
+
+    INSERT INTO health_patients (id, patient_number, first_name, last_name, birth_date, phone, email, address, emergency_contact_name, emergency_contact_phone, general_clinical_info, allergies, national_id, occupation, gender, blood_type, personal_history, chronic_conditions, surgical_history, smoking_habits, current_medications, family_history, created_by)
+      SELECT ${id}, 'HC-'||lpad(last_number::text,greatest(5,length(last_number::text)),'0'), ${firstName}, ${lastName}, ${text(req.body?.birthDate, 10) || null}::date, ${text(req.body?.phone, 40)}, ${text(req.body?.email, 180)}, ${text(req.body?.address, 1000)}, ${text(req.body?.emergencyContactName, 180)}, ${text(req.body?.emergencyContactPhone, 40)}, ${text(req.body?.generalClinicalInfo, 4000)}, ${text(req.body?.allergies, 2000)}, ${text(req.body?.nationalId, 40)}, ${text(req.body?.occupation, 180)}, ${text(req.body?.gender, 40)}, ${text(req.body?.bloodType, 12)}, ${text(req.body?.personalHistory, 4000)}, ${text(req.body?.chronicConditions, 4000)}, ${text(req.body?.surgicalHistory, 4000)}, ${text(req.body?.smokingHabits, 1000)}, ${text(req.body?.currentMedications, 4000)}, ${text(req.body?.familyHistory, 4000)}, ${identity(req)} FROM reserved RETURNING id, patient_number, first_name, last_name, national_id, birth_date, phone, email`;
     return res.status(201).json({ patient: result[0] });
   }));
 
