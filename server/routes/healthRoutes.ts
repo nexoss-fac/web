@@ -1,3 +1,5 @@
+import { appendDentalEvaluation, readDentalEvaluation } from './dentalEvaluationStore.ts';
+import { normalizeDentalEvaluation } from '../../src/domain/dentalEvaluation.ts';
 import { parseReportRevision, reviseClinicalReport } from './clinicalReportRevision.ts';
 import { addClinicalMedication, archiveClinicalMedication, readClinicalMedicationCatalog } from './clinicalMedicationCatalog.ts';
 import { hasUnfilledPrescriptionSlots } from '../../src/domain/clinicalMedicationCatalog.ts';
@@ -58,6 +60,32 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler): v
     try { await initDatabaseSchema(); await handler(req, res, sql); }
     catch { return res.status(503).json({ error: 'No se pudo procesar la información clínica.' }); }
   }] as const;
+
+  const dentalEvaluationRoute = '/api/health/patients/:patientId/dental-evaluation';
+  const evaluationNumber = (input: unknown) => typeof input==='string' && /^[1-9][0-9]{0,8}$/.test(input) ? Number(input) : null;
+  app.get(dentalEvaluationRoute,...route(async(req,res,sql)=>{
+    res.set('Cache-Control','private, no-store');
+    const t=clinicalTenant(req);
+    if(!isDentalWorkspace(t.industryTemplate,t.healthSpecialty))return res.status(403).json({error:'Evaluación odontológica no disponible para esta empresa.'});
+    const {patientId}=req.params, revision=evaluationNumber(req.query.revision), before=evaluationNumber(req.query.before);
+    if(!/^[a-zA-Z0-9_-]{1,64}$/.test(patientId)||(req.query.revision!==undefined&&revision===null)||(req.query.before!==undefined&&before===null))
+      return res.status(400).json({error:'Revisa el expediente o la versión solicitada.'});
+    const data=await readDentalEvaluation(sql,t.companyId,patientId,revision,before);
+    return data ? res.json(data) : res.status(404).json({error:'Expediente o versión no encontrada.'});
+  }));
+  app.post(dentalEvaluationRoute,...route(async(req,res,sql)=>{
+    res.set('Cache-Control','private, no-store');
+    const t=clinicalTenant(req);
+    if(!isDentalWorkspace(t.industryTemplate,t.healthSpecialty))return res.status(403).json({error:'Evaluación odontológica no disponible para esta empresa.'});
+    const {patientId}=req.params, revision=req.body?.revision, fields=normalizeDentalEvaluation(req.body?.fields);
+    if(!/^[a-zA-Z0-9_-]{1,64}$/.test(patientId)||!Number.isInteger(revision)||revision<0||revision>=999999999||!fields)
+      return res.status(400).json({error:'Completa al menos un apartado de la evaluación.'});
+    const profile=await readProfessionalProfile(sql,t);
+    const author=validateProfessionalProfile(profile);
+    if(!author.ok)return res.status(409).json({error:'Completa el perfil profesional antes de guardar.'});
+    const record=await appendDentalEvaluation(sql,t.companyId,patientId,revision,fields,t.uid,author.profile.fullName);
+    return record ? res.status(201).json({record}) : res.status(409).json({error:'La evaluación cambió o el expediente no está disponible. No se sobrescribió ningún dato.'});
+  },['doctor']));
 
   app.get('/api/health/medication-catalog', ...route(async (req,res,sql) => {
     res.set('Cache-Control','private, no-store');

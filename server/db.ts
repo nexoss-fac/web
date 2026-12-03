@@ -1,3 +1,4 @@
+import { initializeDentalEvaluation } from './routes/dentalEvaluationStore.ts';
 import { initializeMedicalAttachmentSchema } from './routes/medicalAttachmentRoutes.ts';
 import { initializeClinicalMedicationCatalog } from './routes/clinicalMedicationCatalog.ts';
 import { initDentalOdontogramSchema } from './routes/dentalOdontogramSchema.ts';
@@ -794,6 +795,7 @@ export async function initDatabaseSchema() {
       await initializeMedicalAttachmentSchema(sql);
       if (tenant.healthSpecialty === 'dentistry') {
         await initDentalOdontogramSchema(sql);
+        await initializeDentalEvaluation(sql);
         await initializeDentalStudySchema(sql);
       }
     }

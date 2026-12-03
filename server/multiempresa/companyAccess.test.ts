@@ -214,3 +214,11 @@ test('permite a odontología rutas clínicas específicas sin dar acceso a caja 
   assert.equal(run('doctor', 'DELETE', '/api/health/patients/123/dental-studies/456/file', {}, 'health').status, 403);
   assert.equal(run('doctor', 'POST', '/api/health/patients/123/dental-studies/456/file', {}, 'health').status, 403);
 });
+
+test('evaluación dental no abre el expediente a caja ni a empresas no clínicas',()=>{
+ const route='/api/health/patients/test/dental-evaluation';
+ assert.equal(run('doctor','GET',route,{},'health').nextCalled,true);
+ assert.equal(run('doctor','POST',route,{},'health').nextCalled,true);
+ assert.equal(run('cashier','GET',route,{},'health').nextCalled,false);
+ assert.equal(run('doctor','POST',route,{},'footwear').nextCalled,false);
+});
