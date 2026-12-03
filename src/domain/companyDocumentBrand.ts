@@ -19,8 +19,8 @@ export function companyDocumentLogoMarkup(logoUrl: unknown): string {
   return `<img class="company-document-logo" src="${safe}" alt="Logo de la empresa" referrerpolicy="no-referrer" style="display:block;max-width:100px;max-height:56px;width:auto;height:auto;object-fit:contain;margin:0 0 8px">`;
 }
 
-export type CompanyDocumentIdentity = { companyId: string; companyName: string; logoUrl: string };
-type IdentityEnvelope = { company?: { id?: unknown; legalName?: unknown; tradeName?: unknown; logoUrl?: unknown } };
+export type CompanyDocumentIdentity = { companyId: string; companyName: string; logoUrl: string; printAddress: string };
+type IdentityEnvelope = { company?: { id?: unknown; legalName?: unknown; tradeName?: unknown; logoUrl?: unknown; address?: unknown; mainBranchAddress?: unknown } };
 
 export function parseCompanyDocumentIdentity(value: unknown, expectedCompanyId: string): CompanyDocumentIdentity | null {
   if (!value || typeof value !== 'object' || !expectedCompanyId) return null;
@@ -30,6 +30,7 @@ export function parseCompanyDocumentIdentity(value: unknown, expectedCompanyId: 
   return {
     companyId: expectedCompanyId,
     companyName: text(profile.tradeName) || text(profile.legalName),
+    printAddress: text(profile.mainBranchAddress) || text(profile.address),
     logoUrl: normalizeCompanyDocumentLogo(profile.logoUrl),
   };
 }

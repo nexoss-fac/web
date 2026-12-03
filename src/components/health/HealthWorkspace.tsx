@@ -1,3 +1,4 @@
+import { ageAtIssue, describeExamMeasures, examMeasureFields, insertReportList, mergeExamMeasureLines, type ExamMeasures } from './clinicalReportEditor';
 import { MedicationCatalogSuggestions } from './MedicationCatalogSuggestions';
 import { hasUnfilledPrescriptionSlots, prescriptionDoseFormats, prescriptionFrequencyFormats } from '../../domain/clinicalMedicationCatalog';
 import { DentalOdontogramPanel } from './DentalOdontogramPanel';
@@ -87,6 +88,9 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [record, setRecord] = useState<RecordData | null>(null);
+  const [examMeasures, setExamMeasures] = useState<ExamMeasures>({});
+  const reportEditor = useRef<HTMLTextAreaElement>(null);
+  const [editingReport, setEditingReport] = useState<{ id: string; revision: number; companyId: string } | null>(null);
   const [formKind, setFormKind] = useState<FormKind | null>(null);
   const [dentalRecordView, setDentalRecordView] = useState<{ patientId: string; view: 'chart' | 'studies' } | null>(null);
   const [dictationField, setDictationField] = useState<string | null>(null);
@@ -182,6 +186,8 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
     return () => { recordRequest.current?.abort(); };
   }, [loadPatients]);
   const openForm = (kind: FormKind) => {
+    setEditingReport(null);
+    setExamMeasures({});
     setDictationField(null);
     if (kind !== 'patient' && (!record || record.patient.id !== selectedId)) return;
     setFormError('');
@@ -190,10 +196,19 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
     });
     const initial = kind === 'clinicalHistory' && record ? patientClinicalHistory(record.patient)
       : kind === 'payment' ? { currency: 'USD', status: 'paid' }
-      : kind === 'appointment' ? { durationMinutes: '30' } : {};
+      : kind === 'appointment' ? { durationMinutes: '30' } : kind === 'report' ? { title: 'Informe' } : {};
     setInitialHistory(kind === 'clinicalHistory' ? initial : {});
     setForm(initial);
     setFormKind(kind);
+  };
+  const canEditReport = (item: Record<string, any>) => isDoctor && item.can_edit === true
+    && typeof item.id === 'string' && Number.isInteger(item.revision);
+  const openReportEdit = (item: Record<string, any>) => {
+    const tenantId = headers()['x-company-id'];
+    if (!canEditReport(item) || !tenantId || item.patient_id !== selectedId || record?.patient.id !== selectedId) return;
+    openForm('report');
+    setEditingReport({ id: item.id, revision: item.revision, companyId: tenantId });
+    setForm({ title: item.title, content: item.patient_visible_content });
   };
   const setField = (key: string, value: string) => setForm(current => ({ ...current, [key]: value }));
   const saveForm = async (event: React.FormEvent) => {
@@ -204,6 +219,11 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
     }
     const patientForm = formKind === 'patient';
     const editingHistory = formKind === 'clinicalHistory';
+    const reportEdit = formKind === 'report' ? editingReport : null;
+    if (reportEdit && reportEdit.companyId !== headers()['x-company-id']) {
+      setFormError('Cambió la clínica activa. Vuelve a abrir el expediente correcto.');
+      return;
+    }
     if (isDoctor && isClinicalIssuance(formKind) && !professional) {
       setFormError('Completa tu perfil profesional antes de emitir el documento.');
       return;
@@ -215,8 +235,10 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
     if (formKind === 'prescription' && hasUnfilledPrescriptionSlots(payload.dosage,payload.frequency,payload.duration,payload.instructions)) {
       setFormError('Completa o quita los espacios en blanco de las sugerencias antes de guardar el récipe.'); return;
     }
-    if (formKind === 'report' && typeof payload.content === 'string') {
-      payload.content = removeEmptyClinicalReportHeadings(payload.content);
+    if (formKind === 'report') {
+      const measures = describeExamMeasures(examMeasures);
+      if (measures.error) { setFormError(measures.error); return; }
+      payload.content = removeEmptyClinicalReportHeadings(mergeExamMeasureLines(typeof payload.content === 'string' ? payload.content : '', measures.lines));
       if (!payload.content) { setFormError('Escribe el contenido que se entregará al paciente.'); return; }
     }
     if (typeof payload.instructions === 'string') payload.instructions = removeEmptyIndicationSections(payload.instructions);
@@ -226,9 +248,9 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
     setSaving(true); setFormError('');
     try {
       const endpoint = patientForm ? '/api/health/patients'
-        : `/api/health/patients/${encodeURIComponent(formPatient!.id)}/${childRoutes[formKind]}`;
+        : `/api/health/patients/${encodeURIComponent(formPatient!.id)}/${childRoutes[formKind]}${reportEdit ? '/' + encodeURIComponent(reportEdit.id) : ''}`;
       for (const field of ['durationMinutes', 'amount']) if (typeof payload[field] === 'string' && payload[field]) payload[field] = Number(payload[field]);
-      const response = await fetch(endpoint, { method: editingHistory ? 'PATCH' : 'POST', headers: headers(), body: JSON.stringify(payload) });
+      const response = await fetch(endpoint, { method: editingHistory || reportEdit ? 'PATCH' : 'POST', headers: headers(), body: JSON.stringify(reportEdit ? { title: payload.title, content: payload.content, revision: reportEdit.revision } : payload) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'No se pudo guardar el registro.');
       setFormKind(null);
@@ -246,13 +268,19 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
     const tenantId = headers()['x-company-id'];
     const matches = brand.companyId === tenantId && Boolean(tenantId);
     const issued = new Date(item.issued_at || item.ordered_at || item.created_at || '');
+    const revised = new Date(item.revised_at || '');
     const ok = openClinicalReportPrint({
       ...document,
       companyName: matches ? brand.companyName || companyName : companyName,
       companyLogo: matches ? brand.logoUrl : undefined,
+      companyAddress: kind === 'reports' && matches ? brand.printAddress : undefined,
       patientName: [record.patient.first_name, record.patient.last_name].filter(Boolean).join(' '),
       patientId: record.patient.patient_number,
+      patientNationalId: kind === 'reports' ? record.patient.national_id : undefined,
+      patientPhone: kind === 'reports' ? record.patient.phone : undefined,
+      patientAge: kind === 'reports' ? ageAtIssue(record.patient.birth_date, issued) : undefined,
       date: Number.isFinite(issued.getTime()) ? issued.toLocaleDateString('es-VE') : undefined,
+      revisedDate: kind === 'reports' && Number.isFinite(revised.getTime()) ? revised.toLocaleDateString('es-VE') : undefined,
       professional: item.provider_name,
       professionalTitle: item.provider_title,
       professionalSpecialty: item.provider_specialty,
@@ -261,6 +289,10 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
     });
     if (!ok) setError('No se pudo abrir la vista de impresión. Permite las ventanas emergentes de NEXOSS y vuelve a intentar.');
   };
+  const editReportButton = (item: Record<string, any>) => canEditReport(item) && (
+    <button type="button" onClick={() => openReportEdit(item)}
+      className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900">Editar informe</button>
+  );
   const medicationOptions = formKind === 'prescription' && formPatient?.id === record?.patient.id
     ? recentMedicationNames(record?.prescriptions || []) : [];
   const draftIndicationOptions = formKind === 'prescription' ? (['Cómo usar', 'Vía de administración', 'Precauciones', 'Cuándo contactar a la clínica', 'Seguimiento'] as const)
@@ -300,18 +332,18 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
             renderDictation={formKind ? undefined : ({fieldKey, append, maxLength}) => <ClinicalDictation key={fieldKey} contextKey={companyId + ':' + selectedId + ':' + fieldKey} label="Observación odontológica" maxLength={maxLength} onApply={append} />} />}
           {dentalRecordView?.patientId === selectedId && dentalRecordView.view === 'studies' && <DentalStudiesPanel key={companyId + ':' + selectedId} companyId={companyId} patientId={selectedId} visits={record.consultations} />}
         </section>}
-        {recordLists.map(({ key, title, kind, empty }) => <section key={key}><div className="mb-2 flex items-center justify-between"><h3 className="font-semibold">{title}</h3>{kind && <button onClick={() => openForm(kind)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">Nueva entrada</button>}</div>{record[key].length === 0 ? <p className="text-sm text-slate-500">{empty}</p> : <div className="space-y-2">{record[key].map((item: any) => <article key={item.id} className="rounded-lg border border-slate-200 bg-white p-3"><strong className="text-sm">{item.title || item.medication_name || item.exam_name || item.treatment_type || item.diagnosis || item.reason || 'Registro'}</strong><p className="mt-1 whitespace-pre-wrap text-sm text-slate-600">{item.patient_visible_content || item.aftercare_recommendations || item.observations || item.instructions || item.findings || item.treatment_plan || item.symptoms || item.status || ''}</p><div className="mt-2 flex flex-wrap items-center justify-between gap-2"><small className="text-slate-600">{new Date(item.issued_at || item.ordered_at || item.consulted_at || item.starts_at || item.created_at).toLocaleString()}</small>{(key === 'reports' || key === 'prescriptions' || key === 'examOrders') && printableClinicalDocument(key, item).content && <button type="button" disabled={brand.loading} onClick={() => printDocument(key, item)} className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900"><Printer className="mr-1 inline h-4 w-4" />Vista de impresión</button>}</div></article>)}</div>}</section>)}
+        {recordLists.map(({ key, title, kind, empty }) => <section key={key}><div className="mb-2 flex items-center justify-between"><h3 className="font-semibold">{title}</h3>{kind && <button onClick={() => openForm(kind)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">Nueva entrada</button>}</div>{record[key].length === 0 ? <p className="text-sm text-slate-500">{empty}</p> : <div className="space-y-2">{record[key].map((item: any) => <article key={item.id} className="rounded-lg border border-slate-200 bg-white p-3"><strong className="text-sm">{item.title || item.medication_name || item.exam_name || item.treatment_type || item.diagnosis || item.reason || 'Registro'}</strong><p className="mt-1 whitespace-pre-wrap text-sm text-slate-600">{item.patient_visible_content || item.aftercare_recommendations || item.observations || item.instructions || item.findings || item.treatment_plan || item.symptoms || item.status || ''}</p><div className="mt-2 flex flex-wrap items-center justify-between gap-2"><small className="text-slate-600">{new Date(item.issued_at || item.ordered_at || item.consulted_at || item.starts_at || item.created_at).toLocaleString()}</small>{key === 'reports' && editReportButton(item)}{(key === 'reports' || key === 'prescriptions' || key === 'examOrders') && printableClinicalDocument(key, item).content && <button type="button" disabled={brand.loading} onClick={() => printDocument(key, item)} className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900"><Printer className="mr-1 inline h-4 w-4" />Vista de impresión</button>}</div></article>)}</div>}</section>)}
       </div>}</main>
     </div>}
     {section === 'dental' && dentalCatalog && <DentalCatalogPanel catalog={dentalCatalog} canEdit={canManagePayments && !isDoctor} save={saveDentalCatalog} />}
     {section === 'appointments' && <RecordSection title="Citas" records={record?.appointments || []} empty="Selecciona un paciente en Pacientes para ver o registrar citas." onAdd={() => record && openForm('appointment')} />}
     {canManagePayments && section === 'payments' && <RecordSection title="Pagos" records={record?.payments || []} empty="Selecciona un paciente en Pacientes para ver o registrar pagos." onAdd={() => record && openForm('payment')} />}
     {canManageInventory && section === 'inventory' && <Suspense fallback={<p className="text-sm text-slate-500">Cargando inventario…</p>}><InventoryManager /></Suspense>}
-    {section === 'reports' && <div className="rounded-xl border border-slate-200 bg-white p-5"><h2 className="font-semibold">Informes clínicos</h2><p className="mt-2 text-sm text-slate-600">Los informes se conservan separados de las notas internas de consulta. Solo se imprime el contenido marcado para el paciente.</p>{record && <button type="button" onClick={() => openForm('report')} className="mt-3 rounded-lg bg-[#102b4c] px-4 py-2 text-sm font-semibold text-white">Nuevo informe</button>}{record?.reports.map(item => <article key={item.id} className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3"><strong>{item.title || 'Informe clínico'}</strong>{item.patient_visible_content && <button type="button" disabled={brand.loading} onClick={() => printDocument('reports', item)} className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900"><Printer className="mr-1 inline h-4 w-4" />Vista de impresión</button>}</article>)}</div>}
+    {section === 'reports' && <div className="rounded-xl border border-slate-200 bg-white p-5"><h2 className="font-semibold">Informes clínicos</h2><p className="mt-2 text-sm text-slate-600">Los informes se conservan separados de las notas internas de consulta. Solo se imprime el contenido marcado para el paciente.</p>{record && <button type="button" onClick={() => openForm('report')} className="mt-3 rounded-lg bg-[#102b4c] px-4 py-2 text-sm font-semibold text-white">Nuevo informe</button>}{record?.reports.map(item => <article key={item.id} className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3"><strong>{item.title || 'Informe clínico'}</strong>{editReportButton(item)}{item.patient_visible_content && <button type="button" disabled={brand.loading} onClick={() => printDocument('reports', item)} className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900"><Printer className="mr-1 inline h-4 w-4" />Vista de impresión</button>}</article>)}</div>}
     {formKind && <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-slate-950/50 p-4">
       <form role="dialog" aria-modal="true" aria-labelledby={modalTitleId} onSubmit={(event) => void saveForm(event)} onKeyDown={event => { if (event.key === 'Escape' && !saving) setFormKind(null); }} className="my-auto w-full max-w-2xl rounded-2xl bg-white p-5 shadow-xl">
         <div className="mb-4 flex items-start justify-between gap-4">
-          <div><h2 id={modalTitleId} className="text-lg font-semibold">{titles[formKind]}</h2>{formPatient && <p className="text-sm text-slate-600">Paciente: {formPatient.name}</p>}</div>
+          <div><h2 id={modalTitleId} className="text-lg font-semibold">{formKind === 'report' && editingReport ? 'Editar informe' : titles[formKind]}</h2>{formPatient && <p className="text-sm text-slate-600">Paciente: {formPatient.name}</p>}</div>
           <button type="button" disabled={saving} onClick={() => setFormKind(null)} aria-label="Cerrar"><X className="h-5 w-5" /></button>
         </div>
         {formError && <p role="alert" className="mb-4 rounded-lg bg-rose-50 p-3 text-sm text-rose-900">{formError}</p>}
@@ -324,7 +356,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
         {isDoctor && isClinicalIssuance(formKind) && !professional && <div className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
           Completa tu nombre, título, especialidad, MPPS y CMEB antes de emitir. <button type="button" className="font-semibold underline" onClick={() => window.dispatchEvent(new Event('nexoss:open-professional-profile'))}>Abrir perfil profesional</button>
         </div>}
-        {formKind === 'report' && <p className="mb-4 rounded-lg bg-teal-50 p-3 text-sm text-teal-900">Escribe solo lo que se entregará al paciente. Las notas internas no se copian al informe.</p>}
+        {formKind === 'report' && <p className="mb-4 rounded-lg bg-teal-50 p-3 text-sm text-teal-900">Escribe solo lo que se entregará al paciente. Las notas internas no se copian al informe.{editingReport && ' Al guardar se conserva la versión anterior; los PDF ya descargados no cambian.'}</p>}
         {formKind === 'appointment' && activeDentalServices.length > 0 && <label className="mb-4 block text-sm">
           <span className="mb-1 block text-slate-700">Usar servicio dental como motivo</span>
           <select value="" className={fieldClass} onChange={event => {
@@ -342,14 +374,33 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
             {label && <legend className="px-1 text-sm font-semibold text-slate-700">{label}</legend>}
             {fields.map((field, fieldIndex) => <div key={field.key} className={field.wide ? 'sm:col-span-2' : ''}>
               <label htmlFor={modalTitleId + '-' + field.key} className="mb-1 block text-sm text-slate-700">{field.label}</label>
-              {field.wide ? <textarea id={modalTitleId + '-' + field.key} ref={field.key === 'instructions' ? indicationInput : undefined} required={field.required} rows={field.key === 'content' ? 8 : 3} value={form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />
+              {field.wide ? <textarea id={modalTitleId + '-' + field.key} ref={field.key === 'instructions' ? indicationInput : formKind === 'report' && field.key === 'content' ? reportEditor : undefined} required={field.required && !(formKind === 'report' && field.key === 'content')} rows={field.key === 'content' ? 8 : 3} value={form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />
                 : <input id={modalTitleId + '-' + field.key} autoFocus={index === 0 && fieldIndex === 0} required={field.required && !(field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind))} readOnly={field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind)} type={field.type || 'text'} value={field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind) ? professional?.fullName || '' : form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />}
               {dentalCatalog && isDoctor && formPatient?.id === selectedId && field.wide && availableDictationCharacters(field.key, form[field.key]) > 0 && (formKind === 'clinicalHistory' || formKind === 'consultation') &&
                 <div className="mt-2">
                   <button type="button" aria-expanded={dictationField === field.key} className="rounded-lg border border-teal-700 px-3 py-1.5 text-xs font-semibold text-teal-900" onClick={() => setDictationField(current => current === field.key ? null : field.key)}>Dictar: {field.label}</button>
                   {dictationField === field.key && <ClinicalDictation key={field.key} contextKey={(companyId || '') + ':' + formPatient.id + ':' + field.key} label={field.label} maxLength={availableDictationCharacters(field.key, form[field.key])} onApply={dictated => setForm(current => ({ ...current, [field.key]: [current[field.key], dictated].filter(Boolean).join('\n') }))} />}
                 </div>}
-              {formKind === 'report' && field.key === 'content' && <button type="button" onClick={() => setForm(current => ({...current, content:addClinicalReportOutline(current.content || '')}))} className="mt-2 rounded-lg border border-teal-700 px-3 py-2 text-xs font-semibold text-teal-900">Insertar secciones del informe</button>}
+              {formKind === 'report' && field.key === 'content' && <>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button type="button" onClick={() => setForm(current => ({...current, content:addClinicalReportOutline(current.content || '')}))} className="rounded-lg border border-teal-700 px-3 py-2 text-xs font-semibold text-teal-900">Insertar secciones del informe</button>
+                  {(['Viñetas', 'Numeración'] as const).map((label, index) => <button type="button" key={label} className="rounded-lg border border-teal-700 px-3 py-2 text-xs font-semibold text-teal-900" onClick={() => {
+                    const editor = reportEditor.current;
+                    if (!editor) return;
+                    const next = insertReportList(editor.value, editor.selectionStart, editor.selectionEnd, index === 1);
+                    setField('content', next.text);
+                    requestAnimationFrame(() => { editor.focus(); editor.setSelectionRange(next.cursor, next.cursor); });
+                  }}>{label}</button>)}
+                </div>
+                <fieldset className="mt-3 grid gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-2">
+                  <legend className="px-1 text-sm font-semibold">Examen físico: mediciones</legend>
+                  <p className="text-xs text-slate-600 sm:col-span-2">Registra solo los valores que mediste. Al guardar se incorporan a Examen físico. Para quitar una medida anterior, borra su línea en el texto.</p>
+                  {examMeasureFields.map(({ key, label, unit, hint }) => <label key={key} className="text-sm">
+                    {label} ({unit})<input type="text" inputMode={key === 'pani' ? 'text' : 'decimal'} maxLength={16} placeholder={hint} value={examMeasures[key] || ''}
+                      className={fieldClass} onChange={event => setExamMeasures(current => ({...current,[key]:event.target.value}))} />
+                  </label>)}
+                </fieldset>
+              </>}
               {formKind==='prescription'&&field.key==='medicationName'&&companyId&&formPatient?.id===selectedId&&
                 <MedicationCatalogSuggestions key={companyId+':'+formPatient.id} companyId={companyId} query={form.medicationName||''}
                   canEdit={isDoctor&&Boolean(professional)} onSelect={label=>setField('medicationName',label)} />}
@@ -382,7 +433,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
         </div>
         <div className="mt-5 flex flex-wrap justify-end gap-2">
           <button type="button" disabled={saving} onClick={() => setFormKind(null)} className="rounded-lg border border-slate-300 px-4 py-2">Cancelar</button>
-          <button disabled={saving || (isDoctor && isClinicalIssuance(formKind) && !professional)} className="rounded-lg bg-[#102b4c] px-4 py-2 font-semibold text-white disabled:opacity-50">{saving ? 'Guardando…' : 'Guardar'}</button>
+          <button disabled={saving || (isDoctor && isClinicalIssuance(formKind) && !professional)} className="rounded-lg bg-[#102b4c] px-4 py-2 font-semibold text-white disabled:opacity-50">{saving ? 'Guardando…' : formKind === 'report' && editingReport ? 'Guardar cambios' : 'Guardar'}</button>
         </div>
       </form>
     </div>}
