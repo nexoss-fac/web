@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { companyRoleDisplay } from './domain/companyRoleDisplay';
 import React, { useEffect, useState, lazy, Suspense } from 'react';
 import { Camera, Bot, ReceiptText, PackageSearch, ScanBarcode, ChevronUp, X } from 'lucide-react';
 import { StoreProvider, useStore } from './context/StoreContext';
@@ -151,6 +152,7 @@ function AppContent() {
           onToggleMobile={() => setMobileOpen(!mobileOpen)}
           activeCompanyId={activeCompanyId}
           activeCompanyName={selectedCompanyName}
+          companyRole={companyRole}
           onSelectCompany={handleCompanySelect}
           isCompanyAdmin={isCompanyAdmin}
         />
@@ -328,20 +330,17 @@ function AppContent() {
         <footer className="hidden lg:flex h-10 bg-slate-50 border-t border-slate-200 items-center justify-between px-4 sm:px-6 text-[10px] text-slate-400 shrink-0">
           <div className="flex items-center space-x-3 sm:space-x-4">
             <span className="font-semibold text-slate-600">NEXOSS</span>
-            {userRole === 'admin' && <>
-              <span className="hidden sm:inline">•</span>
-              <span className="hidden sm:inline">Entorno local de demostración</span>
-              <span className="hidden md:inline">•</span>
-              <span>Solo este equipo</span>
+            {isCompanyAdmin && <>
+              {import.meta.env.DEV && <><span className="hidden sm:inline">•</span><span>Entorno local</span></>}
               <span className="hidden sm:inline">•</span>
               <span>Stock Crítico: <strong className={criticalStockProducts.length > 0 ? 'text-rose-600 font-bold' : 'text-emerald-600 font-bold'}>{criticalStockProducts.length}</strong></span>
             </>}
           </div>
 
           <div className="flex items-center space-x-3 text-slate-500">
-            {userRole === 'admin' && <span>Catálogo: <strong className="text-slate-700">{products.length}</strong> modelos</span>}
+            {isCompanyAdmin && <span>Catálogo: <strong className="text-slate-700">{products.length}</strong> modelos</span>}
             <span>•</span>
-            <span className="uppercase font-bold text-indigo-600">Modo {userRole}</span>
+            <span className="uppercase font-bold text-indigo-600">{companyRoleDisplay(companyRole).badge}</span>
           </div>
         </footer>
 
