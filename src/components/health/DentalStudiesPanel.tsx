@@ -1,3 +1,4 @@
+import { MEDICAL_ATTACHMENT_MAX_BYTES, medicalAttachmentLabels, medicalAttachmentPath } from '../../domain/medicalAttachments';
 import { Camera, Download, FileImage, X } from 'lucide-react';
 import React, { useEffect, useId, useRef, useState } from 'react';
 import {
@@ -6,7 +7,15 @@ import {
 } from '../../domain/dentalStudies';
 
 type Visit = { id: string; consulted_at?: string; provider_name?: string };
-type Props = { companyId: string; patientId: string; visits?: Visit[] };
+type Props = { companyId: string; patientId: string; visits?: Visit[]; medical?: boolean };
+type Kind = DentalStudyKind | keyof typeof medicalAttachmentLabels;
+type Attachment = Omit<DentalStudyMetadata, 'kind'> & { kind: Kind; storedSizeBytes?: number };
+const formatSize = (size: number) => size < 1024 ? `${size} B` : size < 1048576 ? `${Math.round(size / 1024)} KB` : `${(size / 1048576).toFixed(1)} MB`;
+function attachmentFilename(attachment: Attachment, medical: boolean) {
+  return medical
+    ? 'examen-' + attachment.studyDate + '-' + attachment.id.slice(0,8) + '.' + ({'image/jpeg':'jpg','image/png':'png','application/pdf':'pdf'})[attachment.mimeType]
+    : dentalStudyFilename(attachment as DentalStudyMetadata);
+}
 const control = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm';
 const button = 'rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold hover:bg-slate-100 disabled:opacity-50';
 
@@ -36,10 +45,10 @@ async function apiError(response: Response, fallback: string): Promise<Error> {
 export function DentalStudiesPanel(props: Props) {
   // Remount the whole scope if company or patient changes. Do not carry file
   // selection, pending requests, or diagnostic image object URLs to another chart.
-  return <DentalStudiesScope key={JSON.stringify([props.companyId, props.patientId])} {...props} />;
+  return <DentalStudiesScope key={JSON.stringify([props.companyId, props.patientId, props.medical])} {...props} />;
 }
 
-function DentalStudiesScope({ companyId, patientId, visits = [] }: Props) {
+function DentalStudiesScope({ companyId, patientId, visits = [], medical = false }: Props) {
   const labelId = useId();
   const active = useRef<AbortController | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -47,9 +56,9 @@ function DentalStudiesScope({ companyId, patientId, visits = [] }: Props) {
   const previewResource = useRef<string | null>(null);
   const downloadGeneration = useRef(0);
   const [opened, setOpened] = useState(false);
-  const [records, setRecords] = useState<DentalStudyMetadata[]>([]);
+  const [records, setRecords] = useState<Attachment[]>([]);
   const [nextOffset, setNextOffset] = useState<number | null>(null);
-  const [kind, setKind] = useState<DentalStudyKind>('photograph');
+  const [kind, setKind] = useState<Kind>(medical ? 'labResult' : 'photograph');
   const [studyDate, setStudyDate] = useState(localToday);
   const [label, setLabel] = useState('');
   const [visitId, setVisitId] = useState('');
@@ -61,7 +70,11 @@ function DentalStudiesScope({ companyId, patientId, visits = [] }: Props) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const headers = { 'x-company-id': companyId };
-  const path = dentalStudyPath(patientId);
+  const route = medical ? medicalAttachmentPath : dentalStudyPath;
+  const path = route(patientId);
+  const labelFor = (value: Kind) => ({ ...dentalStudyKindLabels, ...medicalAttachmentLabels })[value];
+  const limit = medical ? MEDICAL_ATTACHMENT_MAX_BYTES : DENTAL_STUDY_MAX_BYTES;
+  const limitLabel = medical ? '12 MB' : '6 MB';
 
   useEffect(() => {
     const scope = new AbortController();
@@ -92,7 +105,7 @@ function DentalStudiesScope({ companyId, patientId, visits = [] }: Props) {
     try {
       const response = await fetch(`${path}?offset=${offset}`, { headers, signal, cache: 'no-store' });
       if (!response.ok) throw await apiError(response, 'No se pudieron cargar los estudios.');
-      const page = await response.json() as { studies: DentalStudyMetadata[]; nextOffset: number | null };
+      const page = await response.json() as { studies: Attachment[]; nextOffset: number | null };
       if (signal.aborted) return;
       setRecords(current => offset === 0 ? page.studies : [...current, ...page.studies.filter(r => !current.some(prior => prior.id === r.id))]);
       setNextOffset(page.nextOffset);
@@ -109,8 +122,8 @@ function DentalStudiesScope({ companyId, patientId, visits = [] }: Props) {
     if (!signal || signal.aborted || saving || busy) return;
     setError('');
     setNotice('');
-    if (!file || file.size < 1 || file.size > DENTAL_STUDY_MAX_BYTES) {
-      setError('Selecciona un archivo de hasta 6 MB.');
+    if (!file || file.size < 1 || file.size > limit) {
+      setError('Selecciona un archivo de hasta ' + limitLabel + '.');
       return;
     }
     setSaving(true);
@@ -127,10 +140,13 @@ function DentalStudiesScope({ companyId, patientId, visits = [] }: Props) {
         },
       });
       if (!response.ok) throw await apiError(response, 'No se pudo guardar el archivo.');
+      const saved = medical ? (await response.json()).study as Attachment : null;
       if (signal.aborted) return;
       clearFile();
       setLabel('');
-      setNotice('Estudio incorporado al expediente.');
+      setNotice(medical && saved?.storedSizeBytes && saved.storedSizeBytes < saved.sizeBytes
+        ? 'Guardado: ' + formatSize(saved.sizeBytes) + ' → ' + formatSize(saved.storedSizeBytes) + ' sin alterar el original.'
+        : medical ? 'Archivo incorporado al expediente.' : 'Estudio incorporado al expediente.');
       await loadPage(0);
     } catch (cause) {
       if (!signal.aborted) setError(cause instanceof Error ? cause.message : 'No se pudo guardar el archivo.');
@@ -139,14 +155,14 @@ function DentalStudiesScope({ companyId, patientId, visits = [] }: Props) {
     }
   };
 
-  const getFile = async (record: DentalStudyMetadata, mode: 'preview' | 'download') => {
+  const getFile = async (record: Attachment, mode: 'preview' | 'download') => {
     const signal = active.current?.signal;
     if (!signal || signal.aborted || fileBusy || (mode === 'preview' && record.mimeType === 'application/pdf')) return;
     setError('');
     const requestGeneration = ++downloadGeneration.current;
     setFileBusy(record.id);
     try {
-      const response = await fetch(dentalStudyPath(patientId, record.id), { headers, signal, cache: 'no-store' });
+      const response = await fetch(route(patientId, record.id), { headers, signal, cache: 'no-store' });
       if (!response.ok) throw await apiError(response, 'No se pudo abrir el estudio.');
       if (response.headers.get('content-type') !== record.mimeType) throw new Error('El archivo guardado tiene un formato inesperado.');
       const blob = await response.blob();
@@ -156,7 +172,7 @@ function DentalStudiesScope({ companyId, patientId, visits = [] }: Props) {
       else {
         const link = document.createElement('a');
         link.href = url;
-        link.download = dentalStudyFilename(record);
+        link.download = attachmentFilename(record, medical);
         document.body.appendChild(link);
         link.click();
         link.remove();
@@ -170,7 +186,7 @@ function DentalStudiesScope({ companyId, patientId, visits = [] }: Props) {
   };
 
   if (!companyId || !patientId) return null;
-  const groups = new Map<string, DentalStudyMetadata[]>();
+  const groups = new Map<string, Attachment[]>();
   for (const study of records) {
     const existing = groups.get(study.studyDate) || [];
     existing.push(study);
@@ -180,8 +196,8 @@ function DentalStudiesScope({ companyId, patientId, visits = [] }: Props) {
   return <section aria-labelledby={labelId} className="space-y-4 rounded-xl border border-slate-200 bg-white p-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h3 id={labelId} className="flex items-center gap-2 font-semibold text-slate-900"><FileImage size={19} aria-hidden /> Fotos y radiografías</h3>
-        <p className="mt-1 text-sm text-slate-600">Estudios privados de este expediente. Se conserva el archivo original.</p>
+        <h3 id={labelId} className="flex items-center gap-2 font-semibold text-slate-900"><FileImage size={19} aria-hidden /> {medical ? 'Exámenes y archivos' : 'Fotos y radiografías'}</h3>
+        <p className="mt-1 text-sm text-slate-600">{medical ? 'Adjunta resultados y estudios. NEXOSS reduce el peso al guardar cuando es posible, sin alterar el archivo original.' : 'Estudios privados de este expediente. Se conserva el archivo original.'}</p>
       </div>
       <button type="button" aria-expanded={opened} className={button} onClick={() => {
         if (opened) {
@@ -193,23 +209,22 @@ function DentalStudiesScope({ companyId, patientId, visits = [] }: Props) {
           setOpened(true);
           if (!busy && !saving) void loadPage(0);
         }
-      }}>{opened ? 'Cerrar estudios' : 'Abrir estudios'}</button>
+      }}>{opened ? (medical ? 'Cerrar archivos' : 'Cerrar estudios') : (medical ? 'Abrir archivos' : 'Abrir estudios')}</button>
     </div>
 
     {opened && <>
       <form onSubmit={submit} className="space-y-3 rounded-xl bg-slate-50 p-3">
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="space-y-1 text-sm font-medium">Tipo de estudio
-            <select value={kind} disabled={saving} onChange={e => { setKind(e.target.value as DentalStudyKind); clearFile(); }} className={control}>
-              <option value="photograph">{dentalStudyKindLabels.photograph}</option>
-              <option value="radiograph">{dentalStudyKindLabels.radiograph}</option>
+            <select value={kind} disabled={saving} onChange={e => { setKind(e.target.value as Kind); clearFile(); }} className={control}>
+              {Object.entries(medical ? medicalAttachmentLabels : dentalStudyKindLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select>
           </label>
           <label className="space-y-1 text-sm font-medium">Fecha del estudio
             <input type="date" min="1900-01-01" max="2099-12-31" value={studyDate} onChange={e => setStudyDate(e.target.value)} required disabled={saving} className={control} />
           </label>
           <label className="space-y-1 text-sm font-medium">Título (opcional)
-            <input type="text" maxLength={120} value={label} onChange={e => setLabel(e.target.value)} disabled={saving} className={control} placeholder={kind === 'photograph' ? 'Ej. Vista frontal inicial' : 'Ej. Panorámica inicial'} />
+            <input type="text" maxLength={120} value={label} onChange={e => setLabel(e.target.value)} disabled={saving} className={control} placeholder={medical ? 'Ej. Resultado de laboratorio' : kind === 'photograph' ? 'Ej. Vista frontal inicial' : 'Ej. Panorámica inicial'} />
           </label>
           <label className="space-y-1 text-sm font-medium">Consulta vinculada (opcional)
             <select value={visitId} onChange={e => setVisitId(e.target.value)} disabled={saving || !visits.length} className={control}>
@@ -220,7 +235,7 @@ function DentalStudiesScope({ companyId, patientId, visits = [] }: Props) {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <input aria-label="Elegir archivo del estudio" ref={fileInput} type="file" accept={kind === 'photograph' ? '.jpg,.jpeg,.png,image/jpeg,image/png' : '.jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf'} onChange={e => setFile(e.currentTarget.files?.[0] || null)} disabled={saving} className="block max-w-full text-sm" />
-          {kind === 'photograph' && <>
+          {(medical || kind === 'photograph') && <>
             <input ref={captureInput} type="file" accept="image/jpeg,image/png" capture="environment" hidden onChange={e => {
               const captured = e.currentTarget.files?.[0];
               if (!captured) return;
@@ -234,7 +249,7 @@ function DentalStudiesScope({ companyId, patientId, visits = [] }: Props) {
         </div>
         {file && <p className="break-words text-sm text-slate-700">Archivo seleccionado: {file.name}</p>}
         <p className="text-xs text-slate-600">
-          {kind === 'photograph' ? 'JPG o PNG' : 'JPG, PNG o PDF'} hasta 6 MB. Revisa que corresponda al paciente abierto antes de incorporar.
+          {kind === 'photograph' ? 'JPG o PNG' : 'JPG, PNG o PDF'} hasta {limitLabel}. Revisa que corresponda al paciente abierto antes de incorporar.
         </p>
         <button type="submit" disabled={busy || saving || !file} className="rounded-lg bg-[#102b4c] px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
           {saving ? 'Incorporando…' : 'Incorporar al expediente'}
@@ -262,11 +277,11 @@ function DentalStudiesScope({ companyId, patientId, visits = [] }: Props) {
         <h4 className="text-sm font-semibold">{formatDate(date)}</h4>
         {studies.map(study => {
           const visit = visits.find(v => v.id === study.consultationId);
-          const size = study.sizeBytes < 1024 ? `${study.sizeBytes} B` : `${Math.round(study.sizeBytes / 1024)} KB`;
+          const size = formatSize(study.sizeBytes);
           return <article key={study.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 px-3 py-2">
             <div className="min-w-0 break-words">
               <p className="text-sm font-semibold">{study.label}</p>
-              <p className="text-xs text-slate-600">{dentalStudyKindLabels[study.kind]} · {size}{study.consultationId ? ` · ${visit ? visitLabel(visit) : 'Consulta vinculada'}` : ''}</p>
+              <p className="text-xs text-slate-600">{labelFor(study.kind)} · {size}{medical && study.storedSizeBytes && study.storedSizeBytes < study.sizeBytes ? ' → ' + formatSize(study.storedSizeBytes) + ' guardado' : ''}{study.consultationId ? ` · ${visit ? visitLabel(visit) : 'Consulta vinculada'}` : ''}</p>
             </div>
             <div className="flex flex-wrap gap-2">
               {study.mimeType !== 'application/pdf' && <button type="button" disabled={!!fileBusy} className={button} onClick={() => void getFile(study, 'preview')}>Ver imagen</button>}
