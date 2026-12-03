@@ -1,3 +1,4 @@
+import { DentalEvaluationPanel } from './DentalEvaluationPanel';
 import { ageAtIssue, describeExamMeasures, examMeasureFields, insertReportList, mergeExamMeasureLines, type ExamMeasures } from './clinicalReportEditor';
 import { MedicationCatalogSuggestions } from './MedicationCatalogSuggestions';
 import { hasUnfilledPrescriptionSlots, prescriptionDoseFormats, prescriptionFrequencyFormats } from '../../domain/clinicalMedicationCatalog';
@@ -92,7 +93,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
   const reportEditor = useRef<HTMLTextAreaElement>(null);
   const [editingReport, setEditingReport] = useState<{ id: string; revision: number; companyId: string } | null>(null);
   const [formKind, setFormKind] = useState<FormKind | null>(null);
-  const [dentalRecordView, setDentalRecordView] = useState<{ patientId: string; view: 'chart' | 'studies' } | null>(null);
+  const [dentalRecordView, setDentalRecordView] = useState<{ patientId: string; view: 'chart' | 'studies' | 'evaluation' } | null>(null);
   const [dictationField, setDictationField] = useState<string | null>(null);
   useEffect(() => { setDictationField(null); }, [formKind]);
   const [form, setForm] = useState<Record<string, string>>({});
@@ -324,13 +325,14 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
         {dentalCatalog && companyId && record.patient.id === selectedId && <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
           <h3 className="font-semibold">Expediente odontológico</h3>
           <div className="flex flex-wrap gap-2">
-            {(['chart', 'studies'] as const).map(view => {
+            {(['chart', 'studies', 'evaluation'] as const).map(view => {
               const opened = dentalRecordView?.patientId === selectedId && dentalRecordView.view === view;
-              return <button key={view} type="button" aria-expanded={opened} className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900" onClick={() => setDentalRecordView(opened ? null : { patientId: selectedId, view })}>{view === 'chart' ? 'Odontograma' : 'Fotos y radiografías'}</button>;
+              return <button key={view} type="button" aria-expanded={opened} className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900" onClick={() => setDentalRecordView(opened ? null : { patientId: selectedId, view })}>{view === 'chart' ? 'Odontograma' : view === 'studies' ? 'Fotos y radiografías' : 'Evaluación odontológica'}</button>;
             })}
           </div>
           {dentalRecordView?.patientId === selectedId && dentalRecordView.view === 'chart' && <DentalOdontogramPanel key={companyId + ':' + selectedId} companyId={companyId} patientId={selectedId} isDoctor={isDoctor}
             renderDictation={formKind ? undefined : ({fieldKey, append, maxLength}) => <ClinicalDictation key={fieldKey} contextKey={companyId + ':' + selectedId + ':' + fieldKey} label="Observación odontológica" maxLength={maxLength} onApply={append} />} />}
+          {dentalRecordView?.patientId === selectedId && dentalRecordView.view === 'evaluation' && <DentalEvaluationPanel companyId={companyId} patientId={selectedId} isDoctor={isDoctor} />}
           {dentalRecordView?.patientId === selectedId && dentalRecordView.view === 'studies' && <DentalStudiesPanel key={companyId + ':' + selectedId} companyId={companyId} patientId={selectedId} visits={record.consultations} />}
         </section>}
         {recordLists.map(({ key, title, kind, empty }) => <section key={key}><div className="mb-2 flex items-center justify-between"><h3 className="font-semibold">{title}</h3>{kind && <button onClick={() => openForm(kind)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">Nueva entrada</button>}</div>{record[key].length === 0 ? <p className="text-sm text-slate-500">{empty}</p> : <div className="space-y-2">{record[key].map((item: any) => <article key={item.id} className="rounded-lg border border-slate-200 bg-white p-3"><strong className="text-sm">{item.title || item.medication_name || item.exam_name || item.treatment_type || item.diagnosis || item.reason || 'Registro'}</strong><p className="mt-1 whitespace-pre-wrap text-sm text-slate-600">{item.patient_visible_content || item.aftercare_recommendations || item.observations || item.instructions || item.findings || item.treatment_plan || item.symptoms || item.status || ''}</p><div className="mt-2 flex flex-wrap items-center justify-between gap-2"><small className="text-slate-600">{new Date(item.issued_at || item.ordered_at || item.consulted_at || item.starts_at || item.created_at).toLocaleString()}</small>{key === 'reports' && editReportButton(item)}{(key === 'reports' || key === 'prescriptions' || key === 'examOrders') && printableClinicalDocument(key, item).content && <button type="button" disabled={brand.loading} onClick={() => printDocument(key, item)} className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900"><Printer className="mr-1 inline h-4 w-4" />Vista de impresión</button>}</div></article>)}</div>}</section>)}
