@@ -1,3 +1,4 @@
+import { initializeClinicBilling } from './clinicBillingRoutes.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {randomUUID} from 'node:crypto';
@@ -21,7 +22,7 @@ test('acta por QR y remota: un solo acceso y firma, expiración, separación y v
  try{
   await admin.query('CREATE SCHEMA '+schema);
   await pool.query("CREATE TABLE health_patients(id varchar(64) PRIMARY KEY); INSERT INTO health_patients VALUES('paciente1'),('paciente2')");
-  await initializeDentalPlan(sql);await initializeDentalActaSigning(sql);await initializeDentalActaSigning(sql);
+  await initializeClinicBilling(sql);await initializeDentalPlan(sql);await initializeDentalActaSigning(sql);await initializeDentalActaSigning(sql);
   const plan=blankPlan();
   assert.ok(await saveDentalPlan(sql,company,patient,0,plan,issuer,author));
   const qr=credentials(secretKey);
