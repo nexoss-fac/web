@@ -6,6 +6,7 @@ import express from 'express';
 import type { AddressInfo } from 'node:net';
 import type { TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
 import { DENTAL_STUDY_MAX_BYTES, dentalStudyPath } from '../../src/domain/dentalStudies.ts';
+import { dentalRadiographReviewPath, emptyDentalRadiographReview, type DentalRadiographSnapshot } from '../../src/domain/dentalRadiographReview.ts';
 import { registerDentalStudyRoutes } from './dentalStudyRoutes.ts';
 import { sniffDentalStudyFile } from './dentalStudyFiles.ts';
 
@@ -47,10 +48,42 @@ interface Row {
 
 test('private study HTTP flow keeps metadata and exact bytes scoped to tenant and patient', async () => {
   const stored: Row[] = [];
+  const reviews = new Map<string, DentalRadiographSnapshot[]>();
   let dbCalls = 0;
   const sql = (async (parts: TemplateStringsArray, ...params: unknown[]) => {
     dbCalls += 1;
     const query = parts.map((s, i) => s + (i < params.length ? '$' + (i + 1) : '')).join('');
+    if (query.includes('FROM health_professional_profiles')) {
+      const [company, user] = params;
+      return ['company-a', 'company-b'].includes(company as string) && user === 'staff-demo'
+        ? [{ fullName: 'Profesional ficticia', professionalTitle: 'Odontóloga', specialty: 'Odontología', mpps: '123', cmeb: '456' }]
+        : [];
+    }
+    if (query.includes('INSERT INTO health_dental_radiograph_reviews')) {
+      const [revision, serialized, author, reviewer, company, patient, studyId, expected] = params;
+      assert.equal(author, 'staff-demo');
+      assert.equal(reviewer, 'Profesional ficticia');
+      assert.match(query, /s\.company_id=\$5 AND s\.patient_id=\$6 AND s\.id=\$7::uuid AND s\.kind='radiograph'/);
+      assert.match(query, /ON CONFLICT \(company_id,patient_id,study_id,revision\) DO NOTHING/);
+      if (!stored.some(row => row.company_id === company && row.patient_id === patient && row.id === studyId && row.kind === 'radiograph')) return [];
+      const entries = reviews.get(studyId as string) || [];
+      if (expected !== entries.length) return [];
+      const record: DentalRadiographSnapshot = {
+        revision: revision as number, assessment: JSON.parse(serialized as string),
+        reviewer: reviewer as string, reviewedAt: '2026-12-02T18:00:00Z',
+      };
+      reviews.set(studyId as string, [...entries, record]);
+      return [record];
+    }
+    if (query.includes('WITH target AS')) {
+      const [company, patient, studyId, revision] = params;
+      assert.match(query, /s\.company_id=\$1 AND s\.patient_id=\$2 AND s\.id=\$3::uuid AND s\.kind='radiograph'/);
+      if (!stored.some(row => row.company_id === company && row.patient_id === patient && row.id === studyId && row.kind === 'radiograph')) return [];
+      const entries = reviews.get(studyId as string) || [];
+      const record = revision === null ? entries.at(-1) : entries.find(item => item.revision === revision);
+      const history = [...entries].reverse().map(({ assessment, ...rest }) => rest);
+      return [{ record: record || null, history }];
+    }
     if (query.includes('INSERT INTO health_dental_studies')) {
       const [id, company, visit, kind, date, label, mime, size, hash, base64, user, patient, visit2, visit3] = params as [string, string, string | null, string, string, string, string, number, string, string, string, string, string | null, string | null];
       assert.equal(visit, visit2);
@@ -87,7 +120,7 @@ test('private study HTTP flow keeps metadata and exact bytes scoped to tenant an
     // tenant context after Firebase auth, membership and policy checks.
     if (req.get('x-test-club')) {
       (req as TenantAuthenticatedRequest).tenant = {
-        uid: 'staff-demo', companyId: req.get('x-test-club')!,
+        uid: req.get('x-test-uid') || 'staff-demo', companyId: req.get('x-test-club')!,
         role: (req.get('x-test-role') || 'doctor') as 'doctor',
         industryTemplate: 'health',
         ...(req.get('x-test-general') ? {} : { healthSpecialty: 'dentistry' }),
@@ -147,11 +180,61 @@ test('private study HTTP flow keeps metadata and exact bytes scoped to tenant an
     const pdf = makePdf();
     const rx = await upload('patient-a', pdf, { 'x-nexoss-study-kind': 'radiograph' });
     assert.equal(rx.status, 201);
-    const rxFile = await fetch(origin + dentalStudyPath('patient-a', (await rx.json()).study.id), { headers: auth });
+    const rxId = (await rx.json()).study.id;
+    const rxFile = await fetch(origin + dentalStudyPath('patient-a', rxId), { headers: auth });
     assert.equal(rxFile.headers.get('content-type'), 'application/pdf');
     assert.match(rxFile.headers.get('content-disposition')!, /^attachment;/);
     assert.match(rxFile.headers.get('content-security-policy')!, /sandbox/);
     assert.deepEqual(Buffer.from(await rxFile.arrayBuffer()), pdf);
+
+    const reviewUrl = origin + dentalRadiographReviewPath('patient-a', rxId);
+    const assessment = { ...emptyDentalRadiographReview(), findings: 'Hallazgo ficticio revisado.', nextStep: 'Correlacionar con la consulta de prueba.' };
+    const writeReview = (revision: number, url = reviewUrl, headers: Record<string, string> = auth, fields = assessment) =>
+      fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ revision, assessment: fields }) });
+
+    const beforeDenied = dbCalls;
+    for (const role of ['owner', 'admin', 'cashier', 'auditor']) {
+      const headers = { ...auth, 'x-test-role': role };
+      assert.equal((await fetch(reviewUrl, { headers })).status, 403);
+      assert.equal((await writeReview(0, reviewUrl, headers)).status, 403);
+    }
+    assert.equal((await fetch(reviewUrl)).status, 403);
+    assert.equal((await fetch(reviewUrl, { headers: { ...auth, 'x-test-general': 'true' } })).status, 403);
+    assert.equal(dbCalls, beforeDenied);
+
+    const firstRead = await fetch(reviewUrl, { headers: auth });
+    assert.equal(firstRead.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(await firstRead.json(), { record: null, history: [] });
+    const wrongPatient = origin + dentalRadiographReviewPath('patient-b', rxId);
+    const originalPhoto = origin + dentalRadiographReviewPath('patient-a', study.id);
+    for (const url of [wrongPatient, originalPhoto]) {
+      assert.equal((await fetch(url, { headers: auth })).status, 404);
+      assert.equal((await writeReview(0, url)).status, 404);
+    }
+    const wrongCompany = { 'x-test-club': 'company-b' };
+    assert.equal((await fetch(reviewUrl, { headers: wrongCompany })).status, 404);
+    assert.equal((await writeReview(0, reviewUrl, wrongCompany)).status, 404);
+    const incompleteProfile = await writeReview(0, reviewUrl, { ...auth, 'x-test-uid': 'no-profile' });
+    assert.equal(incompleteProfile.status, 409);
+    assert.equal((await incompleteProfile.json()).code, 'PROFESSIONAL_PROFILE_REQUIRED');
+
+    const first = await writeReview(0);
+    assert.equal(first.status, 201);
+    assert.deepEqual(await first.json(), { record: { revision: 1, reviewer: 'Profesional ficticia', reviewedAt: '2026-12-02T18:00:00Z', assessment } });
+    const stale = await writeReview(0);
+    assert.equal(stale.status, 409);
+    assert.equal((await stale.json()).code, 'RADIOGRAPH_REVIEW_CONFLICT');
+    const assessment2 = { ...assessment, findings: 'Hallazgo ficticio corregido.' };
+    assert.equal((await writeReview(1, reviewUrl, auth, assessment2)).status, 201);
+    const latest = await (await fetch(reviewUrl, { headers: auth })).json();
+    assert.deepEqual(latest.record.assessment, assessment2);
+    assert.deepEqual(latest.history.map(({ revision }: { revision: number }) => revision), [2, 1]);
+    assert.ok(latest.history.every((entry: Record<string, unknown>) => !('assessment' in entry) && !('reviewer_id' in entry)));
+    const original = await (await fetch(reviewUrl + '?revision=1', { headers: auth })).json();
+    assert.deepEqual(original.record.assessment, assessment);
+    assert.equal((await fetch(reviewUrl + '?revision=3', { headers: auth })).status, 404);
+    assert.equal((await fetch(reviewUrl + '?revision=-1', { headers: auth })).status, 400);
+    assert.equal((await writeReview(2, reviewUrl, auth, { ...assessment, quality: 'not-assessable' })).status, 400);
   } finally {
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));

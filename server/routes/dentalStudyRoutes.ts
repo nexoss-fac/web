@@ -7,6 +7,9 @@ import {
   DENTAL_STUDY_MAX_BYTES, DENTAL_STUDY_PAGE_SIZE, dentalStudyFilename, dentalStudyKindLabels,
   dentalStudyMimes, type DentalStudyKind, type DentalStudyMetadata,
 } from '../../src/domain/dentalStudies.ts';
+import { MAX_DENTAL_RADIOGRAPH_REVISION, parseDentalRadiographReview } from '../../src/domain/dentalRadiographReview.ts';
+import { appendDentalRadiographReview, initializeDentalRadiographReview, readDentalRadiographReview } from './dentalRadiographReview.ts';
+import { readProfessionalProfile, validateProfessionalProfile } from './professionalProfile.ts';
 import { sniffDentalStudyFile } from './dentalStudyFiles.ts';
 
 type Sql = NonNullable<ReturnType<typeof resolveNeonSql>>;
@@ -17,6 +20,7 @@ type DentalStudyDependencies = {
 
 const dentalStaff = new Set(['owner', 'admin', 'doctor']);
 const studyRoute = '/api/health/patients/:patientId/dental-studies';
+const studyIdPattern = /^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$/;
 const idPattern = /^[a-zA-Z0-9_-]{1,64}$/;
 const safeId = (value: unknown): value is string => typeof value === 'string' && idPattern.test(value);
 
@@ -40,6 +44,7 @@ export async function initializeDentalStudySchema(sql: Sql): Promise<void> {
   )`;
   await sql`CREATE INDEX IF NOT EXISTS health_dental_studies_patient_date_idx
     ON health_dental_studies (company_id, patient_id, study_date DESC, uploaded_at DESC, id DESC)`;
+  await initializeDentalRadiographReview(sql);
 }
 
 function validStudyDate(value: unknown): value is string {
@@ -109,6 +114,56 @@ export function registerDentalStudyRoutes(app: Express, deps: DentalStudyDepende
         if (!res.headersSent) res.status(503).json({ error: 'No se pudieron procesar los estudios. Intenta de nuevo.' });
       }
     };
+
+  const requireRadiographReviewer: RequestHandler = (req, res, next) => {
+    const tenant = (req as TenantAuthenticatedRequest).tenant;
+    if (tenant?.role !== 'doctor') {
+      res.status(403).json({ error: 'Solo el profesional clínico puede consultar o guardar esta revisión.' });
+      return;
+    }
+    if (!studyIdPattern.test(req.params.studyId)) {
+      res.status(404).json({ error: 'Radiografía no encontrada.' });
+      return;
+    }
+    next();
+  };
+  const reviewRoute = studyRoute + '/:studyId/review';
+  app.get(reviewRoute, requireDentalStaff, requireRadiographReviewer, withSql(async (req, res, sql, t) => {
+    const rawRevision = req.query.revision;
+    const revision = rawRevision === undefined ? null
+      : typeof rawRevision === 'string' && /^[1-9][0-9]{0,9}$/.test(rawRevision) ? Number(rawRevision) : Infinity;
+    if (revision !== null && revision > MAX_DENTAL_RADIOGRAPH_REVISION) {
+      res.status(400).json({ error: 'Versión no válida.' });
+      return;
+    }
+    const scope = { companyId: t.companyId, patientId: req.params.patientId, studyId: req.params.studyId };
+    const review = await readDentalRadiographReview(sql, scope, revision);
+    if (!review) { res.status(404).json({ error: 'Radiografía o versión no encontrada.' }); return; }
+    res.json(review);
+  }));
+  app.post(reviewRoute, requireDentalStaff, requireRadiographReviewer, withSql(async (req, res, sql, t) => {
+    const submitted = parseDentalRadiographReview(req.body);
+    if (!submitted) {
+      res.status(400).json({ error: 'Revisa la calidad, los hallazgos y el próximo paso. Si la imagen no es evaluable, indica la limitación sin añadir un diagnóstico.' });
+      return;
+    }
+    const verified = validateProfessionalProfile(await readProfessionalProfile(sql, t));
+    if (!verified.ok) {
+      res.status(409).json({ code: 'PROFESSIONAL_PROFILE_REQUIRED', error: 'Completa tu perfil profesional antes de guardar la revisión radiográfica.' });
+      return;
+    }
+    const scope = { companyId: t.companyId, patientId: req.params.patientId, studyId: req.params.studyId };
+    const record = await appendDentalRadiographReview(sql, scope, submitted.revision, submitted.assessment, { uid: t.uid, name: verified.profile.fullName });
+    if (!record) {
+      if (!await readDentalRadiographReview(sql, scope, null)) {
+        res.status(404).json({ error: 'Radiografía no encontrada.' });
+        return;
+      }
+      res.status(409).json({ code: 'RADIOGRAPH_REVIEW_CONFLICT', error: 'Ya existe una versión más reciente. No se sobrescribió la revisión.' });
+      return;
+    }
+    res.status(201).json({ record });
+  }));
 
   app.get(studyRoute, requireDentalStaff, withSql(async (req, res, sql, tenant) => {
     const rawOffset = req.query.offset;
@@ -197,7 +252,7 @@ export function registerDentalStudyRoutes(app: Express, deps: DentalStudyDepende
 
   app.get(studyRoute + '/:studyId/file', requireDentalStaff, withSql(async (req, res, sql, tenant) => {
     const { patientId, studyId } = req.params;
-    if (!/^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$/.test(studyId)) {
+    if (!studyIdPattern.test(studyId)) {
       res.status(404).json({ error: 'Estudio no encontrado.' });
       return;
     }

@@ -1,3 +1,4 @@
+import { DentalRadiographReviewPanel } from './DentalRadiographReviewPanel';
 import { MEDICAL_ATTACHMENT_MAX_BYTES, medicalAttachmentLabels, medicalAttachmentPath } from '../../domain/medicalAttachments';
 import { Camera, Download, FileImage, X } from 'lucide-react';
 import React, { useEffect, useId, useRef, useState } from 'react';
@@ -7,7 +8,7 @@ import {
 } from '../../domain/dentalStudies';
 
 type Visit = { id: string; consulted_at?: string; provider_name?: string };
-type Props = { companyId: string; patientId: string; visits?: Visit[]; medical?: boolean };
+type Props = { companyId: string; patientId: string; visits?: Visit[]; medical?: boolean; canReviewRadiographs?: boolean };
 type Kind = DentalStudyKind | keyof typeof medicalAttachmentLabels;
 type Attachment = Omit<DentalStudyMetadata, 'kind'> & { kind: Kind; storedSizeBytes?: number };
 const formatSize = (size: number) => size < 1024 ? `${size} B` : size < 1048576 ? `${Math.round(size / 1024)} KB` : `${(size / 1048576).toFixed(1)} MB`;
@@ -48,7 +49,7 @@ export function DentalStudiesPanel(props: Props) {
   return <DentalStudiesScope key={JSON.stringify([props.companyId, props.patientId, props.medical])} {...props} />;
 }
 
-function DentalStudiesScope({ companyId, patientId, visits = [], medical = false }: Props) {
+function DentalStudiesScope({ companyId, patientId, visits = [], medical = false, canReviewRadiographs = false }: Props) {
   const labelId = useId();
   const active = useRef<AbortController | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -287,6 +288,9 @@ function DentalStudiesScope({ companyId, patientId, visits = [], medical = false
               {study.mimeType !== 'application/pdf' && <button type="button" disabled={!!fileBusy} className={button} onClick={() => void getFile(study, 'preview')}>Ver imagen</button>}
               <button type="button" disabled={!!fileBusy} className={button} onClick={() => void getFile(study, 'download')}><Download className="mr-1 inline" size={16} aria-hidden /> Descargar original</button>
             </div>
+            {!medical && canReviewRadiographs && study.kind === 'radiograph' && <div className="w-full">
+              <DentalRadiographReviewPanel companyId={companyId} patientId={patientId} studyId={study.id} studyLabel={study.label} />
+            </div>}
           </article>;
         })}
       </div>)}
