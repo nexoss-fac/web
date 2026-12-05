@@ -43,6 +43,8 @@ import { BdvVerificationModal } from '../common/BdvVerificationModal';
 import { getTodayVenezuela, createSaleTimestamp } from '../../utils/dateUtils';
 import { COMPANY_INDUSTRIES, resolveIndustryTemplate } from '../../domain/companyIndustries';
 
+import { calculateCasheaSplit } from '../../domain/casheaSplit';
+
 export interface CartItem {
   product: ShoeProduct;
   quantity: number;
@@ -69,7 +71,6 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
 
   // Search & Filter State
   const [searchQuery, setSearchQuery] = useState('');
-  const [barcodeInput, setBarcodeInput] = useState('');
   const [barcodeNotice, setBarcodeNotice] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('Todas');
   const [selectedBrand, setSelectedBrand] = useState('Todas');
@@ -126,6 +127,8 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
 
   // Cashea Special Split State
   const [isCasheaSplitOpen, setIsCasheaSplitOpen] = useState(false);
+  const [casheaInitialMode, setCasheaInitialMode] = useState<'percent' | 'usd'>('percent');
+  const [casheaInitialUsd, setCasheaInitialUsd] = useState('');
   const [casheaDownPercent, setCasheaDownPercent] = useState<number>(40);
   const [casheaInstallments, setCasheaInstallments] = useState<3 | 6>(3);
   const [casheaDownAccount, setCasheaDownAccount] = useState<string>('Punto de Venta');
@@ -281,15 +284,13 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
 
   const handleBarcodeScan = (rawCode: string) => {
     const code = String(rawCode || '').replace(/\s+/g, '').trim().toUpperCase();
-    const isInternalCode128 = /^NX-[A-Z0-9]+-[A-F0-9]{8}$/.test(code);
-    if (!isInternalCode128 && ![8, 12, 13, 14].includes(code.length)) {
-      setBarcodeNotice('Código no válido. Se admiten EAN/UPC y códigos internos Code 128 de NEXOSS.');
-      return;
-    }
+    if (!code) return;
     const matches = products.filter((product) =>
       product.activo && String(product.codigo_barras || '').replace(/\s+/g, '').toUpperCase() === code
     );
     if (matches.length === 0) {
+      // Enter keeps ordinary text searches as filters, not failed scans.
+      if (!/^(?:NX-[A-Z0-9]+-[A-F0-9]{8}|NX[0-9]+|[0-9]{8}|[0-9]{12,14})$/.test(code)) return;
       setBarcodeNotice(`No hay un producto registrado con el código ${code}. Asígnalo desde Inventario.`);
       setSearchQuery(code);
       return;
@@ -304,7 +305,7 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
       return;
     }
     handleAddToCart(product);
-    setBarcodeNotice(`Agregado: ${product.nombre} · Talla ${product.talla}`);
+    setBarcodeNotice(`Agregado: ${product.nombre}${product.talla ? ` · ${industry.variantLabel} ${product.talla}` : ''}`);
     setSearchQuery('');
   };
 
@@ -386,6 +387,7 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
   };
 
   const handleClearCart = () => {
+    setBarcodeNotice('');
     setCart([]);
     setCustomerName('');
     setCustomerLastName('');
@@ -397,6 +399,8 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
     setApplyIva(false);
     setIvaIncluded(true);
     setMixedPayments([]);
+    setCasheaInitialMode('percent');
+    setCasheaInitialUsd('');
     setBdvVerifiedData(null);
     setEditingPricingId(null);
     setMobileActiveView('catalog');
@@ -437,26 +441,36 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
     setMixedPayments((prev) => prev.filter((p) => p.id !== id));
   };
 
-  // Cashea Automated Plan (Down payment in positive today + Cashea remaining pending in bank)
-  const handleApplyCasheaPlan = () => {
-    if (totalUsd <= 0) return;
-    const downUsd = Number(((totalUsd * casheaDownPercent) / 100).toFixed(2));
-    const casheaPendingUsd = Number((totalUsd - downUsd).toFixed(2));
+  const casheaSplit = calculateCasheaSplit(totalUsd, casheaInitialMode === 'usd'
+    ? { mode: 'usd', value: casheaInitialUsd }
+    : { mode: 'percent', value: casheaDownPercent }, casheaInstallments);
+  const casheaDownAccounts = accounts.filter((account) => !account.nombre.toLowerCase().includes('cashea'));
+  const selectedDownAccount = casheaDownAccounts.find((account) => account.nombre === casheaDownAccount)
+    || casheaDownAccounts[0];
+  const appliedCasheaPayments = mixedPayments.filter((payment) => payment.cuenta.toLowerCase().includes('cashea'));
+  const appliedCasheaUsd = appliedCasheaPayments.reduce((sum, payment) => sum + payment.monto_equivalente_usd, 0);
+  const appliedInitialUsd = mixedPayments.filter((payment) => !payment.cuenta.toLowerCase().includes('cashea'))
+    .reduce((sum, payment) => sum + payment.monto_equivalente_usd, 0);
+  const casheaCanApply = !!casheaSplit && (casheaSplit.initialUsd === 0 || !!selectedDownAccount);
 
-    const downAcc = accounts.find((a) => a.nombre === casheaDownAccount) || accounts.find((a) => a.nombre === 'Punto de Venta') || accounts[0];
-    const isDownBs = downAcc.moneda === 'Bs';
+  // The actual payment amounts use the same split shown in the preview.
+  const handleApplyCasheaPlan = () => {
+    if (!casheaSplit || !casheaCanApply) return;
+    const { initialUsd: downUsd, pendingUsd: casheaPendingUsd, installmentUsd, initialPercent } = casheaSplit;
+    const downAcc = selectedDownAccount;
+    const isDownBs = downAcc?.moneda === 'Bs';
     const downAmount = isDownBs ? Number((downUsd * effectiveExchangeRate).toFixed(2)) : downUsd;
 
-    const initialPay: SalePayment = {
+    const initialPay: SalePayment | null = downAcc && downUsd > 0 ? {
       id: `pay-inicial-${Date.now()}`,
       cuenta: downAcc.nombre,
       moneda: downAcc.moneda,
       monto: downAmount,
       tasa: isDownBs ? effectiveExchangeRate : 1,
       monto_equivalente_usd: downUsd,
-      referencia: `Inicial ${casheaDownPercent}% Cashea`,
+      referencia: casheaInitialMode === 'usd' ? `Inicial $${downUsd.toFixed(2)} USD Cashea` : `Inicial ${initialPercent}% Cashea`,
       estado_liquidacion: 'conciliado_en_banco',
-    };
+    } : null;
 
     const casheaPay: SalePayment = {
       id: `pay-cashea-${Date.now() + 1}`,
@@ -468,11 +482,11 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
       referencia: `Financiamiento ${casheaInstallments} Cuotas`,
       estado_liquidacion: 'pendiente_banco',
       numero_cuotas: casheaInstallments,
-      monto_cuota_usd: Number((casheaPendingUsd / casheaInstallments).toFixed(2)),
-      porcentaje_inicial: casheaDownPercent,
+      monto_cuota_usd: installmentUsd,
+      porcentaje_inicial: initialPercent,
     };
 
-    setMixedPayments([initialPay, casheaPay]);
+    setMixedPayments(initialPay ? [initialPay, casheaPay] : [casheaPay]);
     setIsMixedPaymentOpen(true);
     setIsCasheaSplitOpen(false);
   };
@@ -560,6 +574,10 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
     if (paymentCondition === 'credito') {
       finalPayments = [];
     } else if (isMixedPaymentOpen) {
+      if (appliedCasheaPayments.length && Math.round(totalPaidUsd * 100) !== Math.round(totalUsd * 100)) {
+        alert('Los pagos de Cashea no coinciden con el total. Revisa y vuelve a aplicar la división antes de facturar.');
+        return;
+      }
       if (Math.abs(totalPaidUsd - totalUsd) > 0.1 && totalPaidUsd < totalUsd) {
         alert(`Falta por cubrir $${(totalUsd - totalPaidUsd).toFixed(2)} para completar el pago.`);
         return;
@@ -756,7 +774,7 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
         
         {/* Shoe Catalog Column */}
         <div
-          className={`space-y-4 transition-all duration-200 ${
+          className={`self-stretch space-y-4 transition-all duration-200 ${
             mobileActiveView === 'billing' ? 'hidden lg:block' : 'block'
           } ${
             cart.length === 0
@@ -769,6 +787,36 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
           }`}
         >
           
+          {/* The search and hardware scanner share one field on the scrolling sales view. */}
+          <div className="sticky top-0 z-10 rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm" role="search" aria-label="Buscar productos">
+            <div className="relative">
+              <Search aria-hidden="true" className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+              <input
+                type="text"
+                id="pos-search-input"
+                aria-label="Buscar productos por nombre, marca, código de barras o variante"
+                autoComplete="off"
+                value={searchQuery}
+                onChange={(e) => { setSearchQuery(e.target.value); setBarcodeNotice(''); }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.repeat) {
+                    e.preventDefault();
+                    handleBarcodeScan(e.currentTarget.value);
+                  }
+                }}
+                placeholder={`Buscar por ${industry.productLabel.toLowerCase()}, marca, código o ${industry.variantLabel.toLowerCase()}…`}
+                className="w-full pl-9 pr-16 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-indigo-500 focus:bg-white focus:ring-1 focus:ring-indigo-500"
+              />
+              {searchQuery && (
+                <button type="button" onClick={() => { setSearchQuery(''); setBarcodeNotice(''); }}
+                  className="absolute right-3 top-2.5 px-2 py-0.5 text-xs font-bold text-slate-500 hover:text-slate-800 bg-slate-200/80 rounded-lg cursor-pointer">
+                  Limpiar
+                </button>
+              )}
+            </div>
+            {barcodeNotice && <p role="status" className="text-[11px] mt-1 text-slate-600">{barcodeNotice}</p>}
+          </div>
+
           {/* Search & Filter Bar */}
           <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
             {/* Category Quick Filter Pills - Horizontally scrollable on mobile */}
@@ -788,48 +836,6 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
                   {cat.label}
                 </button>
               ))}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <div className="relative">
-                <input
-                  type="text"
-                  inputMode="text"
-                  id="pos-barcode-scan"
-                  value={barcodeInput}
-                  onChange={(e) => setBarcodeInput(e.target.value.replace(/[^\x20-\x7E]/g, '').slice(0, 32))}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleBarcodeScan(barcodeInput);
-                      setBarcodeInput('');
-                    }
-                  }}
-                  placeholder="Escanear EAN / UPC / Code 128 (clic aquí)"
-                  aria-label="Escanear código de barras EAN, UPC o Code 128"
-                  className="w-full px-3 py-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-sm text-slate-900 font-mono placeholder-emerald-700 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
-                />
-                {barcodeNotice && <p role="status" aria-live="polite" className="text-[11px] mt-1 text-slate-600">{barcodeNotice}</p>}
-              </div>
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-              <input
-                type="text"
-                id="pos-search-input"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={`Buscar por ${industry.productLabel.toLowerCase()}, marca, código o ${industry.variantLabel.toLowerCase()}...`}
-                className="w-full pl-9 pr-16 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-indigo-500 focus:bg-white focus:ring-1 focus:ring-indigo-500 transition"
-              />
-              {searchQuery && (
-                <button
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-3 top-2.5 px-2 py-0.5 text-xs font-bold text-slate-500 hover:text-slate-800 bg-slate-200/80 rounded-lg cursor-pointer"
-                >
-                  Limpiar
-                </button>
-              )}
-              </div>
             </div>
 
             {/* Quick Filters */}
@@ -1727,46 +1733,20 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
                           Cobro Multimoneda Combinado:
                         </div>
 
-                        {/* Resumen explícito de Cashea, incluyendo 0% de inicial */}
-                        {mixedPayments.some((pay) => (pay.cuenta || '').toLowerCase().includes('cashea')) && (
+                        {appliedCasheaPayments.length > 0 && (
                           <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 space-y-1.5 text-xs sm:text-sm">
                             <div className="font-black text-amber-900">CASHEA — Resumen de facturación</div>
                             <div className="flex justify-between font-bold text-slate-700">
-                              <span>Inicial:</span>
-                              <span>{casheaDownPercent}% — ${((totalUsd * casheaDownPercent) / 100).toFixed(2)} USD</span>
+                              <span>Pago inicial:</span>
+                              <span>${appliedInitialUsd.toFixed(2)} USD</span>
                             </div>
                             <div className="flex justify-between font-bold text-slate-700">
                               <span>Financiamiento Cashea:</span>
-                              <span>{100 - casheaDownPercent}% — ${(totalUsd * (100 - casheaDownPercent) / 100).toFixed(2)} USD</span>
+                              <span>${appliedCasheaUsd.toFixed(2)} USD</span>
                             </div>
                             <div className="text-[11px] text-amber-800 font-semibold">
-                              {casheaDownPercent === 0
-                                ? 'Inicial hoy: $0.00. El 100% queda pendiente de liquidación por Cashea.'
-                                : 'La inicial entra como pago inmediato y el saldo queda pendiente de liquidación por Cashea.'}
+                              El saldo de Cashea queda pendiente de liquidación.
                             </div>
-                          </div>
-                        )}
-
-                        {/* Resumen Cashea explícito, incluido cuando la inicial es 0% */}
-                        {mixedPayments.some((pay) => (pay.cuenta || '').toLowerCase().includes('cashea')) && (
-                          <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl space-y-1.5 text-xs sm:text-sm">
-                            <div className="flex items-center justify-between font-black text-amber-900">
-                              <span>CASHEA</span>
-                              <span>{casheaDownPercent}% inicial</span>
-                            </div>
-                            <div className="flex justify-between text-amber-800">
-                              <span>Inicial:</span>
-                              <strong>${((totalUsd * casheaDownPercent) / 100).toFixed(2)}</strong>
-                            </div>
-                            <div className="flex justify-between text-amber-800">
-                              <span>Financiamiento Cashea:</span>
-                              <strong>${(totalUsd - (totalUsd * casheaDownPercent) / 100).toFixed(2)}</strong>
-                            </div>
-                            {casheaDownPercent === 0 && (
-                              <div className="pt-1 border-t border-amber-200 font-black text-amber-900">
-                                Inicial 0% — $0,00 · 100% pendiente por liquidar
-                              </div>
-                            )}
                           </div>
                         )}
 
@@ -1891,7 +1871,31 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
                             </div>
                           </div>
 
-                          {/* Selector Porcentaje Inicial */}
+                          <div>
+                            <label htmlFor="cashea-initial-mode" className="text-xs font-black text-slate-700 block mb-1">Cómo ingresar la inicial:</label>
+                            <select
+                              id="cashea-initial-mode"
+                              value={casheaInitialMode}
+                              onChange={(e) => setCasheaInitialMode(e.target.value === 'usd' ? 'usd' : 'percent')}
+                              className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm font-bold"
+                            >
+                              <option value="percent">Porcentaje (%)</option>
+                              <option value="usd">Monto fijo (USD)</option>
+                            </select>
+                          </div>
+                          {casheaInitialMode === 'usd' ? (
+                            <div>
+                              <label htmlFor="cashea-initial-usd" className="text-xs font-black text-slate-700 block mb-1">Inicial a cobrar hoy (USD):</label>
+                              <input id="cashea-initial-usd" type="text" inputMode="decimal" value={casheaInitialUsd}
+                                onChange={(e) => setCasheaInitialUsd(e.target.value)}
+                                placeholder="25,50"
+                                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm font-bold"
+                              />
+                              {casheaInitialUsd.trim() && !casheaSplit && (
+                                <p className="mt-1 text-xs text-red-700" role="alert">Ingresa un monto desde $0, menor al total y con hasta dos decimales.</p>
+                              )}
+                            </div>
+                          ) : (
                           <div>
                             <label className="text-xs font-black text-slate-700 block mb-1">
                               Porcentaje de Inicial a cobrar hoy:
@@ -1925,18 +1929,19 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
                             </div>
                           </div>
 
+                          )}
+
                           {/* Cuenta para recibir la inicial */}
                           <div>
                             <label className="text-xs font-black text-slate-700 block mb-1">
                               Método para cobrar la inicial (entra en POSITIVO hoy):
                             </label>
                             <select
-                              value={casheaDownAccount}
+                              value={selectedDownAccount?.nombre ?? ''}
                               onChange={(e) => setCasheaDownAccount(e.target.value)}
                               className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm font-bold text-slate-800"
                             >
-                              {accounts
-                                .filter((a) => !(a.nombre || '').toLowerCase().includes('cashea'))
+                              {casheaDownAccounts
                                 .map((a, idx) => (
                                   <option key={idx} value={a.nombre}>
                                     {a.nombre} ({a.moneda})
@@ -1945,33 +1950,35 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
                             </select>
                           </div>
 
-                          {/* Previsualización en vivo de la división */}
+                          {casheaSplit && (
                           <div className="p-3 bg-white rounded-xl border border-amber-200 text-xs sm:text-sm space-y-1.5 font-mono">
                             <div className="flex justify-between text-emerald-700 font-black">
-                              <span>🟢 Inicial hoy ({casheaDownPercent}%):</span>
+                              <span>🟢 Inicial hoy:</span>
                               <span>
-                                ${((totalUsd * casheaDownPercent) / 100).toFixed(2)} USD
+                                ${casheaSplit.initialUsd.toFixed(2)} USD
                                 <span className="text-xs text-slate-500 ml-1.5">
-                                  (~{(((totalUsd * casheaDownPercent) / 100) * effectiveExchangeRate).toFixed(2)} Bs)
+                                  (~{(casheaSplit.initialUsd * effectiveExchangeRate).toFixed(2)} Bs)
                                 </span>
                               </span>
                             </div>
                             <div className="flex justify-between text-amber-700 font-black">
-                              <span>⏳ Saldo Cashea ({100 - casheaDownPercent}%):</span>
+                              <span>⏳ Saldo Cashea:</span>
                               <span>
-                                ${(totalUsd - (totalUsd * casheaDownPercent) / 100).toFixed(2)} USD (Por conciliar)
+                                ${casheaSplit.pendingUsd.toFixed(2)} USD (Por conciliar)
                               </span>
                             </div>
                             <div className="flex justify-between text-slate-700 font-bold">
                               <span>Estimado por cuota ({casheaInstallments}):</span>
-                              <span>${((totalUsd - (totalUsd * casheaDownPercent) / 100) / casheaInstallments).toFixed(2)} USD</span>
+                              <span>${casheaSplit.installmentUsd.toFixed(2)} USD</span>
                             </div>
                           </div>
 
+                          )}
                           <button
                             type="button"
                             onClick={handleApplyCasheaPlan}
-                            className="w-full py-2.5 bg-amber-500 hover:bg-amber-600 text-white font-black rounded-xl text-xs sm:text-sm shadow-2xs transition cursor-pointer flex items-center justify-center gap-1.5"
+                            disabled={!casheaCanApply}
+                            className="w-full py-2.5 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black rounded-xl text-xs sm:text-sm shadow-2xs transition cursor-pointer flex items-center justify-center gap-1.5"
                           >
                             <Check className="w-4 h-4" />
                             <span>Aplicar División Cashea al Cobro</span>

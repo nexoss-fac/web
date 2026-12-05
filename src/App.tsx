@@ -146,7 +146,7 @@ function AppContent() {
       />
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 bg-slate-50 text-slate-900 min-h-screen">
+      <div className={`flex-1 flex flex-col min-w-0 bg-slate-50 text-slate-900 ${activeTab === 'pos' ? 'h-dvh min-h-0' : 'min-h-screen'}`}>
         
         {/* High Density White Top Header with Live Revenue */}
         {isCompanyAdmin && <PushNotificationSettings key={activeCompanyId} mode="prompt" />}
@@ -163,7 +163,7 @@ function AppContent() {
         />
 
         {/* Dynamic Page Views with Suspense */}
-        <main className={`flex-1 overflow-y-auto pb-24 lg:pb-6 ${activeTab === 'pos' || activeTab === 'reports' ? 'p-0' : 'p-3 sm:p-6'}`}>
+        <main className={`flex-1 overflow-y-auto pb-24 lg:pb-6 ${activeTab === 'pos' ? 'min-h-0 px-0 pt-0' : activeTab === 'reports' ? 'p-0' : 'p-3 sm:p-6'}`}>
           <Suspense fallback={<ViewFallback />}>
             {activeTab === 'pos' && <PointOfSale key={activeCompanyId} industryTemplate={companyIndustry} onNavigateToLayaways={userRole === 'admin' ? () => setActiveTab('layaways') : undefined} />}
             {activeTab === 'inventory' && <InventoryManager key={activeCompanyId} pendingAleReview={pendingAleReview} onAleReviewHandled={() => setPendingAleReview(null)} inventoryAiAction={inventoryAiAction} onInventoryAiActionHandled={() => setInventoryAiAction(null)} />}
