@@ -1,3 +1,4 @@
+import { professionalRegistryForWorkspace, projectProfessionalRegistry } from '../../src/domain/doctorProfessionalProfile.ts';
 import {actaStatus,companySigningKey,credentials,issueActa,readSignedActa,revokeActa} from './dentalActaSigningStore.ts';
 import {createActaSnapshot,renderSignedActa} from './dentalActaSnapshot.ts';
 import {actaCompany,privateActaHeaders} from './dentalActaSigningRoutes.ts';
@@ -46,7 +47,7 @@ async function clinicalIssuer(req: Request, res: Response, sql: Sql) {
   const issuer = await resolveClinicalIssuer(sql, tenant, text(req.body?.providerName, 180));
   if (!issuer) {
     if (tenant.role === 'doctor') {
-      res.status(409).json({ code: 'PROFESSIONAL_PROFILE_REQUIRED', error: 'Completa tu perfil profesional (título, especialidad, MPPS y CMEB) para emitir este documento.' });
+      res.status(409).json({ code: 'PROFESSIONAL_PROFILE_REQUIRED', error: 'Completa tu nombre y título profesional para emitir este documento.' });
     } else {
       res.status(400).json({ error: 'Indica el profesional responsable del documento.' });
     }
@@ -124,8 +125,8 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler, ac
     if(!planRevision(revision)||!plan)return res.status(400).json({error:'Revisa las etapas, los tratamientos, las fechas y los montos.'});
     const author=validateProfessionalProfile(await readProfessionalProfile(sql,t));
     if(!author.ok)return res.status(409).json({error:'Completa tu perfil profesional antes de guardar.'});
-    const {fullName,professionalTitle,specialty,mpps,cmeb}=author.profile;
-    const record=await saveDentalPlan(sql,t.companyId,req.params.patientId,revision,plan,t.uid,{fullName,professionalTitle,specialty,mpps,cmeb});
+    const {fullName,professionalTitle,specialty,mpps,cov}=author.profile;
+    const record=await saveDentalPlan(sql,t.companyId,req.params.patientId,revision,plan,t.uid,{fullName,professionalTitle,specialty,mpps,cov});
     return record?res.status(201).json({record}):res.status(409).json({error:'El plan cambió o se intentó modificar un precio o un concepto ya enviado. No se sobrescribió nada.'});
   },['doctor']));
   app.post(planRoute+'/dispatch',...route(async(req,res,sql)=>{
@@ -148,7 +149,8 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler, ac
     if(!planRevision(revision)||revision===0||(mode!=='clinic'&&mode!=='remote')||req.body?.contactConfirmed!==true)
       return res.status(400).json({error:'Confirma la identificación presencial o el correo registrado.'});
     const professional=validateProfessionalProfile(await readProfessionalProfile(sql,t));
-    if(!professional.ok)return res.status(409).json({error:'Completa tu perfil profesional primero.'});
+    if(!professional.ok || !professional.profile.specialty || !professional.profile.mpps || !professional.profile.cov)
+      return res.status(409).json({error:'Para solicitar la firma electrónica del acta, completa el perfil con especialidad, MPPS y COV.'});
     const [row]=await sql`SELECT p.first_name,p.last_name,p.national_id,p.patient_number,p.email,p.birth_date::text AS birth_date,v.revision,v.plan,v.author,v.saved_at
       FROM health_patients p JOIN health_dental_plan_versions v ON v.patient_id=p.id
       WHERE p.id=${patient} AND v.company_id=${t.companyId} AND v.revision=${revision} AND v.author_id=${t.uid} LIMIT 1`;
@@ -258,16 +260,20 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler, ac
 
   app.get('/api/health/professional-profile', ...route(async (req, res, sql) => {
     res.set('Cache-Control', 'no-store');
-    const profile = await readProfessionalProfile(sql, clinicalTenant(req));
-    return res.json({ profile, complete: validateProfessionalProfile(profile).ok });
+    const tenant = clinicalTenant(req);
+    const registry = professionalRegistryForWorkspace(tenant.industryTemplate, tenant.healthSpecialty);
+    const profile = await readProfessionalProfile(sql, tenant);
+    return res.json({ profile: profile && projectProfessionalRegistry(profile, registry), complete: validateProfessionalProfile(profile).ok, registry });
   }, ['doctor']));
 
   app.put('/api/health/professional-profile', ...route(async (req, res, sql) => {
     res.set('Cache-Control', 'no-store');
-    const validated = validateProfessionalProfile(req.body);
+    const tenant = clinicalTenant(req);
+    const registry = professionalRegistryForWorkspace(tenant.industryTemplate, tenant.healthSpecialty);
+    const validated = validateProfessionalProfile(req.body, registry);
     if (validated.ok === false) return res.status(400).json({ error: validated.error });
-    const profile = await saveProfessionalProfile(sql, clinicalTenant(req), validated.profile);
-    return res.json({ profile, complete: true });
+    const profile = await saveProfessionalProfile(sql, tenant, validated.profile, registry);
+    return res.json({ profile: projectProfessionalRegistry(profile, registry), complete: true, registry });
   }, ['doctor']));
 
   app.get('/api/health/patients', ...route(async (_req, res, sql) => {
@@ -435,8 +441,8 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler, ac
     const provider = await clinicalIssuer(req, res, sql);
     if (!provider) return;
     const id = randomUUID();
-    const rows = await sql`INSERT INTO health_prescriptions (id, patient_id, consultation_id, provider_name, provider_title, provider_specialty, provider_mpps, provider_cmeb, medication_name, dosage, frequency, duration, instructions, created_by)
-      VALUES (${id}, ${patientId}, ${text(req.body?.consultationId, 64) || null}, ${provider.name}, ${provider.professionalTitle}, ${provider.specialty}, ${provider.mpps}, ${provider.cmeb}, ${medication}, ${text(req.body?.dosage, 160)}, ${text(req.body?.frequency, 160)}, ${text(req.body?.duration, 120)}, ${text(req.body?.instructions, 3000)}, ${identity(req)}) RETURNING *`;
+    const rows = await sql`INSERT INTO health_prescriptions (id, patient_id, consultation_id, provider_name, provider_title, provider_specialty, provider_mpps, provider_cmeb, provider_cov, medication_name, dosage, frequency, duration, instructions, created_by)
+      VALUES (${id}, ${patientId}, ${text(req.body?.consultationId, 64) || null}, ${provider.name}, ${provider.professionalTitle}, ${provider.specialty}, ${provider.mpps}, ${provider.cmeb}, ${provider.cov}, ${medication}, ${text(req.body?.dosage, 160)}, ${text(req.body?.frequency, 160)}, ${text(req.body?.duration, 120)}, ${text(req.body?.instructions, 3000)}, ${identity(req)}) RETURNING *`;
     return res.status(201).json({ prescription: rows[0] });
   }));
 
@@ -446,8 +452,8 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler, ac
     const provider = await clinicalIssuer(req, res, sql);
     if (!provider) return;
     const id = randomUUID();
-    const rows = await sql`INSERT INTO health_exam_orders (id, patient_id, consultation_id, provider_name, provider_title, provider_specialty, provider_mpps, provider_cmeb, exam_name, instructions, created_by)
-      VALUES (${id}, ${patientId}, ${text(req.body?.consultationId, 64) || null}, ${provider.name}, ${provider.professionalTitle}, ${provider.specialty}, ${provider.mpps}, ${provider.cmeb}, ${examName}, ${text(req.body?.instructions, 3000)}, ${identity(req)}) RETURNING *`;
+    const rows = await sql`INSERT INTO health_exam_orders (id, patient_id, consultation_id, provider_name, provider_title, provider_specialty, provider_mpps, provider_cmeb, provider_cov, exam_name, instructions, created_by)
+      VALUES (${id}, ${patientId}, ${text(req.body?.consultationId, 64) || null}, ${provider.name}, ${provider.professionalTitle}, ${provider.specialty}, ${provider.mpps}, ${provider.cmeb}, ${provider.cov}, ${examName}, ${text(req.body?.instructions, 3000)}, ${identity(req)}) RETURNING *`;
     return res.status(201).json({ examOrder: rows[0] });
   }));
 
@@ -457,8 +463,8 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler, ac
     const provider = await clinicalIssuer(req, res, sql);
     if (!provider) return;
     const id = randomUUID();
-    const rows = await sql`INSERT INTO health_patient_reports (id, patient_id, consultation_id, title, patient_visible_content, provider_name, provider_title, provider_specialty, provider_mpps, provider_cmeb, created_by)
-      VALUES (${id}, ${patientId}, ${text(req.body?.consultationId, 64) || null}, ${title}, ${content}, ${provider.name}, ${provider.professionalTitle}, ${provider.specialty}, ${provider.mpps}, ${provider.cmeb}, ${identity(req)}) RETURNING *`;
+    const rows = await sql`INSERT INTO health_patient_reports (id, patient_id, consultation_id, title, patient_visible_content, provider_name, provider_title, provider_specialty, provider_mpps, provider_cmeb, provider_cov, created_by)
+      VALUES (${id}, ${patientId}, ${text(req.body?.consultationId, 64) || null}, ${title}, ${content}, ${provider.name}, ${provider.professionalTitle}, ${provider.specialty}, ${provider.mpps}, ${provider.cmeb}, ${provider.cov}, ${identity(req)}) RETURNING *`;
     return res.status(201).json({ report: rows[0] });
   }));
 
