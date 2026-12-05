@@ -44,6 +44,10 @@ import { getTodayVenezuela, createSaleTimestamp } from '../../utils/dateUtils';
 import { COMPANY_INDUSTRIES, resolveIndustryTemplate } from '../../domain/companyIndustries';
 
 import { calculateCasheaSplit } from '../../domain/casheaSplit';
+import { catalogVariantLabel, descendingFootwearTags, orderFootwearCatalog } from '../../domain/footwearDisplayOrder';
+
+const normalizedType = (value: string) => value.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const matchesType = (type: string, selected: string) => selected === 'Todos' || normalizedType(type || '') === normalizedType(selected);
 
 export interface CartItem {
   product: ShoeProduct;
@@ -193,31 +197,34 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
     const existing = products.map((p) => p.tipo).filter(Boolean);
     return ['Todos', ...Array.from(new Set([...requestedTypes, ...existing]))];
   }, [products, isFootwear]);
-  const variantOptions = useMemo(() => {
-    if (isFootwear) return ['Todas', '36', '37', '38', '39', '40', '41', '42', '43', '44'];
-    const variants = Array.from(new Set(products.map((product) => String(product.talla || '').trim()).filter(Boolean))).sort();
-    return ['Todas', ...variants];
-  }, [products, isFootwear]);
   const productCategories = useMemo(
     () => Array.from(new Set(products.map((product) => String(product.categoria || '').trim()).filter(Boolean))).sort(),
     [products],
   );
 
+  const availableProducts = useMemo(() => products.filter(product =>
+    product?.activo && product.clasificacion_inventario !== 'Materia prima'
+    && product.clasificacion_inventario !== 'Productos en proceso'), [products]);
+  const variantOptions = useMemo(() => {
+    if (isFootwear) {
+      const byType = availableProducts.filter(p =>
+        (selectedCategory === 'Todas' || (p.categoria || 'Calzado') === selectedCategory) && matchesType(p.tipo, selectedType));
+      return ['Todas', ...descendingFootwearTags(byType)];
+    }
+    const variants = Array.from(new Set(products.map(product => catalogVariantLabel(product.talla)).filter(Boolean))).sort();
+    return ['Todas', ...variants];
+  }, [products, availableProducts, isFootwear, selectedCategory, selectedType]);
+
   // Filtered Products
   const filteredProducts = useMemo(() => {
     const query = (searchQuery || '').toLowerCase().trim();
-    return products.filter((p) => {
-      if (!p || !p.activo) return false;
-      // El punto de venta solo ofrece artículos vendibles. Las materias primas y
-      // productos en proceso se consumen en producción, nunca se facturan como producto final.
-      if (p.clasificacion_inventario === 'Materia prima' || p.clasificacion_inventario === 'Productos en proceso') return false;
-
+    const matches = availableProducts.filter((p) => {
       const nombre = (p.nombre || '').toLowerCase();
       const sku = (p.sku || '').toLowerCase();
       const barcode = String(p.codigo_barras || '').toLowerCase();
       const color = (p.color || '').toLowerCase();
       const marca = (p.marca || '').toLowerCase();
-      const talla = String(p.talla || '');
+      const talla = catalogVariantLabel(p.talla);
 
       const matchSearch =
         !query ||
@@ -232,16 +239,13 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
         selectedCategory === 'Todas' || (p.categoria || 'Calzado') === selectedCategory;
 
       const matchBrand = selectedBrand === 'Todas' || (p.marca || '') === selectedBrand;
-      const matchType =
-        selectedType === 'Todos' ||
-        (p.tipo || '').toLowerCase() === selectedType.toLowerCase() ||
-        (p.tipo || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '') ===
-          selectedType.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const matchType = matchesType(p.tipo, selectedType);
       const matchSize = selectedSize === 'Todas' || talla === selectedSize;
 
       return matchCategory && matchSearch && matchBrand && matchType && matchSize;
     });
-  }, [products, searchQuery, selectedCategory, selectedBrand, selectedType, selectedSize]);
+    return isFootwear ? orderFootwearCatalog(matches) : matches;
+  }, [availableProducts, isFootwear, searchQuery, selectedCategory, selectedBrand, selectedType, selectedSize]);
 
   // Cart Calculations
   const subtotalUsd = useMemo(() => {
@@ -826,7 +830,7 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
                 <button
                   key={cat.id}
                   type="button"
-                  onClick={() => setSelectedCategory(cat.id)}
+                  onClick={() => { setSelectedCategory(cat.id); if (isFootwear) setSelectedSize('Todas'); }}
                   className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 ${
                     selectedCategory === cat.id
                       ? 'bg-indigo-600 text-white font-black shadow-xs'
@@ -839,13 +843,15 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
             </div>
 
             {/* Quick Filters */}
-            {(isFootwear || variantOptions.length > 1) && <div className="flex items-center gap-1.5 text-xs overflow-x-auto no-scrollbar py-0.5">
+            {(isFootwear || variantOptions.length > 1) && <div role="group" aria-label={isFootwear ? 'Filtrar por talla' : 'Filtrar por variante'} className="flex items-center gap-1.5 text-xs overflow-x-auto no-scrollbar py-0.5">
               <span className="text-slate-500 font-bold flex items-center gap-1 mr-1 text-[11px] shrink-0 uppercase tracking-wider">
                 <Layers className="w-3.5 h-3.5 text-indigo-600" /> {industry.variantLabel}:
               </span>
               {variantOptions.map((sz) => (
                 <button
                   key={sz}
+                  type="button"
+                  aria-pressed={selectedSize === sz}
                   onClick={() => setSelectedSize(sz)}
                   className={`px-2.5 py-1 rounded-lg font-mono text-xs transition-colors cursor-pointer shrink-0 ${
                     selectedSize === sz
@@ -861,10 +867,11 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
             {/* Filter by Brand & Type */}
             <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
               <div>
-                <label className="text-[10px] uppercase font-bold text-slate-500 block mb-1 tracking-wider">
+                <label htmlFor="pos-brand-filter" className="text-[10px] uppercase font-bold text-slate-500 block mb-1 tracking-wider">
                   {isFootwear ? 'Marca de Calzado' : 'Marca'}
                 </label>
                 <select
+                  id="pos-brand-filter"
                   value={selectedBrand}
                   onChange={(e) => setSelectedBrand(e.target.value)}
                   className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:border-indigo-500 focus:bg-white"
@@ -876,12 +883,13 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
               </div>
 
               <div>
-                <label className="text-[10px] uppercase font-bold text-slate-500 block mb-1 tracking-wider">
+                <label htmlFor="pos-type-filter" className="text-[10px] uppercase font-bold text-slate-500 block mb-1 tracking-wider">
                   {isFootwear ? 'Tipo de Calzado' : 'Tipo de producto'}
                 </label>
                 <select
+                  id="pos-type-filter"
                   value={selectedType}
-                  onChange={(e) => setSelectedType(e.target.value)}
+                  onChange={(e) => { setSelectedType(e.target.value); if (isFootwear) setSelectedSize('Todas'); }}
                   className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:border-indigo-500 focus:bg-white"
                 >
                   {shoeTypes.map((t, idx) => (
