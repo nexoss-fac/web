@@ -14,3 +14,24 @@ test('cuando hay representante no confunde el documento del paciente con el del 
  assert.ok(html.includes('Firmante:</b> Representante ficticio'));
  assert.equal((html.match(/DEMO-ID/g)||[]).length,1);
 });
+
+test('el acta impresa solo muestra los números de registro que se suministraron',()=>{
+ const author={...version.author,specialty:'',mpps:'',cmeb:' '};
+ const empty=buildDentalPlanActa({...version,author},fixture);
+ assert.ok(empty.includes('Dra. Ejemplo · Odontóloga'));
+ assert.doesNotMatch(empty,/MPPS:|CMEB:/);
+ const one=buildDentalPlanActa({...version,author:{...author,mpps:'DEMO-1'}},fixture);
+ assert.match(one,/MPPS: DEMO-1/);
+ assert.doesNotMatch(one,/CMEB:/);
+ const full=buildDentalPlanActa(version,fixture);
+ assert.match(full,/MPPS: DEMO-1 · CMEB: DEMO-2/);
+});
+
+test('un acta nueva muestra COV sin usar CMEB como sustituto',()=>{
+ const dental=buildDentalPlanActa({...version,author:{fullName:'Dra. Ejemplo',professionalTitle:'Odontóloga',specialty:'',mpps:'A-1',cov:'B-2'}},fixture);
+ assert.match(dental,/MPPS: A-1 · COV: B-2/);
+ assert.doesNotMatch(dental,/CMEB:/);
+ const historical=buildDentalPlanActa(version,fixture);
+ assert.match(historical,/CMEB: DEMO-2/);
+ assert.doesNotMatch(historical,/COV:/);
+});

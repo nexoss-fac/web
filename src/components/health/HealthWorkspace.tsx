@@ -1,6 +1,7 @@
 import { DentalPlanPanel } from './DentalPlanPanel';
 import { DentalEvaluationPanel } from './DentalEvaluationPanel';
 import { PatientBloodTypeSelect } from './PatientBloodTypeSelect';
+import { PatientBirthdaysNotice } from './PatientBirthdaysNotice';
 import { ageAtIssue, describeExamMeasures, examMeasureFields, insertReportList, mergeExamMeasureLines, type ExamMeasures } from './clinicalReportEditor';
 import { ClinicQuoteEditor } from './ClinicBilling';
 import { MedicationCatalogSuggestions } from './MedicationCatalogSuggestions';
@@ -76,7 +77,7 @@ function formGroups(kind: FormKind): FormGroup[] {
   return [{ fields }];
 }
 
-type ActiveProfessional = { fullName: string; professionalTitle: string; specialty: string; mpps: string; cmeb: string };
+type ActiveProfessional = { fullName: string; professionalTitle: string; specialty: string; mpps: string; cmeb: string; cov: string };
 const clinicalDictationFieldLimits: Record<string, number> = {
   reason: 2000, allergies: 2000, smokingHabits: 1000, internalNotes: 6000,
 };
@@ -89,6 +90,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
   const [professional, setProfessional] = useState<ActiveProfessional | null>(null);
   const [section, setSection] = useState<Section>('patients');
   const [patients, setPatients] = useState<Patient[]>([]);
+  const [birthdayRevision, refreshBirthdays] = useState(0);
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [record, setRecord] = useState<RecordData | null>(null);
@@ -258,7 +260,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'No se pudo guardar el registro.');
       setFormKind(null);
-      if (patientForm) { await loadPatients(); if (data.patient?.id) await loadRecord(data.patient.id); }
+      if (patientForm) { refreshBirthdays(revision => revision + 1); await loadPatients(); if (data.patient?.id) await loadRecord(data.patient.id); }
       else if (formPatient && activePatient.current === formPatient.id) await loadRecord(formPatient.id);
     } catch (cause) { setFormError(cause instanceof Error ? cause.message : 'No se pudo guardar el registro.'); }
     finally { setSaving(false); }
@@ -290,6 +292,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
       professionalSpecialty: item.provider_specialty,
       professionalMpps: item.provider_mpps,
       professionalCmeb: item.provider_cmeb,
+      professionalCov: item.provider_cov,
     });
     if (!ok) setError('No se pudo abrir la vista de impresión. Permite las ventanas emergentes de NEXOSS y vuelve a intentar.');
   };
@@ -320,6 +323,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
     <header className="flex flex-wrap items-center justify-between gap-4"><div><p className="text-xs font-bold uppercase tracking-widest text-teal-800">Espacio clínico</p><h1 className="mt-1 text-2xl font-semibold">{dentalCatalog ? 'Odontología' : 'Salud y bienestar'}</h1><p className="mt-1 text-sm text-slate-600">Pacientes, citas y documentación clínica de esta empresa.</p></div><button onClick={() => openForm('patient')} className="rounded-lg bg-[#102b4c] px-4 py-2.5 text-sm font-semibold text-white"><Plus className="mr-1 inline h-4 w-4" />Nuevo paciente</button></header>
     <nav className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">{(Object.keys(sectionLabels) as Section[]).filter((item) => (canManagePayments || item !== 'payments') && (canManageInventory || item !== 'inventory') && (dentalCatalog || item !== 'dental')).map((item) => <button key={item} onClick={() => setSection(item)} className={`rounded-lg px-3 py-2 text-sm ${section === item ? 'bg-[#102b4c] text-white' : 'bg-white text-slate-700'}`}>{sectionLabels[item]}</button>)}</nav>
     {error && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</div>}
+    {section === 'patients' && companyId && <PatientBirthdaysNotice key={companyId} companyId={companyId} revision={birthdayRevision} onOpenPatient={loadRecord} />}
     {section === 'patients' && <div className="grid gap-5 lg:grid-cols-[300px_1fr]">
       <aside className="rounded-xl border border-slate-200 bg-white p-4"><label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3"><Search className="h-4 w-4 text-slate-400" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Buscar paciente" className="w-full py-2 text-sm outline-none" /></label><div className="mt-3 max-h-[65vh] space-y-1 overflow-y-auto">{loading ? <p className="p-3 text-sm text-slate-500">Cargando pacientes…</p> : filtered.map((patient) => <button key={patient.id} onClick={() => void loadRecord(patient.id)} className={`w-full rounded-lg p-3 text-left ${selectedId === patient.id ? 'bg-teal-50 ring-1 ring-teal-300' : 'hover:bg-slate-50'}`}><strong className="block text-sm">{patient.last_name}, {patient.first_name}</strong><span className="text-xs text-slate-500">{patient.patient_number} · {patient.phone || 'Sin teléfono'}</span></button>)}</div></aside>
       <main className="min-w-0">{!record ? <div className="flex min-h-72 flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white text-center"><Users className="h-8 w-8 text-slate-400" /><h2 className="mt-3 font-semibold">{recordLoading ? 'Cargando expediente…' : 'Selecciona un paciente'}</h2><p className="mt-1 text-sm text-slate-500">{recordLoading ? 'Espera mientras abrimos el expediente.' : 'Abre un expediente o registra un paciente nuevo.'}</p></div> : <div className="space-y-6">
@@ -363,7 +367,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
             className="font-semibold text-teal-900 underline underline-offset-2">Consultar Vademecum Venezuela</a> <span className="text-xs text-slate-600">(sitio externo, sin enviar el nombre del paciente ni lo que escribiste en el récipe)</span></p>
         </div>}
         {isDoctor && isClinicalIssuance(formKind) && !professional && <div className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
-          Completa tu nombre, título, especialidad, MPPS y CMEB antes de emitir. <button type="button" className="font-semibold underline" onClick={() => window.dispatchEvent(new Event('nexoss:open-professional-profile'))}>Abrir perfil profesional</button>
+          Completa tu nombre y título profesional antes de emitir. <button type="button" className="font-semibold underline" onClick={() => window.dispatchEvent(new Event('nexoss:open-professional-profile'))}>Abrir perfil profesional</button>
         </div>}
         {formKind === 'report' && <p className="mb-4 rounded-lg bg-teal-50 p-3 text-sm text-teal-900">Escribe solo lo que se entregará al paciente. Las notas internas no se copian al informe.{editingReport && ' Al guardar se conserva la versión anterior; los PDF ya descargados no cambian.'}</p>}
         {formKind === 'appointment' && activeDentalServices.length > 0 && <label className="mb-4 block text-sm">

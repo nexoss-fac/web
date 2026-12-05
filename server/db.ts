@@ -706,14 +706,15 @@ export async function initDatabaseSchema() {
       await sql`CREATE TABLE IF NOT EXISTS health_professional_profiles (
         company_id VARCHAR(64) NOT NULL, user_id VARCHAR(128) NOT NULL,
         full_name VARCHAR(180) NOT NULL, professional_title VARCHAR(180) NOT NULL, specialty VARCHAR(180) NOT NULL,
-        mpps VARCHAR(40) NOT NULL, cmeb VARCHAR(40) NOT NULL,
+        mpps VARCHAR(40) NOT NULL, cmeb VARCHAR(40) NOT NULL, cov VARCHAR(40) NOT NULL DEFAULT '',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (company_id, user_id)
       )`;
+      await sql`ALTER TABLE health_professional_profiles ADD COLUMN IF NOT EXISTS cov VARCHAR(40) NOT NULL DEFAULT ''`;
       // Los documentos existentes conservan el nombre que tenían. Solo los nuevos capturan credenciales.
       await sql`ALTER TABLE health_patient_reports ADD COLUMN IF NOT EXISTS provider_title VARCHAR(180),
         ADD COLUMN IF NOT EXISTS provider_specialty VARCHAR(180), ADD COLUMN IF NOT EXISTS provider_mpps VARCHAR(40),
-        ADD COLUMN IF NOT EXISTS provider_cmeb VARCHAR(40)`;
+        ADD COLUMN IF NOT EXISTS provider_cmeb VARCHAR(40), ADD COLUMN IF NOT EXISTS provider_cov VARCHAR(40)`;
       await sql`ALTER TABLE health_patient_reports ADD COLUMN IF NOT EXISTS revision INTEGER NOT NULL DEFAULT 1,
         ADD COLUMN IF NOT EXISTS revised_at TIMESTAMPTZ`;
       await sql`CREATE TABLE IF NOT EXISTS health_patient_report_revisions (
@@ -724,10 +725,10 @@ export async function initDatabaseSchema() {
       )`;
       await sql`ALTER TABLE health_prescriptions ADD COLUMN IF NOT EXISTS provider_title VARCHAR(180),
         ADD COLUMN IF NOT EXISTS provider_specialty VARCHAR(180), ADD COLUMN IF NOT EXISTS provider_mpps VARCHAR(40),
-        ADD COLUMN IF NOT EXISTS provider_cmeb VARCHAR(40)`;
+        ADD COLUMN IF NOT EXISTS provider_cmeb VARCHAR(40), ADD COLUMN IF NOT EXISTS provider_cov VARCHAR(40)`;
       await sql`ALTER TABLE health_exam_orders ADD COLUMN IF NOT EXISTS provider_title VARCHAR(180),
         ADD COLUMN IF NOT EXISTS provider_specialty VARCHAR(180), ADD COLUMN IF NOT EXISTS provider_mpps VARCHAR(40),
-        ADD COLUMN IF NOT EXISTS provider_cmeb VARCHAR(40)`;
+        ADD COLUMN IF NOT EXISTS provider_cmeb VARCHAR(40), ADD COLUMN IF NOT EXISTS provider_cov VARCHAR(40)`;
 
       await sql`CREATE TABLE IF NOT EXISTS health_payments (
         id VARCHAR(64) PRIMARY KEY, patient_id VARCHAR(64) NOT NULL REFERENCES health_patients(id) ON DELETE RESTRICT,

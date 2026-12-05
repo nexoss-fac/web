@@ -11,6 +11,7 @@ export interface ClinicalReportPrintInput {
   professionalSpecialty?: string;
   professionalMpps?: string;
   professionalCmeb?: string;
+  professionalCov?: string;
   patientName: string;
   patientId?: string;
   patientNationalId?: string;
@@ -108,6 +109,7 @@ export function buildClinicalReportPrintHtml(input: ClinicalReportPrintInput): s
     ['Especialidad', input.professionalSpecialty],
     ['MPPS', input.professionalMpps],
     ['CMEB', input.professionalCmeb],
+    ['COV', input.professionalCov],
   ].filter((entry): entry is [string, string] => typeof entry[1] === 'string' && Boolean(entry[1].trim()));
   const examOrder = input.documentType === 'examOrder';
   const clinicalReport = !input.documentType || input.documentType === 'report';

@@ -154,3 +154,29 @@ test('the physical exam groups only recorded readings and preserves free notes',
   assert.doesNotMatch(html,/<dt>FC<\/dt>/);
   assert.match(html,/<p class="report-text">Observación de muestra.<\/p>/);
 });
+
+test('informe, récipe y orden imprimen los datos opcionales suministrados sin campos vacíos', () => {
+  for (const documentType of ['report','prescription','examOrder'] as const) {
+    const partial = buildClinicalReportPrintHtml({...fixture,documentType,professionalTitle:'Odontóloga',professionalMpps:'DEMO-1'});
+    assert.match(partial,/DEMO-1/);
+    assert.doesNotMatch(partial,/CMEB|Especialidad/);
+    const full = buildClinicalReportPrintHtml({...fixture,documentType,professionalTitle:'Odontóloga',
+      professionalMpps:'DEMO-1',professionalCmeb:'DEMO-2',professionalSpecialty:'Especialidad ficticia'});
+    assert.match(full,/DEMO-1/);
+    assert.match(full,/DEMO-2/);
+    assert.match(full,/Especialidad ficticia/);
+  }
+});
+
+test('informe, récipe y orden mantienen COV y CMEB como códigos distintos', () => {
+  for (const documentType of ['report','prescription','examOrder'] as const) {
+    const dental=buildClinicalReportPrintHtml({...fixture,documentType,professionalCov:'DENTAL-001'});
+    assert.match(dental,/COV/);
+    assert.match(dental,/DENTAL-001/);
+    assert.doesNotMatch(dental,/CMEB/);
+    const medical=buildClinicalReportPrintHtml({...fixture,documentType,professionalCmeb:'MEDICAL-001'});
+    assert.match(medical,/CMEB/);
+    assert.match(medical,/MEDICAL-001/);
+    assert.doesNotMatch(medical,/COV/);
+  }
+});

@@ -3,7 +3,7 @@ export const DENTAL_PLAN_LIMIT = 20;
 export const dentalPlanStatuses = { proposed:'Propuesto', accepted:'Aceptado', deferred:'Diferido', completed:'Realizado' } as const;
 export type PlanRow = { id:string; stage:number; zone:string; service:string; status:keyof typeof dentalPlanStatuses; price:string };
 export type DentalPlan = { rows:PlanRow[]; currency:ClinicCurrency; validUntil:string; followUp:string; scope:string; clarification:string; signer:string; signerDocument:string; signerRelation:string };
-export type PlanAuthor = {fullName:string;professionalTitle:string;specialty:string;mpps:string;cmeb:string};
+export type PlanAuthor = {fullName:string;professionalTitle:string;specialty:string;mpps:string;cmeb?:string;cov?:string};
 export type PlanVersion = {revision:number; plan:DentalPlan; author:PlanAuthor; saved_at:string};
 export type Dispatch = {row_id:string;charge_id:string;created_at:string};
 export const blankPlan = ():DentalPlan => ({rows:[],currency:'USD',validUntil:'',followUp:'',scope:'',clarification:'',signer:'',signerDocument:'',signerRelation:''});
