@@ -26,7 +26,7 @@ export interface TenantAuthenticatedRequest extends FirebaseAuthenticatedRequest
 const MODULE_BY_ROUTE: Array<{ module: string; route: RegExp }> = [
   { module: 'accounting', route: /^\/accounting/ },
   { module: 'pos', route: /^\/(?:sales|layaways|bdv|pos|invoices|contacts)(?:\/|$)/ },
-  { module: 'inventory', route: /^\/(?:products|movements|catalog|ai)(?:\/|$)/ },
+  { module: 'inventory', route: /^\/(?:products|movements|catalog|ai|production)(?:\/|$)/ },
   { module: 'reports', route: /^\/(?:expenses|closures|bank-reconciliations|reports)(?:\/|$)/ },
 ];
 

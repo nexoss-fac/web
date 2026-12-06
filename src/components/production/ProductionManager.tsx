@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ClipboardList, Factory, PackageCheck, Plus, RefreshCw, Save, Search, ShieldAlert } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
+import { MultiPresentationProduction } from './MultiPresentationProduction';
 import type { ShoeProduct } from '../../types';
 
 type RecipeLine = { materialId: string; quantity: number };
@@ -11,7 +12,7 @@ type ProductionLot = { id: string; batchCode: string; recipeId: string; finished
 const inputClass = 'w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100';
 const buttonClass = 'inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50';
 
-export const ProductionManager: React.FC = () => {
+export const ProductionManager: React.FC<{companyId:string; canRelease:boolean}> = ({companyId,canRelease}) => {
   const { products, adjustStock, updateProduct, addNotification } = useStore();
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [orders, setOrders] = useState<ProductionOrder[]>([]);
@@ -19,7 +20,7 @@ export const ProductionManager: React.FC = () => {
   const [conversionCostByProduct, setConversionCostByProduct] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [tab, setTab] = useState<'recipes' | 'orders' | 'lots'>('recipes');
+  const [tab, setTab] = useState<'recipes' | 'orders' | 'lots' | 'multi'>('recipes');
   const [recipeName, setRecipeName] = useState('');
   const [finishedProductId, setFinishedProductId] = useState('');
   const [outputQuantity, setOutputQuantity] = useState('1');
@@ -170,9 +171,10 @@ export const ProductionManager: React.FC = () => {
       </div>
     </header>
     <div className="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
-      {([{id:'recipes',label:'Recetas',icon:ClipboardList},{id:'orders',label:'Órdenes de producción',icon:Factory},{id:'lots',label:'Trazabilidad por lote',icon:PackageCheck}] as const).map(item=>{const Icon=item.icon;return <button key={item.id} onClick={()=>setTab(item.id)} className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold ${tab===item.id?'bg-indigo-600 text-white':'text-slate-600 hover:bg-slate-100'}`}><Icon className="h-4 w-4"/>{item.label}</button>})}
+      {([{id:'recipes',label:'Recetas',icon:ClipboardList},{id:'orders',label:'Órdenes de producción',icon:Factory},{id:'lots',label:'Trazabilidad por lote',icon:PackageCheck},{id:'multi',label:'Varias presentaciones',icon:Factory}] as const).map(item=>{const Icon=item.icon;return <button key={item.id} onClick={()=>setTab(item.id)} className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold ${tab===item.id?'bg-indigo-600 text-white':'text-slate-600 hover:bg-slate-100'}`}><Icon className="h-4 w-4"/>{item.label}</button>})}
       <span className="ml-auto self-center px-2 text-xs text-slate-500">{saving?'Guardando…':loading?'Cargando…':'Datos de la empresa'}</span>
     </div>
+    {tab==='multi' && <MultiPresentationProduction companyId={companyId} canRelease={canRelease} />}
     {tab==='recipes' && <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h2 className="text-lg font-bold text-slate-900">Crear receta</h2><p className="mb-4 mt-1 text-sm text-slate-500">Define el rendimiento base y los materiales requeridos. Las cantidades escalan con la orden.</p>
         <div className="space-y-4"><label className="block text-sm font-semibold">Nombre de la receta<input className={inputClass+' mt-1'} value={recipeName} onChange={e=>setRecipeName(e.target.value)} placeholder="Ej. Yogur natural 1 kg"/></label>
