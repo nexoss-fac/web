@@ -984,6 +984,10 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
               >
                 Mermas / Ajustes
               </button>
+              {movements.some(m => m.tipo === 'consumo_produccion') && <button
+                onClick={() => setKardexFilterType('consumo_produccion')}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${kardexFilterType === 'consumo_produccion' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600'}`}
+              >Consumo de producción</button>}
             </div>
           </div>
 
@@ -1041,9 +1045,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
                             >
                               {mov.tipo === 'entrada' && <ArrowUpRight className="w-3 h-3" />}
                               {mov.tipo === 'venta' && <ArrowDownRight className="w-3 h-3" />}
-                              {mov.tipo === 'salida_ajuste' && <Minus className="w-3 h-3" />}
+                              {(mov.tipo === 'salida_ajuste' || mov.tipo === 'consumo_produccion') && <Minus className="w-3 h-3" />}
                               {mov.tipo === 'devolucion' && <RotateCcw className="w-3 h-3" />}
-                              {mov.tipo.replace('_', ' ')}
+                              {mov.tipo === 'consumo_produccion' ? 'Consumo de producción' : mov.tipo.replace('_', ' ')}
                             </span>
                           </td>
 

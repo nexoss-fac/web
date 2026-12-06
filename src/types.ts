@@ -73,7 +73,7 @@ export interface ShoeProduct {
   created_at: string;
 }
 
-export type MovementType = 'entrada' | 'salida_ajuste' | 'venta' | 'devolucion';
+export type MovementType = 'entrada' | 'salida_ajuste' | 'consumo_produccion' | 'venta' | 'devolucion';
 
 export interface StockMovement {
   id: string;

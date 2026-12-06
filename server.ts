@@ -1,6 +1,7 @@
 import { registerDentalActaPublic } from './server/routes/dentalActaSigningRoutes.ts';
 import { registerMedicalAttachmentRoutes } from './server/routes/medicalAttachmentRoutes.ts';
 import { adjustNeonStock, mergeManualStockMovements, parseStockAdjustment } from './server/inventory/manualStockAdjustment.ts';
+import { registerMultiPresentationRoutes } from './server/production/multiPresentationRoutes.ts';
 import { getSectorSchema } from './src/domain/sectorSchema.ts';
 import { Client as CatalogPgClient } from 'pg';
 import { persistCatalog, CatalogConflict } from './server/routes/catalogPersistence.ts';
@@ -1086,6 +1087,7 @@ async function startServer() {
   const adminOnly = requireTenantRole('owner', 'admin');
   const pushDeviceAccess = requireTenantRole('owner', 'admin', 'collector');
   registerSharedContactsRoutes(app);
+  registerMultiPresentationRoutes(app);
   registerHealthRoutes(app, adminOnly, async companyId => usePostgresControlPlane() ? getPostgresControlPlane().getCompanyIdentity(companyId) : null);
   registerPatientBirthdayRoutes(app);
   registerDentalOdontogramRoutes(app);
