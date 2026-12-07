@@ -33,6 +33,7 @@ import {
 } from '../../utils/imageCompressor';
 import { removeBackgroundToWhite } from '../../utils/backgroundRemover';
 import { getCatalogFormProfile, parseCatalogQuantity } from '../../domain/catalogFormProfile';
+import { getProductionUnitCost } from '../../domain/productionUnitCost';
 import { COMPANY_INDUSTRIES, resolveIndustryTemplate } from '../../domain/companyIndustries';
 
 interface ProductFormModalProps {
@@ -122,7 +123,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [costo, setCosto] = useState(editingProduct?.costo?.toString() || '40.00');
   const [precio, setPrecio] = useState(editingProduct?.precio?.toString() || '80.00');
   const [stockMinimo, setStockMinimo] = useState(editingProduct?.stock_minimo?.toString() || '2');
+  const [costoInsumo, setCostoInsumo] = useState(editingProduct?.costo?.toString() ?? '');
+  const [modoCostoInsumo, setModoCostoInsumo] = useState<'unit' | 'purchase'>('unit');
   const [costoTotalCompra, setCostoTotalCompra] = useState('');
+  const [cantidadCompra, setCantidadCompra] = useState('');
   const [imagen, setImagen] = useState(editingProduct?.imagen || '');
   // Carga masiva: cada foto puede representar un color distinto del mismo modelo.
   const [colorImages, setColorImages] = useState<ColorImageItem[]>(
@@ -206,7 +210,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setCosto(editingProduct.costo?.toString() || '40.00');
     setPrecio(editingProduct.precio?.toString() || '80.00');
     setStockMinimo(editingProduct.stock_minimo?.toString() || '2');
+    setCostoInsumo(editingProduct.costo?.toString() ?? '');
+    setModoCostoInsumo('unit');
     setCostoTotalCompra('');
+    setCantidadCompra('');
     setImagen(editingProduct.imagen || '');
     setDescripcion(editingProduct.descripcion || '');
     setGenero(editingProduct.genero || 'Unisex');
@@ -233,6 +240,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setCategoria(defaultProductCategory as ProductCategory);
       setClasificacionInventario(isFootwear ? 'Mercancía' : classificationForCategory(defaultProductCategory));
       setSingleStock('0');
+      setCostoInsumo('');
+      setModoCostoInsumo('unit');
+      setCostoTotalCompra('');
+      setCantidadCompra('');
       setSingleTalla(formProfile.defaultVariant);
       setEntryMode(isFootwear ? 'multi' : 'single');
       if (showPhotoFirst) {
@@ -835,9 +846,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
   const isRawMaterial = clasificacionInventario === 'Materia prima';
   const isProductionInput = isRawMaterial || clasificacionInventario === 'Productos en proceso';
-  const parsedCosto = isProductionInput && Number(singleStock) > 0 && costoTotalCompra !== ''
-    ? Math.max(0, Number(costoTotalCompra) || 0) / Number(singleStock)
-    : parseFloat(costo) || 0;
+  const costoInsumoCalculado = getProductionUnitCost(modoCostoInsumo, costoInsumo, costoTotalCompra, cantidadCompra);
+  const parsedCosto = isProductionInput ? (costoInsumoCalculado ?? 0) : (parseFloat(costo) || 0);
   const parsedPrecio = parseFloat(precio) || 0;
   const margenGanancia = parsedPrecio - parsedCosto;
   const margenPorcentaje = parsedPrecio > 0 ? (margenGanancia / parsedPrecio) * 100 : 0;
@@ -894,6 +904,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     const aiBatchMode = entryMode === 'multi' && colorImages.length > 0 && !editingProduct;
     if (!aiBatchMode && (!nombre.trim() || !sku.trim())) {
       alert('Por favor ingresa el nombre y código SKU del producto, o carga una foto para que la IA complete la ficha y el sistema genere un SKU provisional.');
+      return;
+    }
+
+    if (isProductionInput && costoInsumoCalculado === null) {
+      alert('Verifica el costo y la cantidad de la compra. Si eliges costo total, indica una cantidad comprada mayor que cero.');
       return;
     }
 
@@ -1412,22 +1427,44 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
+                {isProductionInput && <label className="block text-slate-600 font-semibold mb-1">
+                  Forma de ingresar el costo
+                  <select value={modoCostoInsumo} onChange={(e) => setModoCostoInsumo(e.target.value === 'purchase' ? 'purchase' : 'unit')}
+                    className="w-full mt-1 px-2 py-1.5 border border-slate-200 rounded-lg">
+                    <option value="unit">Costo por unidad de inventario</option>
+                    <option value="purchase">Costo total y cantidad comprada</option>
+                  </select>
+                </label>}
                 <label className="block text-slate-600 font-semibold mb-1">
-                  {isProductionInput ? 'Costo total de compra/lote (USD) *' : 'Costo de compra unitario (USD) *'}
+                  {isProductionInput && modoCostoInsumo === 'purchase' ? 'Costo total de compra (USD) *'
+                    : isProductionInput ? 'Costo unitario (USD)' : 'Costo de compra unitario (USD) *'}
+                  <input type="number" step={isProductionInput ? 'any' : '0.01'} min="0"
+                    required={!isProductionInput || modoCostoInsumo === 'purchase'}
+                    value={isProductionInput ? (modoCostoInsumo === 'purchase' ? costoTotalCompra : costoInsumo) : costo}
+                    onChange={(e) => {
+                      if (!isProductionInput) setCosto(e.target.value);
+                      else if (modoCostoInsumo === 'purchase') setCostoTotalCompra(e.target.value);
+                      else setCostoInsumo(e.target.value);
+                    }}
+                    placeholder={isProductionInput && modoCostoInsumo === 'purchase' ? 'Ej. 32.00' : 'Ej. 0.32'}
+                    className="mt-1 w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-slate-900 font-mono font-bold focus:outline-none focus:border-indigo-500" />
                 </label>
-                <div className="relative">
-                  <span className="absolute left-3 top-2 text-slate-400 font-bold">$</span>
-                  <input type="number" step="0.01" min="0" required value={isProductionInput ? costoTotalCompra : costo} onChange={(e) => isProductionInput ? setCostoTotalCompra(e.target.value) : setCosto(e.target.value)} placeholder={isProductionInput ? 'Ej. 120.00' : 'Ej. 1.20'} className="w-full pl-7 pr-3 py-1.5 bg-white border border-slate-200 rounded-lg text-slate-900 font-mono font-bold focus:outline-none focus:border-indigo-500" />
-                </div>
-                {isProductionInput && <p className="mt-1 text-[11px] leading-snug text-slate-500">Se divide entre la cantidad recibida para calcular el costo unitario.</p>}
+                {isProductionInput && modoCostoInsumo === 'purchase' && <label className="block mt-2 text-slate-600 font-semibold">
+                  Cantidad comprada en la unidad de inventario *
+                  <input type="number" step="any" min="0" required value={cantidadCompra} onChange={(e) => setCantidadCompra(e.target.value)}
+                    className="mt-1 w-full px-3 py-1.5 border border-slate-200 rounded-lg" />
+                  <span className="block mt-1 text-[11px] font-normal text-slate-500">Solo para calcular el costo. No modifica las existencias.</span>
+                </label>}
               </div>
 
               <div>
-                <label className="block text-slate-600 font-semibold mb-1">{isProductionInput ? 'Costo unitario calculado (USD)' : 'Costo unitario (USD)'}</label>
+                <label className="block text-slate-600 font-semibold mb-1">Costo unitario {isProductionInput ? 'que se guardará' : ''} (USD)</label>
                 <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 font-mono font-bold text-emerald-800">
-                  {'$' + (isProductionInput && Number(singleStock) > 0 && costoTotalCompra !== '' ? parsedCosto.toFixed(4) : (parseFloat(costo) || 0).toFixed(2))}
+                  {isProductionInput && costoInsumoCalculado === null
+                    ? 'Pendiente de cálculo'
+                    : '$' + parsedCosto.toFixed(isProductionInput ? 4 : 2)}
                 </div>
-                {isProductionInput && <p className="mt-1 text-[11px] leading-snug text-slate-500">Este valor se guarda y se utiliza en las recetas.</p>}
+                {isProductionInput && <p className="mt-1 text-[11px] leading-snug text-slate-500">Es el costo por unidad que usan las recetas.</p>}
               </div>
 
               <div>
@@ -1866,7 +1903,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         <input type="text" value={item.color || ''} onChange={(e) => updateColorImage(item.id,{color:e.target.value})} placeholder="Color" className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs" />
                         <input type="text" value={item.talla || ''} onChange={(e) => updateColorImage(item.id,{talla:e.target.value})} placeholder={industry.variantLabel} className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs" />
                         <input type="number" min="0" value={Number(item.stock ?? 0)} onChange={(e) => updateColorImage(item.id,{stock:Number(e.target.value)||0})} placeholder="Stock" className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs" />
-                        <input type="number" min="0" step="0.01" value={Number(item.costo ?? costo)} onChange={(e) => updateColorImage(item.id,{costo:Number(e.target.value)||0})} placeholder="Costo" className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs" />
+                        {(!isProductionInput || !editingProduct) && (<input type="number" min="0" step="0.01" value={Number(item.costo ?? costo)} onChange={(e) => updateColorImage(item.id,{costo:Number(e.target.value)||0})} placeholder="Costo" className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs" /> )}
                         <input type="number" min="0" step="0.01" value={Number(item.precio ?? precio)} onChange={(e) => updateColorImage(item.id,{precio:Number(e.target.value)||0})} placeholder="Precio" className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs" />
                         <input type="text" value={item.marca || ''} onChange={(e) => updateColorImage(item.id,{marca:e.target.value})} placeholder="Marca detectada por IA" className="col-span-2 w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs" />
                         <textarea value={item.descripcion || ''} onChange={(e) => updateColorImage(item.id,{descripcion:e.target.value})} placeholder={item.aiLoading ? 'La IA está analizando esta foto…' : 'Descripción individual de esta foto'} rows={3} className="col-span-2 w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs" />
