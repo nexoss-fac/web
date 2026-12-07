@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { descendingFootwearTags, orderFootwearCatalog } from './footwearDisplayOrder.ts';
+import { availableScannedFootwearSizes, descendingFootwearTags, orderFootwearCatalog } from './footwearDisplayOrder.ts';
 
 test('size tags follow actual catalog sizes and sort decimals numerically',()=>{
   const sizes=[' 33 ','48','40','45,5','45.75','48','Única','','EU 46'];
@@ -18,4 +18,55 @@ test('each footwear type has descending sizes without changing other products or
   ];
   assert.deepEqual(orderFootwearCatalog(input).map(p=>p.id),['b45','b39','hat','bUnknown','r44','r40']);
   assert.deepEqual(input.map(p=>p.id),['b39','r40','hat','b45','r44','bUnknown']);
+});
+
+function shoe(id: string, talla: string, overrides = {}) {
+  return {
+    id, talla, nombre: 'Nike Downshifter', marca: 'Nike', modelo: 'Downshifter 13',
+    color: 'Negro', tipo: 'Running', categoria: 'Calzado', genero: 'Unisex',
+    activo: true, stock: 1, es_original: true, clasificacion_inventario: 'Mercancía',
+    ...overrides,
+  };
+}
+
+test('a scanned shoe shows stocked sizes of the same model and color, even if the scanned size is out', () => {
+  const scanned = shoe('40', '40', { stock: 0 });
+  const products = [
+    scanned,
+    shoe('42', '42', { marca: '  NIKE ', modelo: 'downshifter   13', color: 'NEGRO' }),
+    shoe('44', '44', { nombre: 'Downshifter Negro' }),
+    shoe('other-gen', '46', { modelo: 'Downshifter 12' }),
+    shoe('unknown-model', '49', { modelo: 'Otro' }),
+    shoe('other-color', '45', { color: 'Blanco' }),
+    shoe('other-gender', '47', { genero: 'Dama' }),
+    shoe('replica', '48', { es_original: false }),
+    shoe('stockless', '43', { stock: 0 }),
+    shoe('inactive', '41', { activo: false }),
+    shoe('raw', '45', { clasificacion_inventario: 'Materia prima' }),
+    shoe('other-category', '50', { categoria: 'Accesorios' }),
+  ];
+  assert.deepEqual(availableScannedFootwearSizes(scanned, products).map(row => row.id), ['44', '42']);
+  assert.equal(products[0], scanned);
+});
+
+test('legacy size entries may use a distinctive exact name but not generic, missing or ambiguous identity', () => {
+  const scanned = shoe('40', '40', { modelo: undefined });
+  const legacy = shoe('42', '42', { modelo: undefined });
+  const newer = shoe('44', '44');
+  assert.deepEqual(availableScannedFootwearSizes(scanned, [scanned, newer, legacy]).map(row => row.id),
+    ['44', '42', '40']);
+  const ambiguous = shoe('43', '43', { modelo: 'Downshifter 12' });
+  assert.deepEqual(availableScannedFootwearSizes(scanned, [scanned, newer, ambiguous, legacy]).map(row => row.id), ['40']);
+  const generic = shoe('g40', '40', { modelo: undefined, nombre: 'Nike Deportivo' });
+  const otherGeneric = { ...generic, id: 'g42', talla: '42' };
+  assert.deepEqual(availableScannedFootwearSizes(generic, [generic, otherGeneric]).map(row => row.id), ['g40']);
+  const noColor = { ...scanned, color: '' };
+  assert.deepEqual(availableScannedFootwearSizes(noColor, [noColor, { ...legacy, color: '' }]).map(row => row.id), ['40']);
+});
+
+test('a single available variant remains an explicit selection and a sold-out model returns no rows', () => {
+  const scanned = shoe('40', '40');
+  assert.deepEqual(availableScannedFootwearSizes(scanned, [scanned]), [scanned]);
+  const out = { ...scanned, stock: 0 };
+  assert.deepEqual(availableScannedFootwearSizes(out, [out]), []);
 });
