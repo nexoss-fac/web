@@ -4,12 +4,15 @@ import { useStore } from '../../context/StoreContext';
 type Line = { id: string; quantity: number };
 type SavedLine = Line & { name: string };
 type Recipe = {id:string; name:string; data:{materials:Line[]; outputs:Line[]}};
+type PresentationCost = { id: string; unitCostUsd: number };
 type Batch = {id:string; batch_code:string; produced_on:string; expires_on:string|null; released_at:string|null; release_reference:string|null;
-  data:{recipe:string; materials:SavedLine[]; outputs:SavedLine[]; materialCostUsd:number; notes:string}};
+  data:{recipe:string; materials:SavedLine[]; outputs:SavedLine[]; materialCostUsd:number; presentationCosts?:PresentationCost[]; notes:string}};
 const base = '/api/production/multi-presentation';
 const field = 'rounded-lg border border-slate-300 px-3 py-2 text-sm w-full';
 const action = 'rounded-lg bg-indigo-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50';
 const empty = () => ({id:'',quantity:1});
+const batchUsd = new Intl.NumberFormat('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const unitUsd = new Intl.NumberFormat('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 
 async function request(companyId:string,path='',body?:unknown) {
   const headers={'X-Company-Id':companyId,'Content-Type':'application/json'};
@@ -128,6 +131,16 @@ export function MultiPresentationProduction({companyId,canRelease}:{companyId:st
         <p><strong>{b.batch_code}</strong> · {b.data.recipe} · {b.produced_on} · <strong>{b.released_at?'Liberado':'Retenido · No disponible para venta'}</strong></p>
         <p>{b.data.outputs.map(x=>`${x.quantity} × ${x.name}`).join(' · ')}</p>
         <p>Consumo: {b.data.materials.map(x=>`${x.quantity} × ${x.name}`).join(' · ')}</p>
+        {Number.isFinite(b.data.materialCostUsd)&&<section className="space-y-1 rounded-lg bg-slate-50 p-3" aria-label="Costos directos del lote">
+          <p><strong>Costo directo de insumos: US$ {batchUsd.format(b.data.materialCostUsd)}</strong></p>
+          {Array.isArray(b.data.presentationCosts)&&b.data.presentationCosts.map(c=>{
+            const output=b.data.outputs.find(x=>x.id===c.id);
+            return output&&Number.isFinite(c.unitCostUsd)&&c.unitCostUsd>=0
+              ? <p key={output.id}>{output.name}: <strong>US$ {unitUsd.format(c.unitCostUsd)} por unidad</strong></p>
+              : null;
+          })}
+          <p className="text-xs text-slate-600">Según los insumos registrados. No incluye mano de obra ni otros gastos que no se cargaron al lote.</p>
+        </section>}
         {b.data.notes&&<p>{b.data.notes}</p>}
         {b.release_reference&&<p>Revisión técnica: {b.release_reference}</p>}
         {!b.released_at&&canRelease&&
