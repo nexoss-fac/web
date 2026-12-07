@@ -722,7 +722,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
                   <tr>
                     <th className="py-3 px-4 min-w-[220px]">{isFootwear ? 'Calzado / Modelo' : productLabel}</th>
                     <th className="py-3 px-2.5 text-center min-w-[65px]">{industry.variantLabel}</th>
-                    <th className="py-3 px-3 min-w-[110px]">Marca / Tipo</th>
+                    <th className="py-3 px-3 min-w-[110px]">Marca / Categoría</th>
                     <th className="py-3 px-3 text-right min-w-[75px]">Costo ($)</th>
                     <th className="py-3 px-3 text-right min-w-[85px]">PVP ($)</th>
                     <th className="py-3 px-3 text-right min-w-[80px]">Margen</th>
@@ -808,10 +808,14 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
                             </span>
                           </td>
 
-                          {/* Brand & Type */}
+                          {/* The non-footwear table uses the catalog category, not the legacy shoe type. */}
                           <td className="py-3 px-3">
                             <div className="font-semibold text-slate-800">{p.marca}</div>
-                            <div className="text-[10px] text-slate-400">{p.tipo}</div>
+                            <div className="text-[10px] text-slate-400">
+                              {p.categoria && p.categoria !== 'Calzado'
+                                ? p.categoria
+                                : p.clasificacion_inventario || 'Sin categoría'}
+                            </div>
                           </td>
 
                           {/* Cost */}
