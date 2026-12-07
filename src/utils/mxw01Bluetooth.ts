@@ -28,10 +28,11 @@ const SERVICE = '0000ae30-0000-1000-8000-00805f9b34fb';
 const CONTROL = '0000ae01-0000-1000-8000-00805f9b34fb';
 const NOTIFY = '0000ae02-0000-1000-8000-00805f9b34fb';
 const DATA = '0000ae03-0000-1000-8000-00805f9b34fb';
-// Cabezal MXW01: 384 puntos. El rollo de 40 mm ocupa 320 puntos a 203 dpi.
-// Se centra el contenido de 40 mm dentro del cabezal para evitar cortes laterales.
+// Cabezal MXW01: 384 puntos. Se calibra el ancho efectivo a 39 mm (312 puntos)
+// para compensar el exceso aproximado de 1 mm observado en la impresión física.
+// El contenido se centra y conserva su proporción dentro del cabezal.
 const PRINT_HEAD_WIDTH = 384;
-const MEDIA_WIDTH_40MM = 320;
+const MEDIA_WIDTH_40MM = 312;
 const CHUNK_SIZE = 180;
 let rememberedDevice: BleDevice | null = null;
 
