@@ -50,7 +50,23 @@ export function parseVatReceiptDraft(raw:string):{draft:VatReceiptDraft; multipl
   return {draft,multiple:false};
 }
 
-export type VatInvoiceChoice={id:string;invoice:string;rif:string;label:string};
+export type VatInvoiceChoice={id:string;invoice:string;rif:string;label:string;totalBs?:string|number|null};
+
+export function vatAmountCents(value:string|number|null|undefined) {
+  const raw=String(value??'').trim();
+  const normalized=/^\d{1,12}(?:[.,]\d{1,2})?$/.test(raw)?raw.replace(',','.'):money(raw);
+  if(!normalized) return null;
+  const [whole,decimal='']=normalized.split('.');
+  const cents=Number(whole)*100+Number(decimal.padEnd(2,'0'));
+  return Number.isSafeInteger(cents)&&cents>0?cents:null;
+}
+export function vatInvoiceDifferenceBs(expected:string|number|null|undefined,input:string|undefined) {
+  const stored=vatAmountCents(expected), actual=vatAmountCents(input);
+  return stored===null||actual===null?null:actual-stored;
+}
+export function formatVatBs(cents:number) {
+  return 'Bs '+new Intl.NumberFormat('es-VE',{minimumFractionDigits:2,maximumFractionDigits:2}).format(cents/100);
+}
 export function vatDraftMatchesInvoice(draft:VatReceiptDraft, choice:VatInvoiceChoice) {
   const clean=(value:string)=>normalize(value).replace(/[^A-Z0-9]/g,'');
   if(draft.rif&&clean(draft.rif)!==clean(choice.rif)) return false;

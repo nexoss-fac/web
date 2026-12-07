@@ -102,7 +102,7 @@ async function currentBalance(sql: Sql, sale: SaleRow, withVat = false) {
   if (withVat) {
     const [parts] = await sql`SELECT * FROM nexoss_receivable_parts(${sale.id},${JSON.stringify(sale.pagos || [])}::jsonb)`;
     const total=Number(sale.total_usd)||0, paid=Number(parts?.cash_usd)||0, retained=Number(parts?.vat_usd)||0;
-    return {total,paid,retained,balance:Math.max(0,Number((total-paid-retained).toFixed(2)))};
+    return {total,paid,retained,retainedBs:parts?.vat_bs??null,balance:Math.max(0,Number((total-paid-retained).toFixed(2)))};
   }
   const [rows] = await Promise.all([sql`SELECT COALESCE(SUM(amount_usd), 0)::numeric AS collected FROM nexoss_collection_payments WHERE sale_id = ${sale.id}`]);
   const total = Number(sale.total_usd) || 0;
@@ -220,9 +220,23 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
     const context=tenant(req),sql=getNeonSql();
     if (!vatIntakeEnabled(context) || !sql) return res.status(404).json({error:'Registro no disponible.'});
     const needle=String(req.query.q||'').trim().slice(0,80).toUpperCase();
+    const invoice=String(req.query.invoice||'').trim().toUpperCase();
+    const rif=normalizeVatAgentRif(req.query.rif);
+    if((invoice||req.query.rif)&&(!/^[A-Z0-9][A-Z0-9./-]{0,58}$/.test(invoice)||!rif))
+      return res.status(400).json({error:'Indica el número y RIF para comparar.'});
     try {
+      if(invoice&&rif) {
+        const data=await sql`SELECT id, trim(numero_factura) AS invoice, cliente_rif AS rif,
+          trim(concat_ws(' ', cliente_nombre, cliente_apellido)) AS label, round(total_bs,2)::text AS "totalBs"
+          FROM sales_transactions
+          WHERE (upper(trim(numero_factura))=${invoice} OR
+            (${invoice} ~ '^[0-9]+$' AND ltrim(substring(numero_factura from '[0-9]+$'),'0')=ltrim(${invoice},'0')))
+          AND regexp_replace(upper(COALESCE(cliente_rif,'')),'[^A-Z0-9]','','g')=${rif}
+          LIMIT 2`;
+        return res.json({data});
+      }
       const data=await sql`SELECT id, trim(numero_factura) AS invoice, cliente_rif AS rif,
-        trim(concat_ws(' ', cliente_nombre, cliente_apellido)) AS label
+        trim(concat_ws(' ', cliente_nombre, cliente_apellido)) AS label, round(total_bs,2)::text AS "totalBs"
         FROM sales_transactions WHERE COALESCE(estado,'completada')<>'anulada'
           AND COALESCE(aplica_iva,false) AND COALESCE(iva_monto_usd,0)>0
           AND COALESCE(trim(cliente_rif),'')<>''
@@ -418,11 +432,11 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
       const withVat=await useCompanyVatLedger(sql,context);
       const tasks = [];
       for (const row of rows as SaleRow[]) {
-        const saleRows = await sql`SELECT id, total_usd, pagos FROM sales_transactions WHERE id = ${(row as any).sale_id} LIMIT 1`;
+        const saleRows = await sql`SELECT id, total_usd, round(total_bs,2)::text AS total_bs, pagos FROM sales_transactions WHERE id = ${(row as any).sale_id} LIMIT 1`;
         if (!saleRows[0]) continue;
         const balance = await currentBalance(sql, { ...(row as any), ...(saleRows[0] as any) }, withVat);
         const paymentHistory = await sql`SELECT id, amount_usd, amount_bs, exchange_rate, method, reference, paid_at, recorded_by_uid FROM nexoss_collection_payments WHERE sale_id = ${(row as any).sale_id} ORDER BY paid_at ASC`;
-        tasks.push({ ...row, ...balance, payments: paymentHistory });
+        tasks.push({ ...row, ...balance, ...(vatIntakeEnabled(context)?{totalBs:saleRows[0].total_bs}:{}), payments: paymentHistory });
       }
       return res.json({ tasks });
     } catch (error) { console.error('[Cobranza] Error cargando tareas:', { companyId: context.companyId, uid: context.uid, role: context.role, message: error instanceof Error ? error.message : String(error) }); return res.status(503).json({ error: 'No se pudieron cargar las tareas de cobranza.' }); }
