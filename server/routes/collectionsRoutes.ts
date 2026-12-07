@@ -1,7 +1,31 @@
 import type { Express, RequestHandler } from 'express';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { tenantStorageContext, type TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
 import { sendWebPushToRoles, sendWebPushToUsers } from '../notify/webPush.ts';
+import { ADD_FITGURT_CASH, APPLY_VAT_RETENTION, FITGURT_RECEIVABLE_SQL, VAT_RETENTION_SCHEMA, VAT_RETENTION_VOID_GUARD, VAT_RETENTION_VOID_TRIGGER } from '../collections/vatRetentionSql.ts';
+
+const FITGURT_COMPANY_ID = 'd20b38eb-6cea-4b5f-85f1-b89b084e3a44';
+const isFitgurt = (context: ReturnType<typeof tenant>) => context?.companyId === FITGURT_COMPANY_ID && context.industryTemplate === 'food_manufacturing';
+const vatIntakeEnabled = (context: ReturnType<typeof tenant>) => isFitgurt(context) && process.env.NEXOSS_FITGURT_VAT_RETENTIONS === 'true';
+const vatSchemaPromises = new WeakMap<object,Promise<void>>();
+async function ensureVatSchema(sql: Sql) {
+  if (!vatSchemaPromises.has(sql)) {
+    const task = (async () => {
+      for (const stmt of [VAT_RETENTION_SCHEMA,FITGURT_RECEIVABLE_SQL,APPLY_VAT_RETENTION,
+        ADD_FITGURT_CASH,VAT_RETENTION_VOID_GUARD,VAT_RETENTION_VOID_TRIGGER]) await sql.query(stmt);
+    })().catch(error => { vatSchemaPromises.delete(sql); throw error; });
+    vatSchemaPromises.set(sql,task);
+  }
+  await vatSchemaPromises.get(sql);
+}
+async function useFitgurtVatLedger(sql: Sql, context: ReturnType<typeof tenant>) {
+  if (!isFitgurt(context)) return false;
+  if (vatIntakeEnabled(context)) { await ensureVatSchema(sql); return true; }
+  // Disabling new uploads must never remove captured credits from collections.
+  const [row] = await sql`SELECT to_regprocedure('public.nexoss_receivable_parts(text,jsonb)') IS NOT NULL AS installed`;
+  return row?.installed === true;
+}
+
 
 type Sql = any;
 type SaleRow = { id: string; numero_factura: string; cliente_nombre: string; cliente_apellido: string; cliente_rif: string | null; cliente_telefono: string | null; condicion_pago: string; total_usd: string | number; pagos: unknown; estado: string | null };
@@ -76,7 +100,12 @@ function initialPaid(pagos: unknown): number {
 }
 function tenant(req: any) { return (req as TenantAuthenticatedRequest).tenant || tenantStorageContext.getStore(); }
 
-async function currentBalance(sql: Sql, sale: SaleRow) {
+async function currentBalance(sql: Sql, sale: SaleRow, withVat = false) {
+  if (withVat) {
+    const [parts] = await sql`SELECT * FROM nexoss_receivable_parts(${sale.id},${JSON.stringify(sale.pagos || [])}::jsonb)`;
+    const total=Number(sale.total_usd)||0, paid=Number(parts?.cash_usd)||0, retained=Number(parts?.vat_usd)||0;
+    return {total,paid,retained,balance:Math.max(0,Number((total-paid-retained).toFixed(2)))};
+  }
   const [rows] = await Promise.all([sql`SELECT COALESCE(SUM(amount_usd), 0)::numeric AS collected FROM nexoss_collection_payments WHERE sale_id = ${sale.id}`]);
   const total = Number(sale.total_usd) || 0;
   const paid = initialPaid(sale.pagos) + Number(rows?.[0]?.collected || 0);
@@ -153,6 +182,77 @@ export interface CollectionsRouteDeps {
 
 export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDeps) {
   const { getNeonSql, adminOnly, isActiveCollector } = deps;
+
+  app.get('/api/collections/vat-retentions/availability', adminOnly, (req,res) => {
+    return res.json({enabled:vatIntakeEnabled(tenant(req))});
+  });
+
+  app.get('/api/collections/vat-retentions', adminOnly, async (req,res) => {
+    const context=tenant(req), sql=getNeonSql();
+    if (!isFitgurt(context) || !sql) return res.status(404).json({error:'Registro no disponible.'});
+    const invoice=String(req.query.invoice||'').trim().toUpperCase().slice(0,59);
+    try {
+      if (!await useFitgurtVatLedger(sql,context)) return res.json({data:[]});
+      const data=await sql`SELECT r.id,s.numero_factura AS invoice,r.certificate_no AS certificate,
+        r.issued_on::text AS "issuedOn",r.amount_bs AS "amountBs"
+        FROM nexoss_vat_retentions_received r JOIN sales_transactions s ON s.id=r.sale_id
+        WHERE ${invoice}='' OR upper(trim(s.numero_factura))=${invoice}
+        ORDER BY r.recorded_at DESC LIMIT 30`;
+      return res.json({data});
+    } catch { return res.status(503).json({error:'No se pudo cargar el archivo privado de retenciones.'}); }
+  });
+
+  app.post('/api/collections/vat-retentions', adminOnly, async (req,res) => {
+    const context=tenant(req);
+    if (!context || !vatIntakeEnabled(context)) return res.status(404).json({error:'La carga de retenciones no está activa.'});
+    const sql=getNeonSql();
+    if (!sql) return res.status(503).json({error:'Base de datos no disponible.'});
+    const invoice=String(req.body?.invoice||'').trim().toUpperCase();
+    const rif=String(req.body?.rif||'').trim().toUpperCase().replace(/[^A-Z0-9]/g,'');
+    const certificate=String(req.body?.certificate||'').trim().toUpperCase();
+    const issuedOn=String(req.body?.issuedOn||'').trim();
+    const amountBs=String(req.body?.amountBs||'').trim().replace(',','.');
+    const invoiceTotalBs=String(req.body?.invoiceTotalBs||'').trim().replace(',','.');
+    const pdf64=typeof req.body?.pdf==='string'?req.body.pdf.replace(/^data:application\/pdf;base64,/, ''):'';
+    if (!/^[A-Z0-9][A-Z0-9./-]{0,58}$/.test(invoice) || !/^[VEJGPC]\d{5,15}$/.test(rif) ||
+        !/^[A-Z0-9][A-Z0-9./-]{0,79}$/.test(certificate) || !/^20\d\d-\d\d-\d\d$/.test(issuedOn) ||
+        !Number.isFinite(Date.parse(issuedOn)) || new Date(issuedOn).toISOString().slice(0,10)!==issuedOn ||
+        !/^\d{1,12}(?:\.\d{1,2})?$/.test(amountBs) || Number(amountBs)<=0 ||
+        !/^\d{1,12}(?:\.\d{1,2})?$/.test(invoiceTotalBs) || Number(invoiceTotalBs)<=0 ||
+        !pdf64 || pdf64.length>6990508 || pdf64.length%4!==0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(pdf64)) {
+      return res.status(400).json({error:'Revisa los datos y adjunta el PDF original (hasta 5 MB).'});
+    }
+    const pdf=Buffer.from(pdf64,'base64');
+    if (pdf.length>5242880 || pdf.toString('ascii',0,5)!=='%PDF-') return res.status(400).json({error:'El comprobante debe ser un PDF válido de hasta 5 MB.'});
+    try {
+      await ensureCollectionsSchema(sql);
+      await ensureVatSchema(sql);
+      const digest=createHash('sha256').update(pdf).digest('hex');
+      const [row]=await sql`SELECT nexoss_receive_vat_retention(${randomUUID()}::uuid,${invoice},${rif},${certificate},
+        ${issuedOn}::date,${amountBs}::numeric,${invoiceTotalBs}::numeric,${pdf64},${digest},${context.uid}) AS result`;
+      return res.status(row?.result?.duplicate?200:201).json(row.result);
+    } catch (error) {
+      if ((error as {code?:string})?.code==='P0001') return res.status(409).json({error:(error as Error).message});
+      return res.status(503).json({error:'No se confirmó la retención. Puedes reintentar sin duplicarla.'});
+    }
+  });
+
+  app.get('/api/collections/vat-retentions/:id/pdf', adminOnly, async (req,res) => {
+    const context=tenant(req);
+    if (!isFitgurt(context)) return res.status(404).end();
+    const id=String(req.params.id||'');
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) return res.status(404).end();
+    const sql=getNeonSql();
+    if (!sql) return res.status(503).end();
+    try {
+      if (!await useFitgurtVatLedger(sql,context)) return res.status(404).end();
+      const [row]=await sql`SELECT encode(pdf,'base64') AS content FROM nexoss_vat_retentions_received WHERE id=${id}::uuid`;
+      if (!row?.content) return res.status(404).end();
+      res.set('Cache-Control','private, no-store');
+      res.set('X-Content-Type-Options','nosniff');
+      return res.type('application/pdf').attachment('comprobante-retencion-iva.pdf').send(Buffer.from(row.content,'base64'));
+    } catch { return res.status(503).end(); }
+  });
 
   app.get('/api/collections/eligible-sales', adminOnly, async (_req, res) => {
     const sql = getNeonSql(); if (!sql) return res.status(503).json({ error: 'Base de datos de empresa no disponible.' });
@@ -243,7 +343,7 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
       const sale = sales[0] as SaleRow | undefined;
       if (!sale || sale.condicion_pago !== 'credito' || sale.estado === 'anulada') return res.status(404).json({ error: 'No se encontró una factura a crédito válida.' });
       const document = documentKey(sale.cliente_rif);
-      const balance = await currentBalance(sql, sale);
+      const balance = await currentBalance(sql, sale, await useFitgurtVatLedger(sql,context));
       if (balance.balance <= 0.01) return res.status(409).json({ error: 'La factura no tiene saldo pendiente y no requiere cobranza.' });
       const assignment = await sql`SELECT collector_uid FROM nexoss_client_collection_assignments WHERE client_document = ${document} LIMIT 1`;
       if (!assignment[0]?.collector_uid) return res.status(409).json({ error: 'Asigna primero un cobrador a este cliente.' });
@@ -269,11 +369,12 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
       const rows = context.role === 'collector'
         ? await sql`SELECT * FROM nexoss_dispatch_followups WHERE collector_uid = ${context.platformUserId} AND ((status IN ('open','partial')) OR visit_completed_at IS NULL) ORDER BY due_at`
         : await sql`SELECT * FROM nexoss_dispatch_followups WHERE status IN ('open','partial') OR (status = 'paid' AND visit_completed_at IS NULL) ORDER BY due_at`;
+      const withVat=await useFitgurtVatLedger(sql,context);
       const tasks = [];
       for (const row of rows as SaleRow[]) {
         const saleRows = await sql`SELECT id, total_usd, pagos FROM sales_transactions WHERE id = ${(row as any).sale_id} LIMIT 1`;
         if (!saleRows[0]) continue;
-        const balance = await currentBalance(sql, { ...(row as any), ...(saleRows[0] as any) });
+        const balance = await currentBalance(sql, { ...(row as any), ...(saleRows[0] as any) }, withVat);
         const paymentHistory = await sql`SELECT id, amount_usd, amount_bs, exchange_rate, method, reference, paid_at, recorded_by_uid FROM nexoss_collection_payments WHERE sale_id = ${(row as any).sale_id} ORDER BY paid_at ASC`;
         tasks.push({ ...row, ...balance, payments: paymentHistory });
       }
@@ -296,6 +397,19 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
       const followup = cases[0] as any;
       if (!followup) return res.status(404).json({ error: 'No existe una cobranza activa para esta factura.' });
       if (context.role === 'collector' && followup.collector_uid !== context.platformUserId) return res.status(403).json({ error: 'Esta cobranza no está asignada a tu usuario.' });
+      if (await useFitgurtVatLedger(sql,context)) {
+        // Use the same invoice lock used by retentions, so a simultaneous payment cannot overpay.
+        const [cash]=await sql`SELECT nexoss_add_collection_cash(${randomUUID()},${saleId},${Math.round(amountUsd*100)/100},
+          ${amountBs},${rate},${method},${reference},${context.uid}) AS remaining`;
+        const remaining=Number(cash.remaining);
+        // A notification failure must not turn a committed payment into a retry.
+        void sendWebPushToRoles(sql,['owner','admin'],{
+          title:remaining===0?'Macizo · Factura conciliada':'Macizo · Abono registrado',
+          body:`Factura ${followup.invoice_number} · Saldo restante: $${remaining.toFixed(2)}.`,
+          url:'/?tab=collections',tag:`collection-payment-${saleId}-${Date.now()}`,
+        }).catch(()=>undefined);
+        return res.status(201).json({saved:true,remaining});
+      }
       const sales = await sql`SELECT id, total_usd, pagos FROM sales_transactions WHERE id = ${saleId} LIMIT 1`;
       if (!sales[0]) return res.status(404).json({ error: 'Factura no encontrada.' });
       const balance = await currentBalance(sql, { ...(followup as any), ...(sales[0] as any) });
@@ -306,7 +420,10 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
       await sql`UPDATE nexoss_dispatch_followups SET status = ${remaining <= 0.01 ? 'paid' : 'partial'}, updated_at = NOW() WHERE sale_id = ${saleId}`;
       await sendWebPushToRoles(sql, ['owner', 'admin'], { title: remaining <= 0.01 ? 'Macizo · Factura cobrada' : 'Macizo · Abono registrado', body: `Factura ${followup.invoice_number} · Cliente ${followup.client_name} · Saldo restante: $${remaining.toFixed(2)}.`, url: '/?tab=collections', tag: `collection-payment-${saleId}-${Date.now()}` });
       return res.status(201).json({ saved: true, remaining });
-    } catch { return res.status(503).json({ error: 'No se pudo registrar el cobro.' }); }
+    } catch (error) {
+      if ((error as {code?:string})?.code==='P0001') return res.status(409).json({error:(error as Error).message});
+      return res.status(503).json({ error: 'No se pudo registrar el cobro.' });
+    }
   });
 
   app.get('/api/collections/visits', async (req, res) => {
