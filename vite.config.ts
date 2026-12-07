@@ -18,6 +18,10 @@ export default defineConfig(() => {
       chunkSizeWarningLimit: 1000,
       rollupOptions: {
         output: {
+          assetFileNames(asset) {
+            if (asset.names.includes('spa.traineddata.gz')) return 'assets/vat-ocr/[hash]/spa.traineddata.gz';
+            return 'assets/[name]-[hash][extname]';
+          },
           manualChunks(id) {
             if (id.includes('node_modules')) {
               if (id.includes('react') || id.includes('react-dom')) {

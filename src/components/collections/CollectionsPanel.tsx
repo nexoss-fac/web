@@ -31,32 +31,49 @@ export const CollectionsPanel: React.FC<{ companyId: string; role: string }> = (
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [vatCompany, setVatCompany] = useState('');
+  const [vatTask, setVatTask] = useState('');
+  const [loadedFor,setLoadedFor]=useState('');
+  const vatEnabled = isAdmin&&vatCompany===companyId;
+  useEffect(()=>{
+    if(!isAdmin) return;
+    const controller=new AbortController();
+    request<{enabled:boolean}>('/api/collections/vat-retentions/availability',{
+      signal:controller.signal,headers:{'X-Company-Id':companyId},
+    }).then(data=>{if(!controller.signal.aborted)setVatCompany(data.enabled?companyId:'');}).catch(()=>undefined);
+    return ()=>controller.abort();
+  },[companyId,isAdmin]);
 
-  const load = useCallback(async () => {
+
+  const load = useCallback(async (signal?:AbortSignal) => {
     setError('');
     try {
-      const taskData = await request<{ tasks: Task[] }>('/api/collections/tasks');
+      const taskData = await request<{ tasks: Task[] }>('/api/collections/tasks',{signal});
+      if(signal?.aborted) return;
       setTasks(taskData.tasks || []);
       if (!isAdmin) {
-        const assignmentData = await request<{ assignments: AssignedClient[] }>('/api/collections/assignments');
+        const assignmentData = await request<{ assignments: AssignedClient[] }>('/api/collections/assignments',{signal});
+        if(signal?.aborted) return;
         setAssignedClients(assignmentData.assignments || []);
       } else {
         setAssignedClients([]);
       }
       if (isAdmin) {
         const [clientData, memberData, saleData] = await Promise.all([
-          request<{ clients: Client[] }>('/api/collections/clients'),
-          request<{ members: Member[] }>('/api/company/members'),
-          request<{ sales: SaleOption[] }>('/api/collections/eligible-sales'),
+          request<{ clients: Client[] }>('/api/collections/clients',{signal}),
+          request<{ members: Member[] }>('/api/company/members',{signal}),
+          request<{ sales: SaleOption[] }>('/api/collections/eligible-sales',{signal}),
         ]);
+        if(signal?.aborted) return;
         setClients(clientData.clients || []);
         setMembers((memberData.members || []).filter((member) => member.role === 'collector'));
         setSales(saleData.sales || []);
       }
-    } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo cargar el módulo de cobranza.'); }
+      setLoadedFor(companyId);
+    } catch (err) { if(!signal?.aborted) setError(err instanceof Error ? err.message : 'No se pudo cargar el módulo de cobranza.'); }
   }, [isAdmin, companyId]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {const ctrl=new AbortController();setVatTask('');void load(ctrl.signal);return ()=>ctrl.abort();}, [load]);
 
   const assign = async (client: Client, collectorUid: string) => {
     setBusy(true); setError(''); setNotice('');
@@ -116,7 +133,7 @@ export const CollectionsPanel: React.FC<{ companyId: string; role: string }> = (
       {error && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</div>}
       {notice && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</div>}
 
-      {isAdmin && <VatRetentionForm key={companyId} companyId={companyId} onSaved={()=>void load()} />}
+      {vatEnabled && <VatRetentionForm key={companyId} companyId={companyId} onSaved={()=>void load()} />}
       {isAdmin && <>
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="mb-4 flex items-center gap-2"><ClipboardList className="h-5 w-5 text-indigo-600" /><h2 className="font-bold text-slate-900">Asignación de cartera</h2></div>
@@ -165,6 +182,15 @@ export const CollectionsPanel: React.FC<{ companyId: string; role: string }> = (
               <select aria-label="Método de cobro" value={methods[task.sale_id] || 'Transferencia'} onChange={(event) => setMethods((old) => ({ ...old, [task.sale_id]: event.target.value }))} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"><option>Efectivo USD</option><option>Efectivo Bs</option><option>Pago Móvil</option><option>Transferencia</option><option>Punto de Venta</option></select>
               <input aria-label="Referencia del cobro" value={references[task.sale_id] || ''} onChange={(event) => setReferences((old) => ({ ...old, [task.sale_id]: event.target.value }))} placeholder="Referencia" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
               <button type="button" disabled={busy} onClick={() => void registerPayment(task)} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">Registrar abono</button>
+            </div>}
+            {vatEnabled&&loadedFor===companyId&&task.client_document&&<div className="mt-3 space-y-2 border-t border-slate-100 pt-3">
+              <button type="button" aria-expanded={vatTask===task.sale_id} className="rounded border border-indigo-200 px-3 py-2 text-sm font-semibold text-indigo-800"
+                onClick={()=>setVatTask(previous=>previous===task.sale_id?'':task.sale_id)}>
+                {task.status==='paid'?'Ver retenciones de IVA':'Retención de IVA de esta factura'}
+              </button>
+              {vatTask===task.sale_id&&<VatRetentionForm key={companyId+'-'+task.sale_id} companyId={companyId}
+                fixedInvoice={{id:task.sale_id,invoice:task.invoice_number,rif:task.client_document,label:task.client_name}}
+                historyOnly={task.status==='paid'} onSaved={()=>void load()} />}
             </div>}
             {isAdmin && !task.visit_completed_at && <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-3"><p className="text-xs text-slate-600">Visita de anaqueles: {new Date(task.visit_due_at).toLocaleDateString()}</p><button type="button" disabled={busy} onClick={() => void completeVisit(task)} className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-xs font-bold text-indigo-700"><CheckCircle2 className="h-4 w-4" /> Registrar visita</button></div>}
           </article>)}
