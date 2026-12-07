@@ -57,6 +57,11 @@ test('legacy size entries may use a distinctive exact name but not generic, miss
     ['44', '42', '40']);
   const ambiguous = shoe('43', '43', { modelo: 'Downshifter 12' });
   assert.deepEqual(availableScannedFootwearSizes(scanned, [scanned, newer, ambiguous, legacy]).map(row => row.id), ['40']);
+  assert.deepEqual(
+    availableScannedFootwearSizes(scanned, [scanned, newer, { ...ambiguous, stock: 0 }, legacy]).map(row => row.id),
+    ['40'],
+    'a sold-out reference still makes a legacy name ambiguous',
+  );
   const generic = shoe('g40', '40', { modelo: undefined, nombre: 'Nike Deportivo' });
   const otherGeneric = { ...generic, id: 'g42', talla: '42' };
   assert.deepEqual(availableScannedFootwearSizes(generic, [generic, otherGeneric]).map(row => row.id), ['g40']);
