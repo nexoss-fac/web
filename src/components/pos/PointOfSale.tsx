@@ -45,7 +45,7 @@ import { getTodayVenezuela, createSaleTimestamp } from '../../utils/dateUtils';
 import { COMPANY_INDUSTRIES, resolveIndustryTemplate } from '../../domain/companyIndustries';
 
 import { calculateCasheaSplit } from '../../domain/casheaSplit';
-import { catalogVariantLabel, descendingFootwearTags, orderFootwearCatalog } from '../../domain/footwearDisplayOrder';
+import { availableScannedFootwearSizes, catalogVariantLabel, descendingFootwearTags, isFootwearCatalogProduct, orderFootwearCatalog } from '../../domain/footwearDisplayOrder';
 
 const normalizedType = (value: string) => value.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 const matchesType = (type: string, selected: string) => selected === 'Todos' || normalizedType(type || '') === normalizedType(selected);
@@ -57,7 +57,11 @@ export interface CartItem {
   customCost?: number;  // Costo de producto modificado en facturación
 }
 
-export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industryTemplate?: string }> = ({ onNavigateToLayaways, industryTemplate = 'other' }) => {
+export const PointOfSale: React.FC<{
+  onNavigateToLayaways?: () => void;
+  industryTemplate?: string;
+  isMakdCompany?: boolean;
+}> = ({ onNavigateToLayaways, industryTemplate = 'other', isMakdCompany = false }) => {
   const {
     activeCompanyId,
     products,
@@ -73,10 +77,12 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
   const industry = COMPANY_INDUSTRIES[industryKey];
   const isMacizoNatural = /macizo\s*natural/i.test(localStorage.getItem('nexoss_active_company_name') || '');
   const isFootwear = industryKey === 'footwear';
+  const chooseSizeAfterScan = isFootwear && isMakdCompany;
 
   // Search & Filter State
   const [searchQuery, setSearchQuery] = useState('');
   const [barcodeNotice, setBarcodeNotice] = useState('');
+  const [scannedProductId, setScannedProductId] = useState<string | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string>('Todas');
   const [selectedBrand, setSelectedBrand] = useState('Todas');
   const [selectedType, setSelectedType] = useState('Todos');
@@ -216,6 +222,13 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
     return ['Todas', ...variants];
   }, [products, availableProducts, isFootwear, selectedCategory, selectedType]);
 
+  const scannedProduct = chooseSizeAfterScan && scannedProductId
+    ? availableProducts.find(product => product.id === scannedProductId)
+    : undefined;
+  const scannedSizes = useMemo(() => scannedProduct
+    ? availableScannedFootwearSizes(scannedProduct, availableProducts)
+    : null, [scannedProduct, availableProducts]);
+
   // Filtered Products
   const filteredProducts = useMemo(() => {
     const query = (searchQuery || '').toLowerCase().trim();
@@ -305,6 +318,14 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
       return;
     }
     const product = matches[0];
+    if (chooseSizeAfterScan && isFootwearCatalogProduct(product) && availableProducts.includes(product)) {
+      setScannedProductId(product.id);
+      setMobileActiveView('catalog');
+      if (billingViewMode === 'fullscreen') setBillingViewMode('split');
+      setSearchQuery('');
+      setBarcodeNotice('');
+      return;
+    }
     if (product.stock <= 0) {
       setBarcodeNotice(`${product.nombre} está sin existencias.`);
       return;
@@ -802,7 +823,7 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
                 aria-label="Buscar productos por nombre, marca, código de barras o variante"
                 autoComplete="off"
                 value={searchQuery}
-                onChange={(e) => { setSearchQuery(e.target.value); setBarcodeNotice(''); }}
+                onChange={(e) => { setSearchQuery(e.target.value); setBarcodeNotice(''); setScannedProductId(null); }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.repeat) {
                     e.preventDefault();
@@ -822,8 +843,23 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
             {barcodeNotice && <p role="status" className="text-[11px] mt-1 text-slate-600">{barcodeNotice}</p>}
           </div>
 
+          {scannedProduct && <section aria-label="Selección de talla" className="flex items-start justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 p-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">{scannedProduct.nombre}</h2>
+              <p role="status" className="text-xs text-slate-700">
+                {scannedSizes?.length
+                  ? 'Elige una talla disponible para agregarla a la factura.'
+                  : 'No hay tallas disponibles de este modelo.'}
+              </p>
+            </div>
+            <button type="button" onClick={() => { setScannedProductId(null); setBarcodeNotice(''); }}
+              className="shrink-0 rounded-lg bg-white px-3 py-1.5 text-xs font-bold text-indigo-700">
+              Ver todo
+            </button>
+          </section>}
+
           {/* Search & Filter Bar */}
-          <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+          {!scannedProduct && <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
             {/* Category Quick Filter Pills - Horizontally scrollable on mobile */}
             <div className="flex items-center gap-1.5 pb-2.5 border-b border-slate-100 text-xs overflow-x-auto no-scrollbar scroll-smooth py-0.5">
               <span className="text-slate-400 font-bold mr-1 text-[11px] shrink-0 uppercase tracking-wider">Categoría:</span>
@@ -899,17 +935,17 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
                 </select>
               </div>
             </div>
-          </div>
+          </div>}
 
           {/* Product Cards Grid */}
           <div className={`grid min-w-0 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4 max-h-[min(72vh,900px)] overflow-y-auto overscroll-contain pr-1 pb-1`}>
-            {filteredProducts.length === 0 ? (
+            {(scannedSizes ?? filteredProducts).length === 0 ? !scannedProduct && (
               <div className="col-span-2 py-12 text-center bg-white rounded-xl border border-dashed border-slate-200 text-slate-500">
                 <p className="text-sm font-semibold text-slate-700">No se encontraron {industry.productLabel.toLowerCase()}s con esos criterios.</p>
                 <p className="text-xs text-slate-400 mt-1">Prueba cambiando los filtros o limpiando la búsqueda.</p>
               </div>
             ) : (
-              filteredProducts.map((prod, idx) => {
+              (scannedSizes ?? filteredProducts).map((prod, idx) => {
                 const inCart = cart.find((i) => i.product.id === prod.id);
                 const isOutOfStock = prod.stock <= 0;
                 const isLowStock = prod.stock > 0 && prod.stock <= prod.stock_minimo;
@@ -990,7 +1026,9 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
                       </div>
 
                       <button
+                        type="button"
                         onClick={() => handleAddToCart(prod)}
+                        aria-label={scannedProduct ? `Agregar talla ${prod.talla} a la factura` : undefined}
                         disabled={isOutOfStock || (inCart && inCart.quantity >= prod.stock)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
                           isOutOfStock
