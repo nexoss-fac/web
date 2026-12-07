@@ -186,16 +186,33 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
     return res.json({enabled:vatIntakeEnabled(tenant(req))});
   });
 
+  app.get('/api/collections/vat-retentions/invoices', adminOnly, async (req,res) => {
+    const context=tenant(req),sql=getNeonSql();
+    if (!vatIntakeEnabled(context) || !sql) return res.status(404).json({error:'Registro no disponible.'});
+    const needle=String(req.query.q||'').trim().slice(0,80).toUpperCase();
+    try {
+      const data=await sql`SELECT id, trim(numero_factura) AS invoice, cliente_rif AS rif,
+        trim(concat_ws(' ', cliente_nombre, cliente_apellido)) AS label
+        FROM sales_transactions WHERE COALESCE(estado,'completada')<>'anulada'
+          AND COALESCE(aplica_iva,false) AND COALESCE(iva_monto_usd,0)>0
+          AND COALESCE(trim(cliente_rif),'')<>''
+          AND POSITION(${needle} IN upper(concat_ws(' ',numero_factura,cliente_rif,cliente_nombre,cliente_apellido)))>0
+        ORDER BY fecha DESC LIMIT 50`;
+      return res.json({data});
+    } catch {return res.status(503).json({error:'No se pudieron buscar facturas registradas.'});}
+  });
+
   app.get('/api/collections/vat-retentions', adminOnly, async (req,res) => {
     const context=tenant(req), sql=getNeonSql();
     if (!isFitgurt(context) || !sql) return res.status(404).json({error:'Registro no disponible.'});
     const invoice=String(req.query.invoice||'').trim().toUpperCase().slice(0,59);
+    const saleId=String(req.query.saleId||'').trim().slice(0,100);
     try {
       if (!await useFitgurtVatLedger(sql,context)) return res.json({data:[]});
       const data=await sql`SELECT r.id,s.numero_factura AS invoice,r.certificate_no AS certificate,
         r.issued_on::text AS "issuedOn",r.amount_bs AS "amountBs"
         FROM nexoss_vat_retentions_received r JOIN sales_transactions s ON s.id=r.sale_id
-        WHERE ${invoice}='' OR upper(trim(s.numero_factura))=${invoice}
+        WHERE (${saleId}='' OR s.id=${saleId}) AND (${invoice}='' OR upper(trim(s.numero_factura))=${invoice})
         ORDER BY r.recorded_at DESC LIMIT 30`;
       return res.json({data});
     } catch { return res.status(503).json({error:'No se pudo cargar el archivo privado de retenciones.'}); }
