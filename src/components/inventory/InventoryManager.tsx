@@ -81,6 +81,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
   const [selectedStockStatus, setSelectedStockStatus] = useState<'todos' | 'critico' | 'agotado' | 'optimo'>('todos');
 
   const [productionLabelProduct, setProductionLabelProduct] = useState<ShoeProduct | null>(null);
+  const fitgurtBluetoothLabels = activeCompanyId === 'd20b38eb-6cea-4b5f-85f1-b89b084e3a44';
 
   // Modals state
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
@@ -902,8 +903,8 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
                               {canPrintProductionLabels && (p.clasificacion_inventario === 'Productos terminados' || p.categoria === 'Productos terminados') && (
                                 <button type="button" onClick={()=>setProductionLabelProduct(p)}
                                   className="flex shrink-0 items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700"
-                                  title="Imprimir etiqueta de lote">
-                                  <Printer className="h-3 w-3" /> Imprimir etiqueta
+                                  title="Imprimir etiqueta de lote" aria-label="Imprimir etiqueta de lote">
+                                  {fitgurtBluetoothLabels ? <Tag className="h-3 w-3" aria-hidden="true" /> : <><Printer className="h-3 w-3" /> Imprimir etiqueta</>}
                                 </button>
                               )}
                               {/* Open Movement Modal */}
@@ -1276,7 +1277,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
       />
 
       {canPrintProductionLabels && productionLabelProduct && <ProductionLabelModal
-        companyId={activeCompanyId} product={{ id: productionLabelProduct.id, name: productionLabelProduct.nombre }} onClose={()=>setProductionLabelProduct(null)} />}
+        companyId={activeCompanyId} enableBluetooth={fitgurtBluetoothLabels} product={{ id: productionLabelProduct.id, name: productionLabelProduct.nombre }} onClose={()=>setProductionLabelProduct(null)} />}
 
       {/* Modal: Shoe Label Print (SKU, Description, Cost, Talla Predominante & Tallas Disp.) */}
       <ShoeLabelModal
