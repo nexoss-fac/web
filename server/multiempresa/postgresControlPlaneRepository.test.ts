@@ -126,3 +126,19 @@ test('la invitación médica se crea para el administrador de Salud y no escribe
     else assert.deepEqual(created, { error: 'El rol médico solo puede asignarse a empresas del sector Salud.' });
   }
 });
+
+test('la identidad de factura lee el RIF real y usa solo la empresa solicitada', async () => {
+  const pool = mockPool((sql, values) => {
+    assert.match(sql, /SELECT legal_name, trade_name, rif, address/);
+    assert.match(sql, /FROM platform_companies WHERE id = \$1 LIMIT 1/);
+    assert.doesNotMatch(sql, /tax_id/);
+    return values[0] === 'company-a' ? result([{
+      legal_name: 'Empresa de prueba', trade_name: 'Marca de prueba', rif: 'J-00000000-0',
+      address: 'Dirección de prueba', phone: '', email: '', logo_url: '', workspace: {},
+    }]) : result();
+  });
+  const repository = new PostgresControlPlaneRepository(pool);
+  assert.equal((await repository.getCompanyIdentity('company-a'))?.taxId, 'J-00000000-0');
+  assert.equal(await repository.getCompanyIdentity('company-b'), null);
+  assert.deepEqual(pool.queries.map((query) => query.values), [['company-a'], ['company-b']]);
+});
