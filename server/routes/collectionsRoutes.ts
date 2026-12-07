@@ -436,7 +436,7 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
         if (!saleRows[0]) continue;
         const balance = await currentBalance(sql, { ...(row as any), ...(saleRows[0] as any) }, withVat);
         const paymentHistory = await sql`SELECT id, amount_usd, amount_bs, exchange_rate, method, reference, paid_at, recorded_by_uid FROM nexoss_collection_payments WHERE sale_id = ${(row as any).sale_id} ORDER BY paid_at ASC`;
-        tasks.push({ ...row, ...balance, totalBs: saleRows[0].total_bs, payments: paymentHistory });
+        tasks.push({ ...row, ...balance, ...(vatIntakeEnabled(context)?{totalBs:saleRows[0].total_bs}:{}), payments: paymentHistory });
       }
       return res.json({ tasks });
     } catch (error) { console.error('[Cobranza] Error cargando tareas:', { companyId: context.companyId, uid: context.uid, role: context.role, message: error instanceof Error ? error.message : String(error) }); return res.status(503).json({ error: 'No se pudieron cargar las tareas de cobranza.' }); }
