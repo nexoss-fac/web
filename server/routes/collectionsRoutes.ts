@@ -2,7 +2,7 @@ import type { Express, RequestHandler } from 'express';
 import { createHash, randomUUID } from 'node:crypto';
 import { tenantStorageContext, type TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
 import { sendWebPushToRoles, sendWebPushToUsers } from '../notify/webPush.ts';
-import { ADD_FITGURT_CASH, APPLY_VAT_RETENTION, FITGURT_RECEIVABLE_SQL, VAT_RETENTION_SCHEMA, VAT_RETENTION_VOID_GUARD, VAT_RETENTION_VOID_TRIGGER } from '../collections/vatRetentionSql.ts';
+import { VAT_RETENTION_INSTALL_STATEMENTS } from '../collections/vatRetentionSql.ts';
 
 const FITGURT_COMPANY_ID = 'd20b38eb-6cea-4b5f-85f1-b89b084e3a44';
 const isFitgurt = (context: ReturnType<typeof tenant>) => context?.companyId === FITGURT_COMPANY_ID && context.industryTemplate === 'food_manufacturing';
@@ -11,8 +11,7 @@ const vatSchemaPromises = new WeakMap<object,Promise<void>>();
 async function ensureVatSchema(sql: Sql) {
   if (!vatSchemaPromises.has(sql)) {
     const task = (async () => {
-      for (const stmt of [VAT_RETENTION_SCHEMA,FITGURT_RECEIVABLE_SQL,APPLY_VAT_RETENTION,
-        ADD_FITGURT_CASH,VAT_RETENTION_VOID_GUARD,VAT_RETENTION_VOID_TRIGGER]) await sql.query(stmt);
+      for (const stmt of VAT_RETENTION_INSTALL_STATEMENTS) await sql.query(stmt);
     })().catch(error => { vatSchemaPromises.delete(sql); throw error; });
     vatSchemaPromises.set(sql,task);
   }

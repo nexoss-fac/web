@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
-import {ADD_FITGURT_CASH,APPLY_VAT_RETENTION,FITGURT_RECEIVABLE_SQL,VAT_RETENTION_SCHEMA,VAT_RETENTION_VOID_GUARD,VAT_RETENTION_VOID_TRIGGER} from './vatRetentionSql.ts';
+import {VAT_RETENTION_INSTALL_STATEMENTS} from './vatRetentionSql.ts';
 
 const testEntry=process.env.PGLITE_ENTRY;
 test('PostgreSQL: retención reduce saldo sin ingresar caja; protege identidad, monto y reintentos', {skip:!testEntry},async()=>{
@@ -15,7 +15,9 @@ test('PostgreSQL: retención reduce saldo sin ingresar caja; protege identidad, 
       INSERT INTO sales_transactions VALUES ('venta','F-100','J-12345678-9','completada',true,16,40,116,4640,'2026-11-01T12:00:00Z','[]'),
        ('exenta','F-101','J123456789','completada',false,0,40,100,4000,'2026-11-01T12:00:00Z','[]');
       INSERT INTO nexoss_dispatch_followups VALUES ('venta','open',NULL);`);
-    for (const stmt of [VAT_RETENTION_SCHEMA,FITGURT_RECEIVABLE_SQL,APPLY_VAT_RETENTION,ADD_FITGURT_CASH,VAT_RETENTION_VOID_GUARD,VAT_RETENTION_VOID_TRIGGER]) await db.exec(stmt);
+    for (let run=0;run<2;run++) {
+      for (const stmt of VAT_RETENTION_INSTALL_STATEMENTS) await db.query(stmt);
+    }
     const id='fab0f56d-7f6c-41d7-ab8e-b55bbac4d752';
     const pdf=Buffer.from('%PDF-fixture').toString('base64');
     const apply=(over:Record<string,string|number>={})=>{
