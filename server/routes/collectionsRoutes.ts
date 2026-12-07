@@ -2,6 +2,7 @@ import type { Express, RequestHandler } from 'express';
 import { createHash, randomUUID } from 'node:crypto';
 import { tenantStorageContext, type TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
 import { sendWebPushToRoles, sendWebPushToUsers } from '../notify/webPush.ts';
+import { registerCollectionPaymentReceiptRoutes } from './collectionPaymentReceiptRoutes.ts';
 import { VAT_RETENTION_INSTALL_STATEMENTS } from '../collections/vatRetentionSql.ts';
 
 import { isVatAgentStatus, normalizeVatAgentRif, usesIsolatedVatStorage, vatIntakeEnabled, VAT_AGENT_POLICY_SCHEMA } from '../collections/vatCompanyPolicy.ts';
@@ -180,6 +181,7 @@ export interface CollectionsRouteDeps {
 
 export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDeps) {
   const { getNeonSql, adminOnly, isActiveCollector } = deps;
+  registerCollectionPaymentReceiptRoutes(app,{getNeonSql,adminOnly,ensureLedger:async sql=>{await ensureCollectionsSchema(sql);await ensureVatSchema(sql);}});
 
   // The invoice form remembers what the business confirmed, not a tax determination.
   // This route never writes an invoice, a collection payment or a retention.

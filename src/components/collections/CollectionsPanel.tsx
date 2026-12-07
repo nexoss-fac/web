@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { BellRing, CalendarClock, CheckCircle2, ClipboardList, RefreshCw, Store, Wallet } from 'lucide-react';
 import { PushNotificationSettings } from '../common/PushNotificationSettings';
 import { VatRetentionForm } from './VatRetentionForm';
+import { CollectionPaymentReceipt, CollectionPaymentReceiptArchive } from './CollectionPaymentReceipt';
 import {formatVatBs,vatAmountCents} from './vatReceiptDraft';
 
 type Member = { userId: string; email: string; displayName: string; role: string };
@@ -34,6 +35,7 @@ export const CollectionsPanel: React.FC<{ companyId: string; role: string }> = (
   const [notice, setNotice] = useState('');
   const [vatCompany, setVatCompany] = useState('');
   const [vatTask, setVatTask] = useState('');
+  const [paymentReceiptTask,setPaymentReceiptTask]=useState('');
   const [loadedFor,setLoadedFor]=useState('');
   const vatEnabled = isAdmin&&vatCompany===companyId;
   useEffect(()=>{
@@ -135,6 +137,7 @@ export const CollectionsPanel: React.FC<{ companyId: string; role: string }> = (
       {notice && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</div>}
 
       {vatEnabled && <VatRetentionForm key={companyId} companyId={companyId} onSaved={()=>void load()} />}
+      {vatEnabled&&<CollectionPaymentReceiptArchive key={companyId} companyId={companyId} />}
       {isAdmin && <>
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="mb-4 flex items-center gap-2"><ClipboardList className="h-5 w-5 text-indigo-600" /><h2 className="font-bold text-slate-900">Asignación de cartera</h2></div>
@@ -183,6 +186,15 @@ export const CollectionsPanel: React.FC<{ companyId: string; role: string }> = (
               <select aria-label="Método de cobro" value={methods[task.sale_id] || 'Transferencia'} onChange={(event) => setMethods((old) => ({ ...old, [task.sale_id]: event.target.value }))} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"><option>Efectivo USD</option><option>Efectivo Bs</option><option>Pago Móvil</option><option>Transferencia</option><option>Punto de Venta</option></select>
               <input aria-label="Referencia del cobro" value={references[task.sale_id] || ''} onChange={(event) => setReferences((old) => ({ ...old, [task.sale_id]: event.target.value }))} placeholder="Referencia" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
               <button type="button" disabled={busy} onClick={() => void registerPayment(task)} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">Registrar abono</button>
+            </div>}
+            {vatEnabled&&loadedFor===companyId&&<div className="mt-3 space-y-2">
+              <button type="button" aria-expanded={paymentReceiptTask===task.sale_id}
+                className="rounded border border-emerald-200 px-3 py-2 text-sm font-semibold text-emerald-900"
+                onClick={()=>setPaymentReceiptTask(old=>old===task.sale_id?'':task.sale_id)}>
+                {task.balance>0?'Adjuntar recibo y conciliar abono':'Ver recibos de pago'}
+              </button>
+              {paymentReceiptTask===task.sale_id&&<CollectionPaymentReceipt key={companyId+':'+task.sale_id}
+                companyId={companyId} saleId={task.sale_id} invoice={task.invoice_number} remaining={task.balance} onSaved={()=>void load()} />}
             </div>}
             {vatEnabled&&loadedFor===companyId&&task.client_document&&<div className="mt-3 space-y-2 border-t border-slate-100 pt-3">
               <button type="button" aria-expanded={vatTask===task.sale_id} className="rounded border border-indigo-200 px-3 py-2 text-sm font-semibold text-indigo-800"
