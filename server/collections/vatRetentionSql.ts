@@ -9,8 +9,8 @@ export const VAT_RETENTION_SCHEMA = `CREATE TABLE IF NOT EXISTS nexoss_vat_reten
   pdf bytea NOT NULL CHECK (octet_length(pdf)>0 AND octet_length(pdf)<=5242880),
   pdf_sha256 text NOT NULL, recorded_by text NOT NULL, recorded_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE(sale_id,agent_rif,certificate_no), UNIQUE(sale_id,pdf_sha256)
-);
-CREATE INDEX IF NOT EXISTS nexoss_vat_retentions_sale ON nexoss_vat_retentions_received(sale_id);`;
+);`;
+export const VAT_RETENTION_INDEX = `CREATE INDEX IF NOT EXISTS nexoss_vat_retentions_sale ON nexoss_vat_retentions_received(sale_id);`;
 
 export const FITGURT_RECEIVABLE_SQL = `CREATE OR REPLACE FUNCTION nexoss_receivable_parts(
   v_sale text, v_payment_json jsonb
@@ -122,3 +122,7 @@ BEGIN
 END $$;`;
 export const VAT_RETENTION_VOID_TRIGGER=`CREATE OR REPLACE TRIGGER nexoss_vat_retention_invoice_guard
   BEFORE UPDATE OR DELETE ON sales_transactions FOR EACH ROW EXECUTE FUNCTION nexoss_guard_vat_retention_invoice();`;
+
+// Neon prepares each query, so each entry must be exactly one SQL statement.
+export const VAT_RETENTION_INSTALL_STATEMENTS = [VAT_RETENTION_SCHEMA, VAT_RETENTION_INDEX, FITGURT_RECEIVABLE_SQL,
+  APPLY_VAT_RETENTION, ADD_FITGURT_CASH, VAT_RETENTION_VOID_GUARD, VAT_RETENTION_VOID_TRIGGER] as const;
