@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { tenantStorageContext } from '../multiempresa/companyAccess.ts';
 import { registerSalesRoutes, type SalesRouteDeps } from './salesRoutes.ts';
 
 type Handler = (req: any, res: any) => Promise<void> | void;
@@ -172,4 +173,33 @@ test('un error al preparar el aviso no impide guardar la venta', async () => {
   const r = await call(routes.get('POST /api/sales')!, { body: sale() });
   assert.equal(r.body.saved, true);
   assert.equal(getStore().sales.length, 1);
+});
+
+test('traced sale: a rejected lot transaction does not save to the local workspace', async () => {
+  const prior = process.env.NEXOSS_LOT_INVOICE_COMPANY_IDS;
+  process.env.NEXOSS_LOT_INVOICE_COMPANY_IDS = 'fixture-F';
+  const sql: any = async () => [];
+  sql.query = async () => [];
+  sql.transaction = async () => { throw Object.assign(new Error('El lote ya no está disponible.'), {code:'P0001'}); };
+  try {
+    let writes=0;
+    const {routes,getStore}=setup({getNeonSql:()=>sql,writeServerStore:()=>{writes++;}});
+    const ctx = {companyId:'fixture-F',industryTemplate:'food_manufacturing'} as any;
+    const out=await tenantStorageContext.run(ctx,()=>call(routes.get('POST /api/sales')!,{body:sale()}));
+    assert.equal(out.status,409);
+    assert.equal(writes,0);
+    assert.equal(getStore().products[0].stock,5);
+    assert.equal(getStore().sales.length,0);
+  } finally {
+    if (prior===undefined) delete process.env.NEXOSS_LOT_INVOICE_COMPANY_IDS;
+    else process.env.NEXOSS_LOT_INVOICE_COMPANY_IDS = prior;
+  }
+});
+
+test('lot data supplied by a company without the opt-in cannot be stored', async()=>{
+  const {routes,getStore}=setup();
+  const fake=sale();
+  const out=await call(routes.get('POST /api/sales')!,{body:{...fake,items:fake.items.map(i=>({...i,confirmedLots:[{batchCode:'fake',units:2}]}))}});
+  assert.equal(out.status,400);
+  assert.equal(getStore().sales.length,0);
 });

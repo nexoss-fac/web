@@ -86,7 +86,10 @@ export const MacizoPreprintedInvoice: React.FC<MacizoPreprintedInvoiceProps> = (
             {sale.items.map((item, index) => (
               <div key={item.producto_id + '-' + index} className="grid grid-cols-[.55fr_3.3fr_1.15fr_.45fr_1.35fr] gap-x-2 py-[2px]">
                 <span className="font-semibold">{item.cantidad}</span>
-                <span className="truncate font-medium">{item.nombre_producto}{item.talla ? ` · ${item.talla}` : ''}</span>
+                <span className="min-w-0">
+                  <span className="block truncate font-medium">{item.nombre_producto}{item.talla ? ` · ${item.talla}` : ''}</span>
+                  {item.confirmedLots?.map(lot=><span key={lot.lotId} className="block text-[8px]">Lote {lot.batchCode} · {lot.units} uds.</span>)}
+                </span>
                 <span className="text-right tabular-nums">{money(Number(item.precio_unitario || 0) * sale.tasa_cambio)}</span>
                 <span className="text-center">UN</span>
                 <span className="text-right font-semibold tabular-nums">{money(Number(item.subtotal || 0) * sale.tasa_cambio)}</span>

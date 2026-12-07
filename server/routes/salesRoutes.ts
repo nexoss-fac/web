@@ -5,6 +5,29 @@ import { applySaleToStore, pickUpdatableSaleFields, voidSaleInStore } from '../s
 import type { ServerStoreState } from '../../server.ts';
 import { sendMail } from '../mail/mailer.ts';
 import { buildSaleInvoicePdf, type InvoicePdfCompany } from '../sales/invoicePdf.ts';
+import { tenantStorageContext } from '../multiempresa/companyAccess.ts';
+import { BATCH_SCHEMA, RECIPE_SCHEMA } from '../production/multiPresentationSql.ts';
+import { APPLY_INVOICE_LOTS, LOT_INVOICE_SCHEMA, OPEN_INVOICE_LOT, VOID_INVOICE_LOTS } from '../sales/lotInvoiceSql.ts';
+
+function activeLotCompany() {
+  const tenant = tenantStorageContext.getStore();
+  if (!tenant || tenant.industryTemplate !== 'food_manufacturing') return null;
+  const enabled = (process.env.NEXOSS_LOT_INVOICE_COMPANY_IDS || '').split(',').map(s => s.trim());
+  return enabled.includes(tenant.companyId) ? tenant.companyId : null;
+}
+
+const lotSchemaReady = new WeakMap<object, Promise<void>>();
+async function ensureLotSchema(sql: any) {
+  if (!lotSchemaReady.has(sql)) {
+    const pending = (async () => {
+      for (const statement of [RECIPE_SCHEMA, BATCH_SCHEMA, LOT_INVOICE_SCHEMA, APPLY_INVOICE_LOTS, VOID_INVOICE_LOTS])
+        await sql.query(statement);
+    })().catch(error => { lotSchemaReady.delete(sql); throw error; });
+    lotSchemaReady.set(sql, pending);
+  }
+  await lotSchemaReady.get(sql);
+}
+
 
 /** Lo que las rutas de ventas necesitan del servidor; se inyecta para poder probarlas sin disco ni Neon. */
 export interface SalesRouteDeps {
@@ -36,6 +59,24 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
     }
     const local = await readLocalSales();
     res.json({ source: 'local_file', data: local });
+  });
+
+  app.get('/api/sales/lot-options', async (_req, res) => {
+    const company = activeLotCompany();
+    const sql = getNeonSql();
+    if (!company) return res.json({ enabled: false });
+    if (!sql) return res.status(503).json({ error: 'No hay conexión con el inventario por lote.' });
+    try {
+      await ensureLotSchema(sql);
+      const rows = await sql`SELECT i.batch_id::text AS id,b.batch_code AS code,i.product_id AS "productId",
+        b.expires_on::text AS "expiresOn",b.released_at IS NOT NULL AS released,i.available_units AS "availableUnits"
+        FROM sale_lot_inventory i JOIN production_multi_batches b ON b.company_id=i.company_id AND b.id=i.batch_id
+        WHERE i.company_id=${company} ORDER BY b.expires_on,b.batch_code`;
+      return res.json({ enabled:true, data:rows });
+    } catch (error) {
+      logger.error('No se pudo consultar la disponibilidad por lote:', error);
+      return res.status(503).json({ error:'No se pudieron consultar los lotes. No confirmes la venta todavía.' });
+    }
   });
 
   app.post('/api/sales/:id/email', async (req, res) => {
@@ -114,6 +155,12 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
     }
 
     const sql = getNeonSql();
+    const lotCompany = activeLotCompany();
+    const hasSuppliedLots = Array.isArray(s.items) && s.items.some((i:any) => i && ('lotSelection' in Object(i) || 'confirmedLots' in Object(i)));
+    if (!lotCompany && hasSuppliedLots) return res.status(400).json({ saved:false, error:'La facturación por lote no está activa en esta empresa.' });
+    const traced = Boolean(lotCompany);
+    if (traced && !sql) return res.status(503).json({ saved:false, error:'No hay conexión con el inventario por lote.' });
+    if (traced && (s.estado || 'completada') !== 'completada') return res.status(400).json({ saved:false, error:'Estado de venta inválido.' });
     if (sql) {
       const invoiceNumber = String(s.numero_factura || '').trim();
       if (!invoiceNumber) return res.status(400).json({ saved: false, error: 'La factura debe tener un número de control.' });
@@ -151,19 +198,29 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
 
     // Una venta existente solo actualiza cobros; una nueva descuenta stock y suma pagos una vez.
     // Los reintentos del navegador no repiten esos efectos (ver server/sales/localSales.ts).
-    const { isNewSale } = applySaleToStore(store, s, body?.updatedProducts, (product, previous, next) => {
-      logger.debug(`[Venta] Stock descontado para ${product.nombre} (${product.talla}): ${previous} -> ${next}`);
-    });
-
-    await writeServerStore(store);
+    let isNewSale = false;
+    if (!traced) {
+      ({isNewSale} = applySaleToStore(store, s, body?.updatedProducts, (product, previous, next) => {
+        logger.debug(`[Venta] Stock descontado para ${product.nombre} (${product.talla}): ${previous} -> ${next}`);
+      }));
+      await writeServerStore(store);
+    }
 
     let neonInserted = false;
+    let canonicalItems = s.items;
     if (sql) {
       try {
         // El cliente reintenta hasta 3 veces si recibe un error. Por eso el stock de Neon
         // se descuenta según si la venta ya existe EN NEON (no en el JSON local), y la
         // venta + el stock se guardan en una sola transacción: o entra todo o no entra nada.
-        const existing = await sql`SELECT 1 FROM sales_transactions WHERE id = ${s.id} LIMIT 1`;
+        if (traced) await ensureLotSchema(sql);
+        const existing = await sql`SELECT items, numero_factura, estado FROM sales_transactions WHERE id = ${s.id} LIMIT 1`;
+        if (existing.length > 0 && traced) {
+          if (existing[0].numero_factura !== s.numero_factura || existing[0].estado === 'anulada') {
+            return res.status(409).json({saved:false,error:'La referencia de venta ya está registrada con otro estado o número.'});
+          }
+          return res.json({saved:true,id:s.id,items:existing[0].items});
+        }
         if (existing.length > 0) {
           await sql`
             UPDATE sales_transactions SET
@@ -221,7 +278,7 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
             `);
           }
 
-          if (Array.isArray(s.items)) {
+          if (!traced && Array.isArray(s.items)) {
             for (const item of s.items) {
               const qty = Math.max(1, Number(item.cantidad) || 1);
               const prodId = item.producto_id ? String(item.producto_id).trim() : '';
@@ -238,7 +295,7 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
             }
           }
 
-          if (Array.isArray(body?.updatedProducts)) {
+          if (!traced && Array.isArray(body?.updatedProducts)) {
             for (const fresh of body.updatedProducts) {
               if (!fresh.id) continue;
               const freshStock = Number(fresh.stock) || 0;
@@ -252,12 +309,29 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
             }
           }
 
-          await sql.transaction(statements);
+          if (traced) {
+            statements.unshift(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'invoice:' + lotCompany + ':' + s.numero_factura},0))`);
+            statements.push(sql`SELECT nexoss_apply_invoice_lots(${lotCompany},${s.id},(now() AT TIME ZONE 'America/Caracas')::date) AS items`);
+          }
+          const settled = await sql.transaction(statements);
+          if (traced) canonicalItems = settled.at(-1)?.[0]?.items ?? s.items;
           neonInserted = true;
         }
       } catch (err) {
         // Antes se respondía saved:true aunque Neon fallara y los dos almacenes
         // quedaban distintos sin aviso. El cliente ya reintenta y muestra el error.
+        if (traced) {
+          const code = (err as {code?:string})?.code;
+          if (code === '23505') {
+            const [existing] = await sql`SELECT items, numero_factura, estado FROM sales_transactions WHERE id = ${s.id} LIMIT 1`.catch(()=>[]);
+            if (existing?.numero_factura === s.numero_factura && existing.estado !== 'anulada') {
+              return res.json({saved:true,id:s.id,items:existing.items});
+            }
+          }
+          if (code === 'P0001') return res.status(409).json({saved:false,error:(err as Error).message});
+          logger.error('Error saving traced sale:', err);
+          return res.status(502).json({saved:false,error:'No se pudo confirmar la facturación por lote. Verifica antes de reintentar.'});
+        }
         logger.error('Error saving sale to Neon:', err);
         return res.status(502).json({
           saved: false,
@@ -266,12 +340,23 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
       }
     }
 
+    if (traced && neonInserted) {
+      s.items = canonicalItems;
+      try {
+        const savedStock = await sql`SELECT id,stock FROM shoe_products WHERE id=ANY(${canonicalItems.map((item:any)=>item.producto_id)}::text[])`;
+        const latestStore = await readServerStore();
+        applySaleToStore(latestStore,s,savedStock.map((p:any)=>({id:p.id,stock:Number(p.stock)})));
+        await writeServerStore(latestStore);
+      }
+      catch (error) { logger.warn('Venta por lote confirmada; no se pudo actualizar su copia local:',error); }
+    }
+
     // Avisa solo si la venta es nueva en el almacén local o en Neon: un reintento tras un fallo
     // de Neon sí avisa (el primer intento no avisó) y un reenvío de una venta ya guardada no.
     if (isNewSale || neonInserted) {
       try { deps.onSaleRegistered?.(s); } catch (error) { logger.warn('[Aviso] No se pudo preparar el aviso de venta:', error); }
     }
-    res.json({ saved: true, id: s.id });
+    res.json({ saved: true, id: s.id, ...(traced ? {items:canonicalItems} : {}) });
   });
 
   // Update Sale (e.g. modify sale date, payments, or cashea reconciliation)
@@ -279,6 +364,18 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
     const { id } = req.params;
     const rawUpdates = req.body || {};
     const updates = pickUpdatableSaleFields(rawUpdates);
+    // Status changes on a traced invoice must go through its atomic void operation.
+    if ('estado' in updates && tenantStorageContext.getStore()?.industryTemplate === 'food_manufacturing') {
+      const sql = getNeonSql();
+      if (sql) {
+        try {
+          const [current] = await sql`SELECT estado FROM sales_transactions WHERE id=${id}
+            AND EXISTS(SELECT 1 FROM jsonb_array_elements(items) i WHERE i ? 'confirmedLots')`;
+          if (current && current.estado !== updates.estado) return res.status(409).json({success:false,error:'Usa Anular para devolver las unidades al lote original.'});
+          if (current) delete updates.estado;
+        } catch { return res.status(503).json({success:false,error:'No se pudo verificar el estado de la factura.'}); }
+      }
+    }
     const store = await readServerStore();
     const saleIndex = store.sales.findIndex((item: any) => item.id === id);
     if (saleIndex < 0) {
@@ -329,6 +426,18 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
         if (outcome.status === 'already_voided') return res.json({ success: true, id, items: [], alreadyVoided: true });
         await writeServerStore(store);
         return res.json({ success: true, id, items: outcome.restored });
+      }
+      const sql = getNeonSql();
+      const tenant = tenantStorageContext.getStore();
+      if (tenant?.industryTemplate === 'food_manufacturing') {
+        const [traced] = await sql`SELECT 1 AS traced FROM sales_transactions WHERE id=${id}
+          AND EXISTS(SELECT 1 FROM jsonb_array_elements(items) i WHERE i ? 'confirmedLots')`;
+        if (traced) {
+          await ensureLotSchema(sql);
+          const [row] = await sql`SELECT nexoss_void_invoice_lots(${tenant.companyId},${id},${String(motivo || '')}) AS result`;
+          if (!row?.result) return res.status(404).json({success:false,error:'Venta no encontrada.'});
+          return res.json({success:true,id,...row.result});
+        }
       }
       const result = await voidSale(id, motivo || '');
       if (!result.ok) {

@@ -480,6 +480,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
                           <p className="font-bold text-stone-950 break-words leading-tight">
                             {item.cantidad}x {item.nombre_producto}
                           </p>
+                          {item.confirmedLots?.map(lot=><p key={lot.lotId} className="text-[10px]">Lote {lot.batchCode} · {lot.units} uds.</p>)}
                           <p className="text-[10px] text-stone-600 mt-0.5">
                             {industry.variantLabel}: <strong>{item.talla}</strong> • P.U: ${item.precio_unitario.toFixed(2)}
                           </p>

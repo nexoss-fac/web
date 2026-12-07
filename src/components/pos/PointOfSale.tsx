@@ -44,6 +44,7 @@ import { getTodayVenezuela, createSaleTimestamp } from '../../utils/dateUtils';
 import { COMPANY_INDUSTRIES, resolveIndustryTemplate } from '../../domain/companyIndustries';
 
 import { calculateCasheaSplit } from '../../domain/casheaSplit';
+import { suggestSaleLots, validateSaleLots, type AvailableSaleLot, type SaleLotAllocation } from '../../domain/saleLotAllocation';
 import { catalogVariantLabel, descendingFootwearTags, orderFootwearCatalog } from '../../domain/footwearDisplayOrder';
 
 const normalizedType = (value: string) => value.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -569,9 +570,38 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
     }
   };
 
+  const [saleLots, setSaleLots] = useState<AvailableSaleLot[]>([]);
+  const [lotSelections, setLotSelections] = useState<Record<string, SaleLotAllocation[]>>({});
+  const [lotConfirmed, setLotConfirmed] = useState('');
+  const [lotLoadError, setLotLoadError] = useState('');
+  const [lotRefresh, setLotRefresh] = useState(0);
+  React.useEffect(() => {
+    if (industryKey !== 'food_manufacturing' || !activeCompanyId) return;
+    const controller = new AbortController();
+    setSaleLots([]); setLotLoadError(''); setLotSelections({}); setLotConfirmed('');
+    fetch('/api/sales/lot-options', {signal:controller.signal, cache:'no-store', headers:{'X-Company-Id':activeCompanyId}})
+      .then(async r => {
+        if (!r.ok) throw new Error('No se pudo consultar la disponibilidad por lote.');
+        const data = await r.json();
+        if (!controller.signal.aborted && data.enabled) {
+          if (!Array.isArray(data.data)) throw new Error('No se pudo leer la disponibilidad por lote.');
+          setSaleLots(data.data.map((lot: AvailableSaleLot) => ({...lot, availableUnits:Number(lot.availableUnits)})));
+        }
+      }).catch(e => { if (!controller.signal.aborted) setLotLoadError(String(e.message)); });
+    return () => controller.abort();
+  }, [industryKey,activeCompanyId,lotRefresh]);
+  const lotDay = getTodayVenezuela();
+  const trackedCart = cart.filter(line => saleLots.some(lot => lot.productId === line.product.id));
+  const allocationsFor = (line:CartItem) =>
+    lotSelections[line.product.id] ?? suggestSaleLots(saleLots,line.product.id,line.quantity,lotDay) ?? [];
+  const lotSignature = JSON.stringify([lotDay, trackedCart.map(l => [l.product.id,l.quantity,allocationsFor(l)])]);
+  const lotsValid = trackedCart.every(l => validateSaleLots(saleLots,l.product.id,l.quantity,lotDay,allocationsFor(l)));
+  const lotsUnconfirmed = trackedCart.length>0 && (!lotsValid || lotConfirmed!==lotSignature);
+
   // Finalize Sale
   const handleFinalizeSale = async () => {
     if (cart.length === 0 || finalizingRef.current) return;
+    if (lotsUnconfirmed || lotLoadError) return;
 
     // A crédito no recibe dinero en caja: la venta queda registrada con saldo pendiente.
     let finalPayments: SalePayment[] = [];
@@ -617,6 +647,7 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
         precio_unitario: unitPrice,
         costo_unitario: unitCost,
         subtotal: unitPrice * item.quantity,
+        ...(trackedCart.some(l=>l.product.id===item.product.id) ? {lotSelection:allocationsFor(item)} : {}),
       };
     });
 
@@ -693,6 +724,8 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
     setInvoiceDate(getTodayVenezuela());
     setIsMixedPaymentOpen(false);
     setLastSale(newSale);
+    setLotConfirmed('');
+    if (trackedCart.length) setLotRefresh(x=>x+1);
     finalizingRef.current = false;
     setIsFinalizing(false);
     setInvoiceNumber('');
@@ -2107,11 +2140,45 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
                     </div>
                   </div>
 
+                  {lotLoadError&&<p role="alert" className="text-sm text-rose-700">
+                    {lotLoadError} <button type="button" onClick={()=>setLotRefresh(x=>x+1)}>Volver a consultar</button>
+                  </p>}
+                  {trackedCart.length>0&&<fieldset className="space-y-2 rounded-xl border p-3" disabled={isFinalizing}>
+                    <legend className="font-bold">Lotes a entregar</legend>
+                    <p className="text-xs">Se sugiere primero el lote con vencimiento más próximo. Ajusta las cantidades si entregas otros lotes.</p>
+                    {trackedCart.map(line=>{
+                      const id=line.product.id, selected=allocationsFor(line);
+                      return <div key={id} className="space-y-1">
+                        <p className="text-sm font-bold">{line.product.nombre} ({line.quantity})</p>
+                        {saleLots.filter(l=>l.productId===id && l.released && l.expiresOn>=lotDay && l.availableUnits>0).map(lot=>
+                          <label key={lot.id} className="flex items-center justify-between gap-2 text-sm">
+                            <span>{lot.code} · vence {lot.expiresOn.split('-').reverse().join('/')} · quedan {lot.availableUnits}</span>
+                            <input type="number" min={0} step={1} max={Math.min(lot.availableUnits,line.quantity)}
+                              className="w-20 rounded border p-1" value={selected.find(a=>a.lotId===lot.id)?.units??0}
+                              onChange={e=>{
+                                const qty=Number(e.target.value);
+                                if (!Number.isSafeInteger(qty)||qty<0||qty>lot.availableUnits) return;
+                                const rest=selected.filter(a=>a.lotId!==lot.id);
+                                setLotSelections(prev=>({...prev,[id]:qty>0?[...rest,{lotId:lot.id,units:qty}]:rest}));
+                                setLotConfirmed('');
+                              }} />
+                          </label>)}
+                      </div>;
+                    })}
+                    {!lotsValid&&<p role="alert" className="text-xs text-rose-700">La cantidad por lote debe coincidir con la cantidad de cada producto.</p>}
+                    <label className="flex gap-2 text-sm">
+                      <input type="checkbox" disabled={!lotsValid} checked={lotConfirmed===lotSignature}
+                        onChange={e=>setLotConfirmed(e.target.checked?lotSignature:'')} />
+                      Confirmo que estos son los lotes que voy a entregar.
+                    </label>
+                    <button type="button" className="text-sm underline" onClick={()=>setLotRefresh(x=>x+1)}>Actualizar lotes y existencias</button>
+                  </fieldset>}
+
                   {/* Botón Principal de Facturación */}
                   <button
                     id="complete-sale-btn"
                     onClick={handleFinalizeSale}
-                    disabled={cart.length === 0 || isFinalizing}
+                    disabled={cart.length === 0 || isFinalizing || lotsUnconfirmed || Boolean(lotLoadError)}
                     className="w-full py-3 sm:py-3.5 px-4 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-xs sm:text-sm uppercase tracking-wider rounded-xl shadow-md shadow-indigo-600/25 flex items-center justify-center gap-2 transition-all cursor-pointer disabled:cursor-not-allowed whitespace-nowrap truncate"
                   >
                     <Check className="w-4 h-4 stroke-[3] shrink-0" />

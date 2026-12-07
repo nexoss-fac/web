@@ -1565,6 +1565,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const result = await response.json().catch(() => ({}));
         if (response.ok && result.saved === true) {
           serverSaved = true;
+          if (Array.isArray(result.items)) completedSale.items = result.items;
           console.log('Venta guardada correctamente en Neon:', completedSale.id, result);
           break;
         }
