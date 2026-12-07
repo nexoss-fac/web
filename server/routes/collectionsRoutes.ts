@@ -220,7 +220,21 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
     const context=tenant(req),sql=getNeonSql();
     if (!vatIntakeEnabled(context) || !sql) return res.status(404).json({error:'Registro no disponible.'});
     const needle=String(req.query.q||'').trim().slice(0,80).toUpperCase();
+    const invoice=String(req.query.invoice||'').trim().toUpperCase();
+    const rif=normalizeVatAgentRif(req.query.rif);
+    if((invoice||req.query.rif)&&(!/^[A-Z0-9][A-Z0-9./-]{0,58}$/.test(invoice)||!rif))
+      return res.status(400).json({error:'Indica el número y RIF para comparar.'});
     try {
+      if(invoice&&rif) {
+        const data=await sql`SELECT id, trim(numero_factura) AS invoice, cliente_rif AS rif,
+          trim(concat_ws(' ', cliente_nombre, cliente_apellido)) AS label, round(total_bs,2)::text AS "totalBs"
+          FROM sales_transactions
+          WHERE (upper(trim(numero_factura))=${invoice} OR
+            (${invoice} ~ '^[0-9]+$' AND ltrim(substring(numero_factura from '[0-9]+$'),'0')=ltrim(${invoice},'0')))
+          AND regexp_replace(upper(COALESCE(cliente_rif,'')),'[^A-Z0-9]','','g')=${rif}
+          LIMIT 2`;
+        return res.json({data});
+      }
       const data=await sql`SELECT id, trim(numero_factura) AS invoice, cliente_rif AS rif,
         trim(concat_ws(' ', cliente_nombre, cliente_apellido)) AS label, round(total_bs,2)::text AS "totalBs"
         FROM sales_transactions WHERE COALESCE(estado,'completada')<>'anulada'

@@ -35,10 +35,29 @@ export function VatRetentionForm({companyId,onSaved,fixedInvoice,historyOnly=fal
   const [readingNote,setReadingNote]=useState('');
   const readSequence=useRef(0);
   const draftForm=useRef<HTMLFormElement>(null);
-  const storedTotalCents=vatAmountCents(selected?.totalBs);
+  const [comparison,setComparison]=useState<{key:string;invoice:VatInvoiceChoice}|null>(null);
+  const exactInvoice=(draft.invoice||'').trim().toUpperCase();
+  const exactRif=(draft.rif||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+  const compareKey=companyId+':'+exactInvoice+':'+exactRif;
+  const comparisonInvoice=selected||(comparison?.key===compareKey?comparison.invoice:undefined);
+  const storedTotalCents=vatAmountCents(comparisonInvoice?.totalBs);
+  useEffect(()=>{
+    if(selected||!/^[A-Z0-9][A-Z0-9./-]{0,58}$/.test(exactInvoice)||!/^[VEJGPC]\d{9}$/.test(exactRif)) return;
+    const controller=new AbortController();
+    const delay=setTimeout(()=>{
+      fetch(root+'/invoices?'+new URLSearchParams({invoice:exactInvoice,rif:exactRif}),{
+        signal:controller.signal,headers:{'X-Company-Id':companyId},cache:'no-store',
+      }).then(async r=>{
+        if(!r.ok||controller.signal.aborted) return;
+        const result=await r.json();if(controller.signal.aborted) return;
+        setComparison(result.data?.length===1?{key:compareKey,invoice:result.data[0]}:null);
+      }).catch(()=>undefined);
+    },250);
+    return ()=>{clearTimeout(delay);controller.abort();};
+  },[selected,exactInvoice,exactRif,compareKey,companyId]);
   const documentTotalCents=vatAmountCents(draft.invoiceTotalBs);
   const retainedCents=vatAmountCents(draft.amountBs);
-  const difference=vatInvoiceDifferenceBs(selected?.totalBs,draft.invoiceTotalBs);
+  const difference=vatInvoiceDifferenceBs(comparisonInvoice?.totalBs,draft.invoiceTotalBs);
   const amountMismatch=difference!==null&&difference!==0;
   const hasDraft=reading||Boolean(sourceName||originalPdf||readingNote||Object.values(draft).some(Boolean));
 
@@ -97,7 +116,7 @@ export function VatRetentionForm({companyId,onSaved,fixedInvoice,historyOnly=fal
     ++readSequence.current;
     draftForm.current?.reset();
     setDraft({});setSuggested({});setOriginalPdf(null);setSourceName('');
-    setReading(false);setReadingNote('');setReviewed(false);setMismatch(false);setError('');
+    setReading(false);setReadingNote('');setReviewed(false);setMismatch(false);setError('');setComparison(null);
   };
   const submit=async(event:React.FormEvent<HTMLFormElement>)=>{
     event.preventDefault();
@@ -160,7 +179,7 @@ export function VatRetentionForm({companyId,onSaved,fixedInvoice,historyOnly=fal
               {options.map(choice=><option key={choice.id} value={choice.id}>{choice.invoice} · {choice.label}</option>)}
             </select>
           </label>}
-        {selected&&<div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-800">
+        {comparisonInvoice&&<div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-800">
           <div className="grid gap-2 sm:grid-cols-2">
             <p>Total de la factura en NEXOSS: <strong>{storedTotalCents===null?'No disponible en Bs':formatVatBs(storedTotalCents)}</strong></p>
             <p>Total según el comprobante: <strong>{documentTotalCents===null?'Pendiente':formatVatBs(documentTotalCents)}</strong></p>
