@@ -74,12 +74,14 @@ export function availableScannedFootwearSizes<T extends FootwearScanVariant>(sca
   const color = knownIdentity(scanned.color);
   const model = knownIdentity(scanned.modelo);
   const name = descriptiveName(scanned);
-  const available = catalog.filter(product =>
-    product.activo && product.stock > 0 && isFootwearCatalogProduct(product)
+  const eligible = catalog.filter(product =>
+    product.activo && isFootwearCatalogProduct(product)
     && product.clasificacion_inventario !== 'Materia prima'
     && product.clasificacion_inventario !== 'Productos en proceso');
 
-  const sameStyle = available.filter(product =>
+  // A sold-out reference can still disambiguate a legacy name. Resolve identity
+  // before filtering by stock so that availability never changes model identity.
+  const sameStyle = eligible.filter(product =>
     product.id !== scanned.id && !!brand && !!color
     && knownIdentity(product.marca) === brand && knownIdentity(product.color) === color
     && normalizeIdentity(product.genero) === normalizeIdentity(scanned.genero)
@@ -100,6 +102,6 @@ export function availableScannedFootwearSizes<T extends FootwearScanVariant>(sca
       : namedModels.size <= 1);
   });
   const ids = new Set([scanned.id, ...candidates.map(product => product.id)]);
-  return available.filter(product => ids.has(product.id))
+  return eligible.filter(product => product.stock > 0 && ids.has(product.id))
     .sort((left, right) => compareFootwearSizesDesc(left.talla, right.talla));
 }
