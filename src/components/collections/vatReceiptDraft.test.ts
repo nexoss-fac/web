@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {layout} from './readVatReceipt.ts';
-import {parseVatReceiptDraft,vatDraftMatchesInvoice} from './vatReceiptDraft.ts';
+import {formatVatBs,parseVatReceiptDraft,vatAmountCents,vatDraftMatchesInvoice,vatInvoiceDifferenceBs} from './vatReceiptDraft.ts';
 
 const row='1  25/11/2026  00104  00-000104  01-reg  74.912,17  0,00  64.579,46  16,00  10.332,71  10.332,71';
 const doc=(rows=row)=>[
@@ -42,4 +42,16 @@ test('la posición de texto se corrige también en PDFs con rotación de 90 grad
   ],[0,1,1,0,0,0]);
   assert.match(text,/^COMPROBANTE DE RETENCION\n/);
   assert.equal(parseVatReceiptDraft(text).draft.certificate,'20261100070214');
+});
+
+test('comprueba el total histórico por céntimos en formatos venezolano y decimal',()=>{
+  assert.equal(vatAmountCents('74.912,17'),7491217);
+  assert.equal(vatAmountCents('74,912.17'),7491217);
+  assert.equal(vatAmountCents('74912,2'),7491220);
+  assert.equal(vatAmountCents('1.234'),null);
+  assert.equal(vatAmountCents('NaN'),null);
+  assert.equal(vatInvoiceDifferenceBs('74912.17','74.912,17'),0);
+  assert.equal(vatInvoiceDifferenceBs('74912.17','74.911,87'),-30);
+  assert.equal(vatInvoiceDifferenceBs(null,'74.912,17'),null);
+  assert.match(formatVatBs(7491217),/^Bs 74[.,]912,17$/);
 });

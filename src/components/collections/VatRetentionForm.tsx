@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { vatDraftMatchesInvoice, type VatInvoiceChoice, type VatReceiptDraft } from './vatReceiptDraft.ts';
+import { formatVatBs, vatAmountCents, vatInvoiceDifferenceBs, vatDraftMatchesInvoice, type VatInvoiceChoice, type VatReceiptDraft } from './vatReceiptDraft.ts';
 
 type FiledReceipt = { id:string; invoice:string; certificate:string; issuedOn:string; amountBs:string | number };
 type Receipt = { id:string; invoice:string; amountUsd:number; remaining:number; duplicate:boolean };
@@ -34,6 +34,14 @@ export function VatRetentionForm({companyId,onSaved,fixedInvoice,historyOnly=fal
   const [reviewed,setReviewed]=useState(false);
   const [readingNote,setReadingNote]=useState('');
   const readSequence=useRef(0);
+  const draftForm=useRef<HTMLFormElement>(null);
+  const storedTotalCents=vatAmountCents(selected?.totalBs);
+  const documentTotalCents=vatAmountCents(draft.invoiceTotalBs);
+  const retainedCents=vatAmountCents(draft.amountBs);
+  const difference=vatInvoiceDifferenceBs(selected?.totalBs,draft.invoiceTotalBs);
+  const amountMismatch=difference!==null&&difference!==0;
+  const hasDraft=reading||Boolean(sourceName||originalPdf||readingNote||Object.values(draft).some(Boolean));
+
   useEffect(()=>()=>{readSequence.current++;},[companyId]);
   const [error,setError]=useState('');
   const [receipt,setReceipt]=useState<Receipt|null>(null);
@@ -85,13 +93,21 @@ export function VatRetentionForm({companyId,onSaved,fixedInvoice,historyOnly=fal
         'No se pudo leer el archivo automáticamente. Puedes llenar el formulario a mano.');
     } finally {if(sequence===readSequence.current) setReading(false);}
   };
+  const clearDraft=()=>{
+    ++readSequence.current;
+    draftForm.current?.reset();
+    setDraft({});setSuggested({});setOriginalPdf(null);setSourceName('');
+    setReading(false);setReadingNote('');setReviewed(false);setMismatch(false);setError('');
+  };
   const submit=async(event:React.FormEvent<HTMLFormElement>)=>{
     event.preventDefault();
-    if(busy||reading||historyOnly||mismatch||(Object.keys(suggested).length&&!reviewed)) return;
+    if(busy||reading||historyOnly||mismatch||amountMismatch||(Object.keys(suggested).length&&!reviewed)) return;
     const form=event.currentTarget;
     const data=new FormData(form);
     const file=originalPdf;
     setError('');setReceipt(null);
+    if(documentTotalCents===null||retainedCents===null) {setError('Introduce el total y la retención en bolívares con hasta dos decimales.');return;}
+
     if (!(file instanceof File) || !file.name.toLowerCase().endsWith('.pdf') || file.size<=0 || file.size>5*1024*1024) {
       setError('Adjunta el PDF original de hasta 5 MB.');return;
     }
@@ -101,11 +117,11 @@ export function VatRetentionForm({companyId,onSaved,fixedInvoice,historyOnly=fal
       const response=await fetch(root,{
         method:'POST',headers:{'Content-Type':'application/json','X-Company-Id':companyId},
         body:JSON.stringify({invoice:selected?.invoice||data.get('invoice'),rif:selected?.rif||data.get('rif'),certificate:data.get('certificate'),
-          issuedOn:data.get('issuedOn'),amountBs:data.get('amountBs'),invoiceTotalBs:data.get('invoiceTotalBs'),pdf}),
+          issuedOn:data.get('issuedOn'),amountBs:(retainedCents/100).toFixed(2),invoiceTotalBs:(documentTotalCents/100).toFixed(2),pdf}),
       });
       const result=await response.json();
       if(!response.ok) throw new Error(result.error||'No se pudo registrar la retención.');
-      setReceipt(result);form.reset();setDraft({});setSuggested({});setReviewed(false);setOriginalPdf(null);setSourceName('');setReadingNote('');setFilter('');setHistoryRequest(old=>({invoice:fixedInvoice?.invoice||'',serial:old.serial+1}));onSaved();
+      setReceipt(result);clearDraft();setFilter('');setHistoryRequest(old=>({invoice:fixedInvoice?.invoice||'',serial:old.serial+1}));onSaved();
     }catch(e){setError(e instanceof Error?e.message:'No se pudo registrar la retención.');}
     finally{setBusy(false);}
   };
@@ -124,7 +140,7 @@ export function VatRetentionForm({companyId,onSaved,fixedInvoice,historyOnly=fal
   return <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
     <h2 className="font-bold">{historyOnly?'Retenciones de IVA de la factura':'Registrar retención de IVA recibida'}</h2>
     {!historyOnly&&<p className="mt-1 text-sm text-slate-600">Usa los datos del comprobante. NEXOSS busca la factura por su número exacto y el RIF del cliente, guarda el PDF en privado y aplica la retención al saldo, sin sumar un cobro.</p>}
-    {!historyOnly&&<form onSubmit={submit} className="mt-3 space-y-3">
+    {!historyOnly&&<form ref={draftForm} onSubmit={submit} className="mt-3 space-y-3">
       <fieldset disabled={busy||reading} className="space-y-3">
         {!fixedInvoice&&<div className="flex flex-wrap items-end gap-2">
           <label className="min-w-52 flex-1 text-sm font-semibold">Buscar factura registrada
@@ -144,6 +160,13 @@ export function VatRetentionForm({companyId,onSaved,fixedInvoice,historyOnly=fal
               {options.map(choice=><option key={choice.id} value={choice.id}>{choice.invoice} · {choice.label}</option>)}
             </select>
           </label>}
+        {selected&&<div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-800">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <p>Total de la factura en NEXOSS: <strong>{storedTotalCents===null?'No disponible en Bs':formatVatBs(storedTotalCents)}</strong></p>
+            <p>Total según el comprobante: <strong>{documentTotalCents===null?'Pendiente':formatVatBs(documentTotalCents)}</strong></p>
+          </div>
+          {difference===0&&<p className="mt-1 text-xs text-emerald-800">Los totales en bolívares coinciden.</p>}
+        </div>}
         <label className="block rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-sm font-semibold">Leer comprobante (PDF o foto)
           <input type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp" className={input}
             onChange={event=>void readSource(event.currentTarget.files?.[0]||null)} />
@@ -182,9 +205,13 @@ export function VatRetentionForm({companyId,onSaved,fixedInvoice,historyOnly=fal
       </fieldset>
       {(reading||readingNote)&&<p role="status" className="text-sm text-slate-700">{reading?'Leyendo comprobante…':readingNote}</p>}
       {mismatch&&<p role="alert" className="text-sm text-rose-700">El comprobante leído no coincide con la factura o el RIF seleccionados. Elige el archivo correcto o cambia la factura.</p>}
-      <button type="submit" disabled={busy||reading||mismatch||!originalPdf||(Object.keys(suggested).length>0&&!reviewed)} className="rounded-lg bg-indigo-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">
+      {amountMismatch&&<p role="alert" className="text-sm text-rose-700">Los totales difieren por {formatVatBs(Math.abs(difference!))}. Revisa la factura y el comprobante antes de aplicar.</p>}
+      <div className="flex flex-wrap gap-2">
+      <button type="submit" disabled={busy||reading||mismatch||amountMismatch||!originalPdf||(Object.keys(suggested).length>0&&!reviewed)} className="rounded-lg bg-indigo-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">
         {busy?'Verificando…':'Vincular y aplicar al saldo'}
       </button>
+      {hasDraft&&<button type="button" disabled={busy} onClick={clearDraft} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-800 disabled:opacity-50">Limpiar borrador</button>}
+      </div>
     </form>}
     {error&&<p role="alert" className="mt-2 text-sm text-rose-700">{error}</p>}
     {receipt&&<div className="mt-2 text-sm text-emerald-800" role="status">
