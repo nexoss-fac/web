@@ -18,3 +18,17 @@ export function productionLotCodes(batch: string, outputs: readonly Output[]) {
     return [id, `${batch}-${suffix}`];
   }));
 }
+
+export type LabelLot = {
+  id: string; batch_code: string; expires_on: string | null; released_at: string | null;
+  data: { outputs: Output[] };
+};
+
+type PrintableLot = LabelLot & { expires_on: string; released_at: string };
+
+export function eligibleLabelLots(batches: readonly LabelLot[], productId: string, today: string): PrintableLot[] {
+  return batches.filter((b): b is PrintableLot => Boolean(b.released_at &&
+    b.expires_on && /^\d{4}-\d{2}-\d{2}$/.test(b.expires_on) &&
+    b.expires_on >= today && b.data?.outputs?.some(o => o.id === productId)))
+    .sort((a,b) => a.expires_on.localeCompare(b.expires_on) || a.batch_code.localeCompare(b.batch_code));
+}

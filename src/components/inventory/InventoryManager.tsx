@@ -33,6 +33,7 @@ import { ProductFormModal } from './ProductFormModal';
 import { StockMovementModal } from './StockMovementModal';
 import { inventoryMovementUnit } from '../../domain/inventoryMovementUnit';
 import { ShoeLabelModal } from './ShoeLabelModal';
+import { ProductionLabelModal } from './ProductionLabelModal';
 import { ExcelImportModal } from './ExcelImportModal';
 import { ShoeAiScannerModal } from './ShoeAiScannerModal';
 import { BatchWhiteBackgroundModal } from './BatchWhiteBackgroundModal';
@@ -42,13 +43,14 @@ import { COMPANY_INDUSTRIES, resolveIndustryTemplate } from '../../domain/compan
 import { AleInventoryAssistant } from './AleInventoryAssistant';
 
 interface InventoryManagerProps {
+  canPrintProductionLabels?: boolean;
   pendingAleReview?: { aiData: ShoeAiResult; image: string } | null;
   onAleReviewHandled?: () => void;
   inventoryAiAction?: 'purchase' | 'product' | null;
   onInventoryAiActionHandled?: () => void;
 }
 
-export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleReview, onAleReviewHandled, inventoryAiAction, onInventoryAiActionHandled }) => {
+export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleReview, onAleReviewHandled, inventoryAiAction, onInventoryAiActionHandled, canPrintProductionLabels }) => {
   const industry = COMPANY_INDUSTRIES[resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry'))];
   const isFootwear = resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry')) === 'footwear';
   const stockUnit = industry.unitLabel;
@@ -77,6 +79,8 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
   const [selectedType, setSelectedType] = useState('Todos');
   const [selectedSize, setSelectedSize] = useState('Todas');
   const [selectedStockStatus, setSelectedStockStatus] = useState<'todos' | 'critico' | 'agotado' | 'optimo'>('todos');
+
+  const [productionLabelProduct, setProductionLabelProduct] = useState<ShoeProduct | null>(null);
 
   // Modals state
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
@@ -895,6 +899,13 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
 )}
 
 
+                              {canPrintProductionLabels && (p.clasificacion_inventario === 'Productos terminados' || p.categoria === 'Productos terminados') && (
+                                <button type="button" onClick={()=>setProductionLabelProduct(p)}
+                                  className="flex shrink-0 items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700"
+                                  title="Imprimir etiqueta de lote">
+                                  <Printer className="h-3 w-3" /> Imprimir etiqueta
+                                </button>
+                              )}
                               {/* Open Movement Modal */}
                               <button
                                 onClick={() => handleOpenMovement(p)}
@@ -1263,6 +1274,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
         isFootwear={isFootwear}
         onConfirm={adjustStock}
       />
+
+      {canPrintProductionLabels && productionLabelProduct && <ProductionLabelModal
+        companyId={activeCompanyId} product={{ id: productionLabelProduct.id, name: productionLabelProduct.nombre }} onClose={()=>setProductionLabelProduct(null)} />}
 
       {/* Modal: Shoe Label Print (SKU, Description, Cost, Talla Predominante & Tallas Disp.) */}
       <ShoeLabelModal
