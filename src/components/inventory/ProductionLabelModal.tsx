@@ -1,0 +1,132 @@
+import { useEffect, useRef, useState } from 'react';
+import { productionLotCodes, eligibleLabelLots } from '../../domain/productionLotCode';
+import { getTodayVenezuela } from '../../utils/dateUtils';
+
+type Output = { id: string; name: string };
+type Label = { title: string; code: string; expiry: string };
+type ThermalHeight = 20 | 25;
+
+function makeLabel(label: Label, height: ThermalHeight) {
+  const scale = 300 / 25.4;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(40 * scale);
+  canvas.height = Math.round(height * scale);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('No se pudo preparar la etiqueta en este navegador.');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#000';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const line = (value: string, relativeY: number, preferredSize: number) => {
+    let size = preferredSize;
+    do { ctx.font = `bold ${size}px Arial, sans-serif`; size--; }
+    while (ctx.measureText(value).width > canvas.width - 6 * scale && size >= 18);
+    if (ctx.measureText(value).width > canvas.width - 4 * scale) throw new Error('El texto no cabe en este formato.');
+    ctx.fillText(value, canvas.width / 2, canvas.height * relativeY);
+  };
+  line(label.title, .20, 33);
+  ctx.fillRect(Math.round(3 * scale), Math.round(canvas.height * .34), Math.round(34 * scale), 2);
+  line('LOTE ' + label.code, .51, 30);
+  line('VENCE ' + label.expiry, .79, 45);
+  return canvas.toDataURL('image/png');
+}
+
+export function ProductionLabelModal({ companyId, product, onClose }: {
+  companyId: string; product: Output; onClose: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [lots, setLots] = useState<ReturnType<typeof eligibleLabelLots>>([]);
+  const [lotId, setLotId] = useState('');
+  const [height, setHeight] = useState<ThermalHeight>(25);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/production/multi-presentation', {
+      headers: { 'X-Company-Id': companyId }, signal: controller.signal, cache: 'no-store',
+    }).then(async r => {
+      if (!r.ok) throw new Error('No se pudieron consultar los lotes de esta empresa.');
+      const data = await r.json();
+      if (!Array.isArray(data.batches)) throw new Error('No se pudo leer la lista de lotes.');
+      if (!controller.signal.aborted) setLots(eligibleLabelLots(data.batches, product.id, getTodayVenezuela()));
+    }).catch(e => {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'No se pudieron consultar los lotes.');
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [companyId, product.id]);
+
+  const selected = lots.find(b => b.id === lotId);
+  const label = selected && eligibleLabelLots([selected], product.id, getTodayVenezuela()).length
+    ? {
+      title: selected.data.outputs.find(o => o.id === product.id)?.name || product.name,
+      code: productionLotCodes(selected.batch_code, selected.data.outputs).get(product.id) || '',
+      expiry: selected.expires_on.split('-').reverse().join('/'),
+    } : undefined;
+  const print = (download: boolean) => {
+    if (!label?.code) return;
+    setError('');
+    try {
+      const url = makeLabel(label, height);
+      if (download) {
+        const a = document.createElement('a');
+        a.href = url; a.download = `${label.code}-40x${height}-mm.png`; a.click();
+        return;
+      }
+      const win = window.open('', '_blank');
+      if (!win) throw new Error('Permite ventanas emergentes para imprimir o descarga el PNG.');
+      win.opener = null;
+      const doc = win.document;
+      doc.title = 'Etiqueta térmica';
+      const style = doc.createElement('style');
+      style.textContent = `@page {size:40mm ${height}mm;margin:0} html,body{margin:0;padding:0} img{display:block;width:40mm;height:${height}mm}`;
+      doc.head.append(style);
+      const img = doc.createElement('img');
+      img.alt = 'Etiqueta de lote';
+      img.onload = () => { win.focus(); win.print(); };
+      img.onerror = () => { win.close(); setError('No se pudo abrir la etiqueta en la ventana de impresión. Descarga el PNG.'); };
+      doc.body.replaceChildren(img);
+      img.src = url;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'No se pudo preparar la etiqueta.');
+    }
+  };
+
+  return <dialog ref={ref} onCancel={e=>{ e.preventDefault(); onClose(); }} aria-labelledby="production-label-title"
+    className="m-auto w-[min(94vw,30rem)] rounded-2xl bg-white p-5 text-slate-900 shadow-xl backdrop:bg-black/50">
+    <div className="space-y-4">
+      <h2 id="production-label-title" className="text-lg font-bold">Imprimir etiqueta de lote</h2>
+      <p className="text-sm">{product.name}</p>
+      {loading&&<p role="status">Cargando lotes…</p>}
+      {!loading&&!lots.length&&!error&&<p>No hay lotes liberados y vigentes para esta presentación.</p>}
+      {lots.length>0&&<div className="grid gap-3 sm:grid-cols-2">
+        <label className="text-sm font-bold">Lote
+          <select className="mt-1 w-full rounded border p-2" value={lotId} onChange={e=>setLotId(e.target.value)}>
+            <option value="">Selecciona el lote físico</option>
+            {lots.map(b=><option key={b.id} value={b.id}>{b.batch_code}</option>)}
+          </select>
+        </label>
+        <label className="text-sm font-bold">Papel térmico
+          <select className="mt-1 w-full rounded border p-2" value={height} onChange={e=>setHeight(e.target.value==='20'?20:25)}>
+            <option value={25}>40 × 25 mm</option><option value={20}>40 × 20 mm</option>
+          </select>
+        </label>
+      </div>}
+      {label&&<div className="rounded border bg-slate-50 p-3 text-center font-mono text-sm">
+        <p>LOTE {label.code}</p><p>VENCE {label.expiry}</p>
+      </div>}
+      {error&&<p role="alert" className="text-sm text-rose-700">{error}</p>}
+      <p className="text-xs text-slate-600">Imprime a tamaño real (100 %). Para varias copias, usa el número de copias de la impresora. El PNG se puede importar al editor de etiquetas.</p>
+      <div className="flex flex-wrap justify-end gap-2">
+        <button type="button" className="rounded border px-3 py-2" onClick={onClose}>Cerrar</button>
+        <button type="button" className="rounded border px-3 py-2 disabled:opacity-40" disabled={!label?.code} onClick={()=>print(true)}>Descargar PNG</button>
+        <button type="button" className="rounded bg-indigo-700 px-3 py-2 font-bold text-white disabled:opacity-40" disabled={!label?.code} onClick={()=>print(false)}>Imprimir</button>
+      </div>
+    </div>
+  </dialog>;
+}
