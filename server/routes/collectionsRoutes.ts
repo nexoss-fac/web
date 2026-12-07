@@ -4,9 +4,8 @@ import { tenantStorageContext, type TenantAuthenticatedRequest } from '../multie
 import { sendWebPushToRoles, sendWebPushToUsers } from '../notify/webPush.ts';
 import { VAT_RETENTION_INSTALL_STATEMENTS } from '../collections/vatRetentionSql.ts';
 
-const FITGURT_COMPANY_ID = 'd20b38eb-6cea-4b5f-85f1-b89b084e3a44';
-const isFitgurt = (context: ReturnType<typeof tenant>) => context?.companyId === FITGURT_COMPANY_ID && context.industryTemplate === 'food_manufacturing';
-const vatIntakeEnabled = (context: ReturnType<typeof tenant>) => isFitgurt(context) && process.env.NEXOSS_FITGURT_VAT_RETENTIONS === 'true';
+import { isVatAgentStatus, normalizeVatAgentRif, usesIsolatedVatStorage, vatIntakeEnabled, VAT_AGENT_POLICY_SCHEMA } from '../collections/vatCompanyPolicy.ts';
+
 const vatSchemaPromises = new WeakMap<object,Promise<void>>();
 async function ensureVatSchema(sql: Sql) {
   if (!vatSchemaPromises.has(sql)) {
@@ -17,8 +16,8 @@ async function ensureVatSchema(sql: Sql) {
   }
   await vatSchemaPromises.get(sql);
 }
-async function useFitgurtVatLedger(sql: Sql, context: ReturnType<typeof tenant>) {
-  if (!isFitgurt(context)) return false;
+async function useCompanyVatLedger(sql: Sql, context: ReturnType<typeof tenant>) {
+  if (!usesIsolatedVatStorage(context)) return false;
   if (vatIntakeEnabled(context)) { await ensureVatSchema(sql); return true; }
   // Disabling new uploads must never remove captured credits from collections.
   const [row] = await sql`SELECT to_regprocedure('public.nexoss_receivable_parts(text,jsonb)') IS NOT NULL AS installed`;
@@ -182,6 +181,37 @@ export interface CollectionsRouteDeps {
 export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDeps) {
   const { getNeonSql, adminOnly, isActiveCollector } = deps;
 
+  // The invoice form remembers what the business confirmed, not a tax determination.
+  // This route never writes an invoice, a collection payment or a retention.
+  const agentPolicy = async (req:any,res:any) => {
+    const context=tenant(req);
+    if(!context||!['owner','admin','cashier'].includes(context.role)) return res.status(403).json({error:'No puedes configurar datos fiscales de este cliente.'});
+    if(!vatIntakeEnabled(context)) return res.json({enabled:false});
+    const rif=normalizeVatAgentRif(req.query.rif);
+    if(!rif) return res.status(400).json({error:'El RIF debe estar completo.'});
+    const status=req.body?.status;
+    if(req.method==='PUT'&&!isVatAgentStatus(status)) return res.status(400).json({error:'Selecciona una opción de agente de retención.'});
+    const sql=getNeonSql();
+    if(!sql) return res.status(503).json({error:'No se pudo consultar la ficha del cliente.'});
+    try{
+      if(req.method==='PUT') {
+        await sql.query(VAT_AGENT_POLICY_SCHEMA);
+        await sql`INSERT INTO nexoss_customer_vat_agent_policy(company_id,rif,status,recorded_by_uid)
+          VALUES (${context.companyId}::uuid,${rif},${status},${context.uid})
+          ON CONFLICT(company_id,rif) DO UPDATE SET status=EXCLUDED.status,
+            recorded_by_uid=EXCLUDED.recorded_by_uid,updated_at=now()`;
+        return res.json({enabled:true,status});
+      }
+      const [schema]=await sql`SELECT to_regclass('public.nexoss_customer_vat_agent_policy') IS NOT NULL AS installed`;
+      if(schema?.installed!==true) return res.json({enabled:true,status:'unconfirmed'});
+      const [row]=await sql`SELECT status FROM nexoss_customer_vat_agent_policy
+        WHERE company_id=${context.companyId}::uuid AND rif=${rif}`;
+      return res.json({enabled:true,status:row?.status||'unconfirmed'});
+    }catch{return res.status(503).json({error:'No se pudo guardar o consultar la condición de agente de retención.'});}
+  };
+  app.get('/api/pos/vat-agent',agentPolicy);
+  app.put('/api/pos/vat-agent',agentPolicy);
+
   app.get('/api/collections/vat-retentions/availability', adminOnly, (req,res) => {
     return res.json({enabled:vatIntakeEnabled(tenant(req))});
   });
@@ -204,11 +234,11 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
 
   app.get('/api/collections/vat-retentions', adminOnly, async (req,res) => {
     const context=tenant(req), sql=getNeonSql();
-    if (!isFitgurt(context) || !sql) return res.status(404).json({error:'Registro no disponible.'});
+    if (!usesIsolatedVatStorage(context) || !sql) return res.status(404).json({error:'Registro no disponible.'});
     const invoice=String(req.query.invoice||'').trim().toUpperCase().slice(0,59);
     const saleId=String(req.query.saleId||'').trim().slice(0,100);
     try {
-      if (!await useFitgurtVatLedger(sql,context)) return res.json({data:[]});
+      if (!await useCompanyVatLedger(sql,context)) return res.json({data:[]});
       const data=await sql`SELECT r.id,s.numero_factura AS invoice,r.certificate_no AS certificate,
         r.issued_on::text AS "issuedOn",r.amount_bs AS "amountBs"
         FROM nexoss_vat_retentions_received r JOIN sales_transactions s ON s.id=r.sale_id
@@ -255,13 +285,13 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
 
   app.get('/api/collections/vat-retentions/:id/pdf', adminOnly, async (req,res) => {
     const context=tenant(req);
-    if (!isFitgurt(context)) return res.status(404).end();
+    if (!usesIsolatedVatStorage(context)) return res.status(404).end();
     const id=String(req.params.id||'');
     if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) return res.status(404).end();
     const sql=getNeonSql();
     if (!sql) return res.status(503).end();
     try {
-      if (!await useFitgurtVatLedger(sql,context)) return res.status(404).end();
+      if (!await useCompanyVatLedger(sql,context)) return res.status(404).end();
       const [row]=await sql`SELECT encode(pdf,'base64') AS content FROM nexoss_vat_retentions_received WHERE id=${id}::uuid`;
       if (!row?.content) return res.status(404).end();
       res.set('Cache-Control','private, no-store');
@@ -359,7 +389,7 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
       const sale = sales[0] as SaleRow | undefined;
       if (!sale || sale.condicion_pago !== 'credito' || sale.estado === 'anulada') return res.status(404).json({ error: 'No se encontró una factura a crédito válida.' });
       const document = documentKey(sale.cliente_rif);
-      const balance = await currentBalance(sql, sale, await useFitgurtVatLedger(sql,context));
+      const balance = await currentBalance(sql, sale, await useCompanyVatLedger(sql,context));
       if (balance.balance <= 0.01) return res.status(409).json({ error: 'La factura no tiene saldo pendiente y no requiere cobranza.' });
       const assignment = await sql`SELECT collector_uid FROM nexoss_client_collection_assignments WHERE client_document = ${document} LIMIT 1`;
       if (!assignment[0]?.collector_uid) return res.status(409).json({ error: 'Asigna primero un cobrador a este cliente.' });
@@ -385,7 +415,7 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
       const rows = context.role === 'collector'
         ? await sql`SELECT * FROM nexoss_dispatch_followups WHERE collector_uid = ${context.platformUserId} AND ((status IN ('open','partial')) OR visit_completed_at IS NULL) ORDER BY due_at`
         : await sql`SELECT * FROM nexoss_dispatch_followups WHERE status IN ('open','partial') OR (status = 'paid' AND visit_completed_at IS NULL) ORDER BY due_at`;
-      const withVat=await useFitgurtVatLedger(sql,context);
+      const withVat=await useCompanyVatLedger(sql,context);
       const tasks = [];
       for (const row of rows as SaleRow[]) {
         const saleRows = await sql`SELECT id, total_usd, pagos FROM sales_transactions WHERE id = ${(row as any).sale_id} LIMIT 1`;
@@ -413,14 +443,14 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
       const followup = cases[0] as any;
       if (!followup) return res.status(404).json({ error: 'No existe una cobranza activa para esta factura.' });
       if (context.role === 'collector' && followup.collector_uid !== context.platformUserId) return res.status(403).json({ error: 'Esta cobranza no está asignada a tu usuario.' });
-      if (await useFitgurtVatLedger(sql,context)) {
+      if (await useCompanyVatLedger(sql,context)) {
         // Use the same invoice lock used by retentions, so a simultaneous payment cannot overpay.
         const [cash]=await sql`SELECT nexoss_add_collection_cash(${randomUUID()},${saleId},${Math.round(amountUsd*100)/100},
           ${amountBs},${rate},${method},${reference},${context.uid}) AS remaining`;
         const remaining=Number(cash.remaining);
         // A notification failure must not turn a committed payment into a retry.
         void sendWebPushToRoles(sql,['owner','admin'],{
-          title:remaining===0?'Macizo · Factura conciliada':'Macizo · Abono registrado',
+          title:remaining===0?'Cobranza · Factura conciliada':'Cobranza · Abono registrado',
           body:`Factura ${followup.invoice_number} · Saldo restante: $${remaining.toFixed(2)}.`,
           url:'/?tab=collections',tag:`collection-payment-${saleId}-${Date.now()}`,
         }).catch(()=>undefined);
