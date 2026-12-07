@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { useStore } from '../../context/StoreContext';
+import { VatAgentPreference } from './VatAgentPreference';
 import { ShoeProduct, SaleItem, SalePayment, Sale, ProductCategory } from '../../types';
 import { ReceiptModal } from '../common/ReceiptModal';
 import { BdvVerificationModal } from '../common/BdvVerificationModal';
@@ -1573,6 +1574,8 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
                       )}
                     </div>
 
+
+                    {applyIva&&ivaUsd>0&&<VatAgentPreference companyId={activeCompanyId} customerRif={customerRif} />}
 
                     {customerContactStatus && <p role="status" aria-live="polite" className={`text-xs font-semibold ${customerContactStatus.startsWith('Cliente guardado') ? 'text-emerald-700' : customerContactStatus === 'Guardando cliente…' ? 'text-slate-500' : 'text-rose-600'}`}>{customerContactStatus}</p>}
 
