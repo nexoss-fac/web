@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
 import { X, Check, Plus, Minus, ArrowDownRight, ArrowUpRight, RotateCcw } from 'lucide-react';
-import { ShoeProduct, MovementType } from '../../types';
+import { ShoeProduct } from '../../types';
+import { inventoryMovementUnit } from '../../domain/inventoryMovementUnit';
 
 interface StockMovementModalProps {
   isOpen: boolean;
   onClose: () => void;
   product: ShoeProduct | null;
+  isFootwear: boolean;
   onConfirm: (
     productId: string,
     quantityChange: number,
@@ -18,6 +20,7 @@ export const StockMovementModal: React.FC<StockMovementModalProps> = ({
   isOpen,
   onClose,
   product,
+  isFootwear,
   onConfirm,
 }) => {
   const [type, setType] = useState<'entrada' | 'salida_ajuste' | 'devolucion'>('entrada');
@@ -31,6 +34,7 @@ export const StockMovementModal: React.FC<StockMovementModalProps> = ({
   const multiplier = type === 'salida_ajuste' ? -1 : 1;
   const finalDelta = numAmount * multiplier;
   const previewStock = Math.max(0, product.stock + finalDelta);
+  const unit = (quantity: number) => inventoryMovementUnit(product.talla, quantity, isFootwear);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,7 +46,7 @@ export const StockMovementModal: React.FC<StockMovementModalProps> = ({
     }
 
     if (type === 'salida_ajuste' && numAmount > product.stock) {
-      alert(`No puedes retirar ${numAmount} pares porque solo hay ${product.stock} en stock.`);
+      alert(`No puedes retirar ${numAmount} ${unit(numAmount)} porque solo hay ${product.stock} ${unit(product.stock)} en stock.`);
       return;
     }
 
@@ -70,7 +74,7 @@ export const StockMovementModal: React.FC<StockMovementModalProps> = ({
           <div>
             <h3 className="font-bold text-sm text-slate-900">Movimiento de Inventario</h3>
             <p className="text-[11px] text-slate-500">
-              {product.nombre} (Talla {product.talla} • {product.color})
+              {product.nombre} ({isFootwear ? 'Talla' : 'Presentación:'} {product.talla}{isFootwear ? ` • ${product.color}` : ''})
             </p>
           </div>
           <button disabled={saving} onClick={onClose} className="text-slate-400 hover:text-slate-600 cursor-pointer">
@@ -127,7 +131,7 @@ export const StockMovementModal: React.FC<StockMovementModalProps> = ({
           <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-3">
             <div>
               <label className="block text-slate-700 font-semibold mb-1">
-                Cantidad de Pares a {type === 'salida_ajuste' ? 'Retirar' : 'Ingresar'}
+                Cantidad a {type === 'salida_ajuste' ? 'Retirar' : 'Ingresar'}
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -139,13 +143,13 @@ export const StockMovementModal: React.FC<StockMovementModalProps> = ({
                   className="flex-1 px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-900 font-mono text-base font-bold focus:outline-none focus:border-indigo-500"
                   autoFocus
                 />
-                <span className="text-slate-500 font-semibold">Pares</span>
+                <span className="text-slate-500 font-semibold">{unit(numAmount)}</span>
               </div>
             </div>
 
             {/* Live calculation */}
             <div className="flex justify-between items-center text-xs font-mono pt-2 border-t border-slate-200">
-              <span className="text-slate-500">Stock actual: {product.stock} pares</span>
+              <span className="text-slate-500">Stock actual: {product.stock} {unit(product.stock)}</span>
               <span className="text-slate-400">➔</span>
               <span
                 className={`font-bold ${
@@ -154,7 +158,7 @@ export const StockMovementModal: React.FC<StockMovementModalProps> = ({
                     : 'text-emerald-600'
                 }`}
               >
-                Nuevo stock: {previewStock} pares
+                Nuevo stock: {previewStock} {unit(previewStock)}
               </span>
             </div>
           </div>
@@ -170,10 +174,10 @@ export const StockMovementModal: React.FC<StockMovementModalProps> = ({
               onChange={(e) => setMotivo(e.target.value)}
               placeholder={
                 type === 'entrada'
-                  ? 'Ej. Llegada de lote contenedor Nike #401'
+                  ? 'Ej. Recepción de lote o conteo físico'
                   : type === 'salida_ajuste'
-                  ? 'Ej. Calzado enviado a exhibición o merma'
-                  : 'Ej. Devolución de cliente con ticket #MK-1002'
+                  ? 'Ej. Autoconsumo o merma'
+                  : 'Ej. Devolución de cliente con número de comprobante'
               }
               className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-indigo-500 focus:bg-white"
             />
