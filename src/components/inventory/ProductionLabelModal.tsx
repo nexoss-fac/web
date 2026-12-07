@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { productionLotCodes, eligibleLabelLots } from '../../domain/productionLotCode';
+import { productionLotCodes, eligibleLabelLots, formatProductionLabelDate } from '../../domain/productionLotCode';
 import { getTodayVenezuela } from '../../utils/dateUtils';
 import { printCanvasToMxw01 } from '../../utils/mxw01Bluetooth';
 
 type Output = { id: string; name: string };
-type Label = { title: string; code: string; expiry: string };
+type Label = { title: string; code: string; expiry: string; made: string | null };
 type ThermalHeight = 20 | 25;
 
 function makeLabel(label: Label, height: ThermalHeight) {
@@ -26,10 +26,11 @@ function makeLabel(label: Label, height: ThermalHeight) {
     if (ctx.measureText(value).width > canvas.width - 4 * scale) throw new Error('El texto no cabe en este formato.');
     ctx.fillText(value, canvas.width / 2, canvas.height * relativeY);
   };
-  line(label.title, .20, 33);
-  ctx.fillRect(Math.round(3 * scale), Math.round(canvas.height * .34), Math.round(34 * scale), 2);
-  line('LOTE ' + label.code, .51, 30);
-  line('VENCE ' + label.expiry, .79, 45);
+  line(label.title, label.made ? .15 : .20, 33);
+  ctx.fillRect(Math.round(3 * scale), Math.round(canvas.height * (label.made ? .27 : .34)), Math.round(34 * scale), 2);
+  line('LOTE ' + label.code, label.made ? .41 : .51, 30);
+  if (label.made) line('ELAB. ' + label.made, .60, 29);
+  line('VENCE ' + label.expiry, label.made ? .83 : .79, 45);
   return canvas;
 }
 
@@ -72,11 +73,14 @@ export function ProductionLabelModal({ companyId, product, onClose, enableBlueto
   }, [companyId, product.id]);
 
   const selected = lots.find(b => b.id === lotId);
-  const label = selected && eligibleLabelLots([selected], product.id, getTodayVenezuela()).length
+  const showMade = companyId === 'd20b38eb-6cea-4b5f-85f1-b89b084e3a44';
+  const made = showMade ? formatProductionLabelDate(selected?.produced_on) : null;
+  const missingMade = Boolean(selected && showMade && !made);
+  const label = selected && !missingMade && eligibleLabelLots([selected], product.id, getTodayVenezuela()).length
     ? {
       title: selected.data.outputs.find(o => o.id === product.id)?.name || product.name,
       code: productionLotCodes(selected.batch_code, selected.data.outputs).get(product.id) || '',
-      expiry: selected.expires_on.split('-').reverse().join('/'),
+      expiry: selected.expires_on.split('-').reverse().join('/'), made,
     } : undefined;
   const print = (download: boolean) => {
     if (!label?.code) return;
@@ -153,13 +157,14 @@ export function ProductionLabelModal({ companyId, product, onClose, enableBlueto
         </label>
       </div>}
       {label&&<div className="rounded border bg-slate-50 p-3 text-center font-mono text-sm">
-        <p>LOTE {label.code}</p><p>VENCE {label.expiry}</p>
+        <p>LOTE {label.code}</p>{label.made&&<p>ELAB. {label.made}</p>}<p>VENCE {label.expiry}</p>
       </div>}
       {enableBluetooth&&label&&<label className="block text-sm font-bold">Copias por Bluetooth
         <input type="number" min={1} max={100} step={1} value={copies} disabled={bluetoothBusy}
           onChange={e=>setCopies(e.target.value)} className="ml-2 w-20 rounded border p-2" />
       </label>}
       {bluetoothStatus&&<p role="status" className="text-sm">{bluetoothStatus}</p>}
+      {missingMade&&<p role="alert" className="text-sm text-rose-700">Este lote no tiene una fecha de elaboración válida para imprimir.</p>}
       {error&&<p role="alert" className="text-sm text-rose-700">{error}</p>}
       <p className="text-xs text-slate-600">Imprime a tamaño real (100 %). Para varias copias, usa el número de copias de la impresora. El PNG se puede importar al editor de etiquetas.</p>
       <div className="flex flex-wrap justify-end gap-2">

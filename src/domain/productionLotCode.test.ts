@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { productionLotCodes, eligibleLabelLots } from './productionLotCode.ts';
+import { productionLotCodes, eligibleLabelLots, formatProductionLabelDate } from './productionLotCode.ts';
 
 test('both package sizes share one lot without sharing a presentation code', () => {
   const values = productionLotCodes('MP-20261205-01', [
@@ -34,4 +34,12 @@ test('printing only offers current released lots for the exact presentation', ()
     { ...b, id: 'missing', expires_on: null },
     { ...b, id: 'other', data: { outputs: [{ id: 'small', name: 'Yogur 150 g' }] } }, b,
   ], 'one', '2026-12-07').map(x => x.id), ['a']);
+});
+
+test('thermal label formats the stored production date without a timezone shift or invented fallback', () => {
+  assert.equal(formatProductionLabelDate('2026-12-05'), '05/12/2026');
+  assert.equal(formatProductionLabelDate('2027-02-06'), '06/02/2027');
+  assert.equal(formatProductionLabelDate('2027-02-30'), null);
+  assert.equal(formatProductionLabelDate(undefined), null);
+  assert.equal(formatProductionLabelDate('2026-12-05T00:00:00Z'), null);
 });

@@ -21,6 +21,7 @@ export function productionLotCodes(batch: string, outputs: readonly Output[]) {
 
 export type LabelLot = {
   id: string; batch_code: string; expires_on: string | null; released_at: string | null;
+  produced_on?: string | null;
   data: { outputs: Output[] };
 };
 
@@ -31,4 +32,11 @@ export function eligibleLabelLots(batches: readonly LabelLot[], productId: strin
     b.expires_on && /^\d{4}-\d{2}-\d{2}$/.test(b.expires_on) &&
     b.expires_on >= today && b.data?.outputs?.some(o => o.id === productId)))
     .sort((a,b) => a.expires_on.localeCompare(b.expires_on) || a.batch_code.localeCompare(b.batch_code));
+}
+
+export function formatProductionLabelDate(date?: string | null): string | null {
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const time = Date.parse(date);
+  if (!Number.isFinite(time) || new Date(time).toISOString().slice(0,10) !== date) return null;
+  return date.split('-').reverse().join('/');
 }
