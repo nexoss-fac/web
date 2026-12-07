@@ -962,7 +962,11 @@ export const PointOfSale: React.FC<{ onNavigateToLayaways?: () => void; industry
 
                       {/* Brand & Name */}
                       <div className="text-[10px] uppercase tracking-wider font-bold text-indigo-600">
-                        {prod.marca} • {prod.tipo}
+                        {prod.marca} • {isFootwear
+                          ? prod.tipo
+                          : prod.categoria && prod.categoria !== 'Calzado'
+                            ? prod.categoria
+                            : prod.clasificacion_inventario || 'Sin categoría'}
                       </div>
                       <h3 className="text-sm font-bold text-slate-900 line-clamp-1 mt-0.5">
                         {prod.nombre}
