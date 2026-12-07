@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useStore } from '../../context/StoreContext';
+import { productionLotCodes } from '../../domain/productionLotCode';
 
 type Line = { id: string; quantity: number };
 type SavedLine = Line & { name: string };
@@ -127,9 +128,26 @@ export function MultiPresentationProduction({companyId,canRelease}:{companyId:st
     </div>
     <div className="space-y-3"><h3 className="font-bold">Trazabilidad</h3>
       {loaded&&!batches.length&&<p className="text-sm">Aún no hay lotes de varias presentaciones.</p>}
-      {batches.map(b=><article key={b.id} className="space-y-2 rounded-xl border p-4 text-sm">
+      {batches.map(b=>{
+        const lotCodes = productionLotCodes(b.batch_code, b.data.outputs);
+        return <article key={b.id} className="space-y-2 rounded-xl border p-4 text-sm">
         <p><strong>{b.batch_code}</strong> · {b.data.recipe} · {b.produced_on} · <strong>{b.released_at?'Liberado':'Retenido · No disponible para venta'}</strong></p>
         <p>{b.data.outputs.map(x=>`${x.quantity} × ${x.name}`).join(' · ')}</p>
+        <section className="space-y-1 rounded-lg bg-slate-50 p-3" aria-label="Códigos para etiquetas por presentación">
+          <p><strong>Códigos para etiquetas</strong></p>
+          {b.data.outputs.map(output=>{
+            const code = lotCodes.get(output.id);
+            const expiry = b.released_at && b.expires_on && /^\d{4}-\d{2}-\d{2}$/.test(b.expires_on)
+              ? b.expires_on.split('-').reverse().join('/') : null;
+            return <label key={output.id} className="block">
+              <span>{output.name}</span>
+              <input className={field+' font-mono'} readOnly onFocus={event=>event.currentTarget.select()}
+                value={`LOTE ${code}${expiry ? ` · VENCE ${expiry}` : ''}`} />
+            </label>;
+          })}
+          {!b.released_at&&<p className="text-xs text-slate-600">Borrador interno: el vencimiento se muestra al liberar el lote.</p>}
+          <p className="text-xs text-slate-600">Coloca el código junto al vencimiento validado, sin reemplazar el SKU ni el código de barras comercial.</p>
+        </section>
         <p>Consumo: {b.data.materials.map(x=>`${x.quantity} × ${x.name}`).join(' · ')}</p>
         {Number.isFinite(b.data.materialCostUsd)&&<section className="space-y-1 rounded-lg bg-slate-50 p-3" aria-label="Costos directos del lote">
           <p><strong>Costo directo de insumos: US$ {batchUsd.format(b.data.materialCostUsd)}</strong></p>
@@ -154,7 +172,7 @@ export function MultiPresentationProduction({companyId,canRelease}:{companyId:st
           },'Lote liberado; ambas presentaciones se incorporaron al stock de venta.')}>Confirmar liberación</button>
           <button className="ml-3 text-slate-600" onClick={()=>setApproval(null)}>Cancelar</button>
         </div>}
-      </article>)}
+      </article>;})}
     </div>
   </section>;
 }
