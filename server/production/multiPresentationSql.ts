@@ -114,6 +114,14 @@ BEGIN
     RAISE EXCEPTION 'Falta un insumo o presentación en el catálogo.' USING ERRCODE='P0001';
   END IF;
   IF v_release THEN
+    -- First-time opening is a separate reconciliation. Only already tracked products
+    -- acquire lot balances automatically on subsequent releases.
+    IF to_regclass('public.sale_lot_inventory') IS NOT NULL THEN
+      INSERT INTO sale_lot_inventory(company_id,batch_id,product_id,opening_units,available_units)
+      SELECT v_company,v_id,o->>'id',(o->>'quantity')::integer,(o->>'quantity')::integer
+      FROM jsonb_array_elements(outs) o
+      WHERE EXISTS(SELECT 1 FROM sale_lot_inventory i WHERE i.company_id=v_company AND i.product_id=o->>'id');
+    END IF;
     UPDATE production_multi_batches b SET released_by=v_actor,released_at=clock_timestamp(),
       release_reference=v_payload->>'reference',expires_on=(v_payload->>'expiresOn')::date WHERE company_id=v_company AND id=v_id RETURNING to_jsonb(b) INTO outcome;
   ELSE

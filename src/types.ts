@@ -106,6 +106,8 @@ export interface SaleItem {
   precio_unitario: number; // en USD
   costo_unitario: number;  // en USD
   subtotal: number;        // en USD
+  lotSelection?: Array<{ lotId: string; units: number }>;
+  confirmedLots?: Array<{ lotId: string; batchCode: string; units: number }>;
 }
 
 export interface SalePayment {

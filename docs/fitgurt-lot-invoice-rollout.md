@@ -1,0 +1,10 @@
+# Lote confirmado en facturas de Fitgurt
+
+- No usar el SKU, EAN o correlativo fiscal como identificador de lote. El SKU distingue el producto; el código de etiqueta distingue lote y presentación.
+- Una posición de saldo por empresa, lote y producto. Crear créditos de salida terminada solo al liberar, en la misma transacción; no generar saldos como efecto de consultar el catálogo.
+- Al iniciar el uso, reconciliar explícitamente el stock previo. Para MP-20261205-01 se comprobó que la liberación llevó 1 kg de 0 a 86 y 150 g de 0 a 54, sin ventas completadas ni ajustes posteriores en el momento de la consulta. Volver a verificar dentro de la transacción de apertura; no sobrescribir si cambió.
+- Sugerir por vencimiento más próximo; editable hasta confirmar. Si se usan dos lotes, registrar cantidades separadas por presentación. No atribuir automáticamente stock sin trazabilidad ni reescribir facturas anteriores.
+- El servidor tiene que resolver cada lote con la empresa activa, bloquear sus saldos, validar vigencia y cantidad, registrar factura y descontar simultáneamente el saldo del lote y producto. No confiar en identificadores, precios, balances ni lotes enviados como verdad por el navegador. Si cambió una existencia, responder conflicto sin número emitido ni descuentos parciales.
+- Reintentos con el mismo identificador no cambian asignación ni descuentan dos veces. Anulación repone el lote exacto una sola vez; una unidad vencida no vuelve a ofrecerse. Reimpresión y PDF deben leer la asignación guardada, no recalcularla desde stock actual.
+- La ruta de ventas actual escribe la copia local antes de Neon y admite un saldo absoluto del cliente. El flujo trazable debe guardar primero en la transacción y actualizar la copia local solo tras confirmar; no reutilizar la escritura absoluta para ese flujo. No modificar la secuencia de facturas como parte del lanzamiento.
+- Pruebas aisladas: mismo producto en dos lotes; saldo insuficiente por concurrencia; otra empresa; retenido o vencido; error a mitad; reintentos; anulación repetida; PDF con cantidades por lote. No probar con una factura real.

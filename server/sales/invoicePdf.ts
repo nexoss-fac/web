@@ -68,10 +68,10 @@ export function buildSaleInvoicePdf(sale: Sale, company: InvoicePdfCompany = {})
     '',
     'DETALLE DE PRODUCTOS',
     'Producto | Marca | Talla | Cant. | Precio unit. | Subtotal',
-    ...((sale.items || []).flatMap((item) => wrap(
-      `${item.nombre_producto} | ${item.marca || '-'} | ${item.talla || '-'} | ${item.cantidad} | ${money(item.precio_unitario)} | ${money(item.subtotal)}`,
-      88,
-    ))),
+    ...((sale.items || []).flatMap(item => [
+      ...wrap(`${item.nombre_producto} | ${item.marca || '-'} | ${item.talla || '-'} | ${item.cantidad} | ${money(item.precio_unitario)} | ${money(item.subtotal)}`, 88),
+      ...(item.confirmedLots || []).flatMap(lot=>wrap(`Lote ${lot.batchCode} | ${lot.units} uds.`,88)),
+    ])),
     '',
     `Subtotal: ${money(sale.subtotal_usd)}`,
     sale.descuento_usd ? `Descuento: -${money(sale.descuento_usd)}` : '',
