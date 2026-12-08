@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ClipboardList, Plus, RefreshCw, Truck, CheckCircle2 } from 'lucide-react';
 import { OrderDeliveryProofPanel,uploadOrderDeliveryProof } from './OrderDeliveryProofPanel';
 
-type OrderItem = { name: string; sku?: string; quantity: number; approvedQuantity?: number; deliveredQuantity?: number; unitPrice?: number };
+import {OrderCustomerPicker, OrderProductPicker, orderCustomerName, type OrderProductOption} from './OrderDirectoryPickers';
+
+type OrderItem = { productId?: string; name: string; sku?: string; quantity: number; approvedQuantity?: number; deliveredQuantity?: number; unitPrice?: number };
 type InvoiceOption = { id: string; numero_factura: string; cliente_nombre: string; cliente_apellido: string; cliente_rif: string; total_usd: number; condicion_pago: string };
 type CustomerOrder = {
   id: string; order_number: string; customer_document: string; customer_name: string;
@@ -39,6 +41,18 @@ export const CustomerOrdersManager: React.FC<{companyId:string;companyName:strin
   const [deliveryDate,setDeliveryDate] = useState('');
   const [itemsText,setItemsText] = useState('');
   const [notes,setNotes] = useState('');
+  const [catalogRows,setCatalogRows]=useState<OrderItem[]>([]);
+  const [catalogNote,setCatalogNote]=useState('');
+  function chooseProduct(product:OrderProductOption) {
+    if(catalogRows.some(item=>item.productId===product.id)){
+      setCatalogNote('Este producto ya está en el pedido. Cambia la cantidad en su fila.');
+      return;
+    }
+    if(catalogRows.length>=100){setCatalogNote('Ya hay 100 productos en el pedido.');return;}
+    setCatalogNote('');
+    setCatalogRows(rows=>rows.length>=100||rows.some(item=>item.productId===product.id)?rows:
+      [...rows,{productId:product.id,name:product.nombre,sku:product.sku,quantity:1}]);
+  }
   const [invoiceIds,setInvoiceIds] = useState<Record<string,string>>({});
   const [quantityEdits,setQuantityEdits] = useState<Record<string,string>>({});
   const [priceEdits,setPriceEdits] = useState<Record<string,string>>({});
@@ -75,15 +89,22 @@ export const CustomerOrdersManager: React.FC<{companyId:string;companyName:strin
     finally{if(!signal.aborted)setBusy(false);}
   };
   const create = async () => {
-    const items = itemsText.split('\n').map(line=>line.trim()).filter(Boolean).map(line=>{
+    const manual = itemsText.split('\n').map(line=>line.trim()).filter(Boolean).map(line=>{
       const match = /^(.*?)(?:\s*[xX*]\s*(\d+))?$/.exec(line);
       return { name: (match?.[1]||line).trim(), quantity: Math.max(1,Number(match?.[2]||1)) };
     });
+    const items=[...catalogRows,...manual];
+    if(items.length>100){setError('Un pedido admite hasta 100 renglones. Reduce la lista antes de continuar.');return;}
+    const nameKey=(name:string)=>name.toLocaleLowerCase('es-VE').trim().replace(/\s+/g,' ');
+    if(manual.some(line=>catalogRows.some(item=>nameKey(item.name)===nameKey(line.name)))){
+      setError('Hay un producto del catálogo repetido en las líneas manuales. Usa una sola fila y ajusta la cantidad.');
+      return;
+    }
     if(!customerName.trim()||!items.length){setError('Indica el nombre del cliente y los productos con cantidades.');return;}
     setBusy(true);setError('');setNotice('');
     try{
       await api(companyId,'/api/customer-orders',{method:'POST',signal:scope.current?.signal,body:JSON.stringify({customerName,customerDocument:document,customerPhone:phone,customerAddress:address,branchName:branch,branchAddress,requestedDeliveryDate:deliveryDate||null,items,notes})});
-      setCustomerName('');setDocument('');setPhone('');setAddress('');setBranch('');setBranchAddress('');setDeliveryDate('');setItemsText('');setNotes('');
+      setCustomerName('');setDocument('');setPhone('');setAddress('');setBranch('');setBranchAddress('');setDeliveryDate('');setItemsText('');setNotes('');setCatalogRows([]);setCatalogNote('');
       setNotice('Pedido registrado. Todavía no genera deuda ni descuenta inventario.');await load();
     }catch(e){setError(e instanceof Error?e.message:'No se pudo registrar el pedido.');}finally{setBusy(false);}
   };
@@ -121,6 +142,13 @@ export const CustomerOrdersManager: React.FC<{companyId:string;companyName:strin
     {notice&&<div role="status" className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</div>}
     <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <h2 className="mb-4 flex items-center gap-2 font-bold"><Plus className="h-5 w-5 text-indigo-600"/> Registrar solicitud de pedido</h2>
+      {deliveryProofEnabled&&<div className="mb-3">
+        <OrderCustomerPicker key={companyId} companyId={companyId} disabled={busy} onChoose={customer=>{
+          setCustomerName(orderCustomerName(customer));setDocument(customer.documento||'');
+          setPhone(customer.telefono||'');setAddress(customer.direccion||'');
+        }}/>
+        <p className="mt-1 text-xs text-slate-500">Puedes ajustar los datos y la dirección de entrega para este pedido sin cambiar la ficha del cliente.</p>
+      </div>}
       <div className="grid gap-3 sm:grid-cols-2">
         <input value={customerName} onChange={e=>setCustomerName(e.target.value)} placeholder="Supermercado / cliente *" className="rounded-lg border p-3 text-sm"/>
         <input value={document} onChange={e=>setDocument(e.target.value)} placeholder="RIF / documento" className="rounded-lg border p-3 text-sm"/>
@@ -131,7 +159,24 @@ export const CustomerOrdersManager: React.FC<{companyId:string;companyName:strin
         <label className="text-xs text-slate-600">Fecha solicitada de entrega<input type="date" value={deliveryDate} onChange={e=>setDeliveryDate(e.target.value)} className="mt-1 w-full rounded-lg border p-3 text-sm"/></label>
         <textarea value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Observaciones del pedido" className="rounded-lg border p-3 text-sm"/>
       </div>
-      <label className="mt-3 block text-xs text-slate-600">Productos y cantidades (un producto por línea; ejemplo: Producto x 12)<textarea value={itemsText} onChange={e=>setItemsText(e.target.value)} rows={4} placeholder={'Yogurt natural 1kg x 12\nYogurt fresa 250g x 24'} className="mt-1 w-full rounded-lg border p-3 text-sm"/></label>
+      {deliveryProofEnabled&&<div className="mt-3 space-y-2">
+        <OrderProductPicker key={companyId} companyId={companyId} disabled={busy} onChoose={chooseProduct} unavailable={catalogNote}/>
+        {!!catalogRows.length&&<ul aria-label="Productos del pedido" className="divide-y rounded border">
+          {catalogRows.map(item=><li key={item.productId} className="flex flex-wrap items-center gap-2 p-2 text-sm">
+            <span className="min-w-32 flex-1">{item.name}{item.sku?' · '+item.sku:''}</span>
+            <label className="text-xs">Cantidad<input type="number" min="1" max="100000" disabled={busy} aria-label={'Cantidad de '+item.name}
+              className="ml-1 w-20 rounded border p-1" value={item.quantity||''}
+              onChange={e=>{const value=e.currentTarget.value;setCatalogRows(rows=>rows.map(row=>row.productId===item.productId?{...row,quantity:value===''?0:Math.min(100000,Math.max(1,Math.floor(Number(value)||1)))}:row));}}
+              onBlur={()=>setCatalogRows(rows=>rows.map(row=>row.productId===item.productId&&!row.quantity?{...row,quantity:1}:row))}/>
+            </label>
+            <button type="button" className="text-xs font-semibold text-rose-700" disabled={busy} aria-label={'Quitar '+item.name}
+              onClick={()=>{setCatalogRows(rows=>rows.filter(row=>row.productId!==item.productId));setCatalogNote('');}}>Quitar</button>
+          </li>)}
+        </ul>}
+      </div>}
+      <label className="mt-3 block text-xs text-slate-600">{deliveryProofEnabled?'Productos manuales (opcional, si no están en el catálogo)':'Productos y cantidades'} · un producto por línea
+        <textarea value={itemsText} onChange={e=>setItemsText(e.target.value)} rows={deliveryProofEnabled?2:4} placeholder="Ej. Producto x 12" className="mt-1 w-full rounded-lg border p-3 text-sm"/>
+      </label>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-slate-500">Crear pedido no reserva ni descuenta mercancía y no genera deuda.</p><button disabled={busy} onClick={()=>void create()} className="rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50">Registrar pedido</button></div>
     </section>
     <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">

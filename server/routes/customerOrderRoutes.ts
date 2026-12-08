@@ -1,5 +1,6 @@
 import type { Express, RequestHandler } from 'express';
 import { randomUUID } from 'node:crypto';
+import { isDeliveryProofIndustry } from '../../src/domain/orderDeliveryProof.ts';
 import { registerOrderDeliveryProofRoutes } from './orderDeliveryProofRoutes.ts';
 import { tenantStorageContext, type TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
 
@@ -53,6 +54,27 @@ async function ensureOrdersSchema(sql: Sql) {
 export function registerCustomerOrderRoutes(app: Express, deps: { getNeonSql: () => Sql; adminOnly: RequestHandler }) {
   const { getNeonSql, adminOnly } = deps;
   registerOrderDeliveryProofRoutes(app,{getNeonSql,adminOnly});
+  app.get('/api/customer-orders/products', adminOnly, async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    const t = (req as TenantAuthenticatedRequest).tenant;
+    const context = tenantStorageContext.getStore();
+    if (!t || !context || t.companyId !== context.companyId || t.uid !== context.uid || t.role !== context.role
+      || t.industryTemplate !== context.industryTemplate || !isDeliveryProofIndustry(t.industryTemplate)) {
+      return res.status(403).json({ error: 'El catálogo de pedidos es para administradores de manufactura.' });
+    }
+    const sql = getNeonSql();
+    if (!sql) return res.status(503).json({ error: 'Base de datos de empresa no disponible.' });
+    const search = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
+    try {
+      const products = await sql`SELECT id,nombre,sku FROM shoe_products
+        WHERE activo = TRUE
+          AND lower(COALESCE(clasificacion_inventario,'')) NOT IN ('materia prima','productos en proceso')
+          AND lower(COALESCE(categoria,'')) NOT IN ('materia prima','productos en proceso','empaques','insumos y cultivos','insumos de producción')
+          AND (${search} = '' OR strpos(lower(concat_ws(' ',nombre,sku)),lower(${search})) > 0)
+        ORDER BY nombre,id LIMIT 30`;
+      return res.json({ products });
+    } catch { return res.status(503).json({ error: 'No se pudo consultar el catálogo de tu empresa.' }); }
+  });
   app.get('/api/customer-orders/invoices', adminOnly, async (_req, res) => {
     const sql = getNeonSql();
     if (!sql) return res.status(503).json({ error: 'Base de datos de empresa no disponible.' });

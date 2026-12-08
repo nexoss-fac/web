@@ -8,6 +8,7 @@ import pg from 'pg';
 import { DELIVERY_PROOF_MAX_BYTES } from '../../src/domain/orderDeliveryProof.ts';
 import { tenantStorageContext, requireTenantRole, type TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
 import { registerCustomerOrderRoutes } from './customerOrderRoutes.ts';
+import { registerSharedContactsRoutes } from './sharedContactsRoutes.ts';
 
 const url=process.env.CONTROL_PLANE_TEST_DATABASE_URL;
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jwS0AAAAASUVORK5CYII=','base64');
@@ -50,9 +51,36 @@ test('private delivery evidence: two manufacturing tenants, partial and full dis
     condicion_pago text,total_usd numeric,estado text,fecha timestamptz NOT NULL DEFAULT now()
    )`);
    await pool.query("INSERT INTO sales_transactions(id,numero_factura,cliente_rif,cliente_nombre,condicion_pago,total_usd,estado) VALUES ('invoice-1',$1,'J123','Cliente de prueba','credito',70,'completada'),('invoice-other','QA-OTHER','J999','Otro cliente','contado',22,'completada')",[company==='factory-a'?'QA-FIT-001':'QA-MFG-001']);
+   await pool.query(`CREATE TABLE shoe_products(id text PRIMARY KEY,nombre text,sku text,clasificacion_inventario text,categoria text,activo boolean,stock integer);
+    INSERT INTO shoe_products VALUES ('yogurt-150','Yogur 150 g','QA-Y150','Productos terminados','Natural',true,26),
+    ('yogurt-1kg','Yogur 1 kg','QA-Y1K','Mercancía','Natural',true,0),
+    ('milk','Leche','QA-IN-01','Materia prima','Insumos de producción',true,10),
+    ('unfinished','Producto en proceso','QA-IN-02','Productos en proceso','Natural',true,10),
+    ('jar','Envase','QA-IN-03','Mercancía','Empaques',true,10),
+    ('inactive','Yogur viejo','QA-VIEJO','Productos terminados','Natural',false,2)`);
+   if(company==='factory-b') await pool.query("DELETE FROM shoe_products WHERE id<>'yogurt-1kg'");
    await pool.query('CREATE TABLE control_probe(kind text PRIMARY KEY, amount numeric)');
    await pool.query("INSERT INTO control_probe VALUES ('stock',22),('cash',9),('payment',0)");
   }
+  const directory=pools.get('factory-a')!;
+  await directory.query(`CREATE TABLE platform_users(id text,auth_provider text,auth_subject text);
+    CREATE TABLE company_memberships(user_id text,company_id text,status text);
+    CREATE TABLE platform_companies(id text,status text);
+    CREATE TABLE company_subscriptions(company_id text,status text,current_period_end timestamptz,plan_id text);
+    CREATE TABLE platform_plans(id text,active boolean);
+    CREATE TABLE platform_shared_contacts(id text,document_normalized text,document_display text,name text,surname text,trade_name text,phone text,email text,fiscal_address text);
+    CREATE TABLE company_shared_contact_relations(contact_id text,company_id text,contact_type text,private_notes text);
+    INSERT INTO platform_users VALUES ('owner-1','firebase','qa-user');
+    INSERT INTO company_memberships VALUES ('owner-1','factory-a','active'),('owner-1','factory-b','active'),('owner-1','retail-company','active');
+    INSERT INTO platform_companies VALUES ('factory-a','active'),('factory-b','active'),('retail-company','active');
+    INSERT INTO company_subscriptions VALUES ('factory-a','active',NOW()+interval '1 day','plan'),('factory-b','active',NOW()+interval '1 day','plan'),('retail-company','active',NOW()+interval '1 day','plan');
+    INSERT INTO platform_plans VALUES ('plan',true);
+    INSERT INTO platform_shared_contacts VALUES
+      ('customer-a','J123456781','J-12345678-1','Mercado A, C.A.','','Mercado A','000-000','private-a@example.invalid','Av. Principal'),
+      ('customer-b','J123456782','J-12345678-2','Mercado B, C.A.','','Mercado B','000-001','private-b@example.invalid','Av. Secundaria'),
+      ('supplier-a','J123456783','J-12345678-3','Proveedor A','','Proveedor A','000-002','private-p@example.invalid','No incluir');
+    INSERT INTO company_shared_contact_relations VALUES ('customer-a','factory-a','cliente','Oculta A'),
+      ('customer-b','factory-b','cliente','Oculta B'),('supplier-a','factory-a','proveedor','Oculta proveedor');`);
   const queries=new Map([...pools].map(([company,pool])=>[company,async(q:TemplateStringsArray,...values:unknown[])=>
     (await pool.query(q.reduce((s,t,i)=>s+(i?'$'+i:'')+t,''),values)).rows
   ]));
@@ -66,6 +94,7 @@ test('private delivery evidence: two manufacturing tenants, partial and full dis
    (req as TenantAuthenticatedRequest).tenant=tenant;
    tenantStorageContext.run(tenant,next);
   });
+  registerSharedContactsRoutes(app,{controlPlane:()=>directory});
   registerCustomerOrderRoutes(app,{getNeonSql:()=>queries.get(tenantStorageContext.getStore()?.companyId||'')||null,adminOnly:requireTenantRole('owner','admin')});
   const http=app.listen(0,'127.0.0.1');stop=()=>new Promise((resolve,reject)=>http.close(e=>e?reject(e):resolve()));
   await once(http,'listening');
@@ -89,6 +118,41 @@ test('private delivery evidence: two manufacturing tenants, partial and full dis
     [company==='factory-a'?'preparing':'dispatched',company==='factory-a'?null:'invoice-1']);
    await pool.query("INSERT INTO nexoss_client_collection_assignments(client_document,collector_uid,assigned_by_uid) VALUES ('J123','qa-collector','qa-user')");
   }
+
+  const contactURL=new URL('/api/contacts?tipo=cliente&view=customer_order',orders);
+  const searchContact=(q:string,company='factory-a',role='admin')=>{
+   const url=new URL(contactURL);url.searchParams.set('q',q);
+   return fetch(url,{headers:{...base(company),'x-test-role':role}});
+  };
+  const lookup=(q:string,company='factory-a',role='admin')=>fetch(orders+'/products?q='+encodeURIComponent(q),{headers:{...base(company),'x-test-role':role}});
+  const found=await searchContact('J123456781');
+  assert.equal(found.headers.get('cache-control'),'private, no-store');
+  const customer=(await found.json() as any).contacts[0];
+  assert.deepEqual(customer,{id:'customer-a',documento:'J-12345678-1',nombre:'Mercado A, C.A.',apellido:'',trade_name:'Mercado A',telefono:'000-000',direccion:'Av. Principal'});
+  for (const q of ['J-12345678-2','J123456782','Proveedor A']) assert.deepEqual((await (await searchContact(q)).json() as any).contacts,[]);
+  assert.equal((await searchContact('Mercado','factory-a','cashier')).status,403);
+  assert.equal((await searchContact('Mercado','retail-company')).status,403);
+  assert.equal((await fetch(new URL(contactURL+'&documento=J123456782'),{headers:base('factory-a')})).status,400);
+  assert.equal((await(await searchContact('Mercado','factory-b')).json() as any).contacts[0].id,'customer-b');
+  const product=(await(await lookup('QA-Y150')).json() as any).products[0];
+  assert.deepEqual(product,{id:'yogurt-150',nombre:'Yogur 150 g',sku:'QA-Y150'});
+  assert.deepEqual((await(await lookup('QA-Y150','factory-b')).json() as any).products,[]);
+  assert.deepEqual((await(await lookup('')).json() as any).products.map((p:any)=>p.id),['yogurt-1kg','yogurt-150']);
+  assert.equal((await lookup('','retail-company')).status,403);
+  assert.equal((await lookup('','factory-a','cashier')).status,403);
+  const book=await fetch(orders,{method:'POST',headers:{...base('factory-a'),'Content-Type':'application/json'},body:JSON.stringify({
+    customerName:customer.nombre,customerDocument:customer.documento,customerPhone:customer.telefono,customerAddress:customer.direccion,
+    branchName:'Sucursal QA',branchAddress:'Dirección alterna QA',items:[{productId:product.id,name:product.nombre,sku:product.sku,quantity:4}],
+  })});
+  assert.equal(book.status,201);
+  const booked=(await book.json() as any).order;
+  assert.equal(booked.status,'pending');
+  assert.equal(booked.customer_document,'J-12345678-1');
+  assert.equal(booked.customer_address,'Av. Principal');
+  assert.equal(booked.branch_address,'Dirección alterna QA');
+  assert.equal(booked.items[0].productId,'yogurt-150');assert.equal(booked.items[0].quantity,4);
+  assert.equal((await directory.query("SELECT fiscal_address FROM platform_shared_contacts WHERE id='customer-a'")).rows[0].fiscal_address,'Av. Principal');
+  assert.equal((await directory.query("SELECT stock FROM shoe_products WHERE id='yogurt-150'")).rows[0].stock,26);
 
   assert.equal((await upload(png)).status,409);
   assert.equal((await upload(png,'factory-a','invoice-1',{'x-test-role':'cashier'})).status,403);

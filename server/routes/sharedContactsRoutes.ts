@@ -1,7 +1,8 @@
 import type { Express, Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
-import { tenantStorageContext } from '../multiempresa/companyAccess.ts';
+import { tenantStorageContext, type TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
+import { isDeliveryProofIndustry } from '../../src/domain/orderDeliveryProof.ts';
 import { logger } from '../logger.ts';
 
 type ContactType = 'cliente' | 'proveedor';
@@ -80,6 +81,19 @@ export function registerSharedContactsRoutes(app: Express, dependencies: SharedC
     if (!tenant?.companyId || !actor) return res.status(403).json({ success: false, error: 'No hay una empresa activa autorizada.' });
     const tipo = contactType(req.query.tipo);
     if (req.query.tipo && !tipo) return res.status(400).json({ success: false, error: 'Tipo de contacto inválido.' });
+    const orderView = req.query.view === 'customer_order';
+    const bound = (req as TenantAuthenticatedRequest).tenant;
+    if (orderView) {
+      res.set('Cache-Control', 'private, no-store');
+      if (tipo !== 'cliente' || req.query.documento !== undefined) {
+        return res.status(400).json({ success: false, error: 'Busca por nombre o RIF en los clientes de tu empresa.' });
+      }
+      if (!bound || bound.companyId !== tenant.companyId || bound.uid !== tenant.uid || bound.role !== tenant.role
+        || bound.industryTemplate !== tenant.industryTemplate || !['owner', 'admin'].includes(tenant.role)
+        || !isDeliveryProofIndustry(tenant.industryTemplate)) {
+        return res.status(403).json({ success: false, error: 'El selector es para administradores de manufactura.' });
+      }
+    }
     const document = normalizeDocument(req.query.documento);
     const search = text(req.query.nombre || req.query.q, 80);
     const db = getControlPlane();
@@ -87,6 +101,24 @@ export function registerSharedContactsRoutes(app: Express, dependencies: SharedC
     try {
       if (!await assertMembership(client, actor.uid, tenant.companyId)) {
         return res.status(403).json({ success: false, error: 'La membresía de esta empresa ya no está activa.' });
+      }
+
+      if (orderView) {
+        // This picker only reads records linked to the active company, including for a full RIF.
+        // Do not return private notes, email (not stored on orders), or other companies.
+        const docSearch = /^[a-z0-9.\s-]+$/i.test(search) && /\d/.test(search) ? normalizeDocument(search) : '';
+        const result = await client.query(
+          `SELECT c.id, c.document_display AS documento, c.name AS nombre, c.surname AS apellido,
+                  c.trade_name, c.phone AS telefono, c.fiscal_address AS direccion
+           FROM company_shared_contact_relations r
+           JOIN platform_shared_contacts c ON c.id = r.contact_id
+           WHERE r.company_id = $1 AND r.contact_type = 'cliente'
+             AND ($2 = '' OR strpos(lower(concat_ws(' ',c.name,c.surname,c.trade_name,c.document_display)),lower($2)) > 0
+               OR ($3 <> '' AND strpos(c.document_normalized,$3) > 0))
+           ORDER BY c.name,c.surname,c.id LIMIT 30`,
+          [tenant.companyId, search, docSearch],
+        );
+        return res.json({ success: true, contacts: result.rows });
       }
 
       // La búsqueda exacta por documento permite reutilizar identidad global.
