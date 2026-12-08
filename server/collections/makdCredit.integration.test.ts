@@ -5,6 +5,10 @@ import pg from 'pg';
 import express from 'express';
 import { registerMakdCreditRoutes,parseMakdPayment } from '../routes/makdCreditRoutes.ts';
 import { tenantStorageContext } from '../multiempresa/companyAccess.ts';
+import { registerCommercialCreditOverview } from '../routes/commercialCreditOverview.ts';
+import { initializeClinicBilling,registerClinicBillingRoutes } from '../routes/clinicBillingRoutes.ts';
+import { CLINIC_BILLING } from '../../src/domain/clinicBilling.ts';
+
 
 const valid=()=>({requestId:randomUUID(),amount:'10,50',currency:'USD',method:'Efectivo'});
 test('normalizes money, rejects unclear conversion and missing transfer reference',()=>{
@@ -42,14 +46,33 @@ test('isolated MAKD Credit entry point: legacy payments, partial, replay, last c
     ]) await pool.query('INSERT INTO sales_transactions(id,numero_factura,cliente_nombre,cliente_apellido,total_usd,pagos,condicion_pago,estado) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',row);
     const sql=Object.assign(
       async(q:TemplateStringsArray,...values:unknown[])=> (await pool!.query(q.reduce((s,t,i)=>s+(i?'$'+i:'')+t,''),values)).rows,
-      {query:(statement:string)=>pool!.query(statement)}
+      {query:async(statement:string,params?:unknown[])=>(await pool!.query(statement,params)).rows}
     );
     const app=express(); app.use(express.json());
     const MAKD='test-makd';
-    app.use((req,_res,next)=>tenantStorageContext.run({
-      companyId:req.get('x-test-company')||MAKD,uid:'user-qa',role:req.get('x-test-cashier')?'cashier':'owner',industryTemplate:'footwear'
-    },next));
-    registerMakdCreditRoutes(app,{getNeonSql:()=>sql,companyId:()=>MAKD});
+    app.use((req,_res,next)=>{
+      const clinic=req.get('x-test-clinic');
+      const tenant={
+        companyId:clinic||req.get('x-test-company')||MAKD,uid:'user-qa',
+        role:req.get('x-test-cashier')?'cashier' as const:'owner' as const,
+        industryTemplate:clinic?'health' as const:'footwear' as const,connectionString:'test-only'
+      };
+      Object.assign(req,{tenant});
+      tenantStorageContext.run(tenant,next);
+    });
+    const isolatedSql=()=>tenantStorageContext.getStore()?.companyId==='other'?null:sql;
+    registerCommercialCreditOverview(app,isolatedSql);
+    registerMakdCreditRoutes(app,{getNeonSql:isolatedSql,companyId:()=>MAKD});
+    const clinicSql=sql as unknown as NonNullable<ReturnType<Parameters<typeof registerClinicBillingRoutes>[1]['getNeonSql']>>;
+    await pool.query('CREATE TABLE health_patients (id varchar(64) PRIMARY KEY,first_name text,last_name text,national_id text)');
+    await initializeClinicBilling(clinicSql);
+    await pool.query("INSERT INTO health_patients VALUES ('fict-a','Paciente','Alfa','TEST-A'),('fict-b','Paciente','Beta','TEST-B')");
+    for(const row of [
+      ['clinic-a',randomUUID(),'fict-a',3500,1000,'CL-001'],
+      ['clinic-a',randomUUID(),'fict-a',2000,2000,'CL-002'],
+      ['clinic-b',randomUUID(),'fict-b',4000,0,'CL-003'],
+    ])await pool.query("INSERT INTO health_billing_charges(company_id,id,patient_id,author_id,lines,currency,total_cents,paid_cents,bill_number,billed_at) VALUES ($1,$2,$3,'user-qa','[]','USD',$4,$5,$6,now())",row);
+    registerClinicBillingRoutes(app,{getNeonSql:()=>clinicSql,initDatabaseSchema:async()=>{}});
     const server=app.listen(0,'127.0.0.1');
     stop=()=>new Promise((resolve,reject)=>server.close(e=>e?reject(e):resolve()));
     await new Promise<void>((resolve,reject)=>{server.once('listening',resolve);server.once('error',reject);});
@@ -61,6 +84,25 @@ test('isolated MAKD Credit entry point: legacy payments, partial, replay, last c
     assert.equal((await pay('qa-1',valid(),{'x-test-cashier':'1'})).status,403);
     assert.equal((await pay('qa-1',valid(),{'x-test-company':'other'})).status,403);
     assert.equal((await list('?q=QA-101')).rows[0].balance,'90.00');
+    const commercial=origin+'-overview';
+    const before=await (await fetch(commercial+'?q=QA-101')).json() as {rows:any[]};
+    assert.equal(before.rows[0].balance,'90.00');
+    const beforeSchema=await pool.query("SELECT to_regclass('public.nexoss_vat_retentions_received') AS tab");
+    assert.equal(beforeSchema.rows[0].tab,null);
+    await pool.query('CREATE TABLE nexoss_vat_retentions_received(sale_id text,amount_usd numeric(12,2))');
+    await pool.query("INSERT INTO nexoss_vat_retentions_received VALUES ('qa-1',4)");
+    const after=await (await fetch(commercial+'?q=QA-101')).json() as {rows:any[]};
+    assert.equal(after.rows[0].balance,'86.00');assert.equal(after.rows[0].retained,'4.00');
+    assert.equal((await fetch(commercial,{headers:{'x-test-company':'other'}})).status,503);
+    assert.equal((await fetch(commercial,{headers:{'x-test-clinic':'clinic-a'}})).status,403);
+    const clinic=origin.replace('/api/sales/credits',CLINIC_BILLING)+'/queue?state=issued';
+    const ca={headers:{'x-test-clinic':'clinic-a','x-test-cashier':'1'}};
+    assert.deepEqual((await (await fetch(clinic+'&q=Alfa&balance=open',ca)).json() as {charges:any[]}).charges.map(x=>x.bill_number),['CL-001']);
+    assert.deepEqual((await (await fetch(clinic+'&balance=paid',ca)).json() as {charges:any[]}).charges.map(x=>x.bill_number),['CL-002']);
+    assert.deepEqual((await (await fetch(clinic+'&q=Beta',ca)).json() as {charges:any[]}).charges,[]);
+    assert.deepEqual((await (await fetch(clinic+'&q=CL-003',{headers:{'x-test-clinic':'clinic-b'}})).json() as {charges:any[]}).charges.map(x=>x.bill_number),['CL-003']);
+    await pool.query('DROP TABLE nexoss_vat_retentions_received');
+
     assert.equal((await list()).rows.length,2);
     const partial={...valid(),currency:'Bs',amount:'2021',rate:'200',method:'Transferencia',reference:'QA-REF'};
     let res=await pay('qa-1',partial); assert.equal(res.status,201); assert.equal((await res.json() as any).remaining,79.89);

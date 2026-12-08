@@ -1125,7 +1125,7 @@ export const PointOfSale: React.FC<{
                   className="mt-4 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 flex items-center gap-1.5 transition cursor-pointer"
                 >
                   <BookmarkCheck className="w-4 h-4 text-amber-600" />
-                  <span>Revisar Apartados de Clientes</span>
+                  <span>{isMakdCompany ? 'Ver facturas a crédito' : 'Revisar Apartados de Clientes'}</span>
                 </button>
               )}
             </div>

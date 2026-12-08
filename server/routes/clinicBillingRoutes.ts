@@ -97,12 +97,18 @@ export function registerClinicBillingRoutes(app: Express, deps: {getNeonSql:type
 
   app.get(CLINIC_BILLING + '/queue', withRole(billing,async(req,res,sql,t)=>{
     const issued = req.query.state === 'issued';
+    const search=issued&&typeof req.query.q==='string'?req.query.q.trim().slice(0,120):'';
+    const balance=issued&&(req.query.balance==='open'||req.query.balance==='paid')?req.query.balance:'all';
+
     const offset=req.query.offset===undefined?0:Number(req.query.offset);
     if (!Number.isInteger(offset)||offset<0||offset>20000) return res.status(400).json({error:'Página no válida.'});
     const rows=await sql`SELECT c.id,c.lines,c.currency,c.total_cents,c.paid_cents,c.created_at,c.billed_at,c.bill_number,c.fiscal_reference,
       coalesce(c.bill_name,trim(concat_ws(' ',p.first_name,p.last_name))) AS patient_name,
       coalesce(c.bill_document,p.national_id) AS patient_document
       FROM health_billing_charges c JOIN health_patients p ON p.id=c.patient_id WHERE c.company_id=${t.companyId} AND (c.billed_at IS NOT NULL)=${issued}
+      AND position(lower(${search}) IN lower(concat_ws(' ',c.bill_number,c.fiscal_reference,
+        coalesce(c.bill_name,trim(concat_ws(' ',p.first_name,p.last_name))))))>0
+      AND CASE ${balance} WHEN 'open' THEN c.total_cents>c.paid_cents WHEN 'paid' THEN c.total_cents<=c.paid_cents ELSE true END
       ORDER BY c.created_at DESC,c.id DESC LIMIT 31 OFFSET ${offset}`;
     return res.json({charges:rows.slice(0,30),nextOffset:rows.length>30?offset+30:null});
   }));

@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { CreditCard,CreditFilters } from './CreditListParts';
 
 type Money = number | string;
-type Credit = { id:string; invoice:string; customer:string; issued:string|null; total:Money; paid:Money; balance:Money };
+type Credit = { id:string; invoice:string; customer:string; issued:string|null; total:Money; paid:Money; retained?:Money; balance:Money };
 type Payment = { amount_usd:Money; amount_bs:Money; exchange_rate:Money; method:string; reference:string; paid_at:string };
 type Draft = {requestId:string;currency:'USD'|'Bs';amount:string;rate:string;method:string;reference:string};
 const usd=(value:Money)=>new Intl.NumberFormat('es-VE',{style:'currency',currency:'USD'}).format(Number(value));
@@ -12,16 +13,17 @@ const input='w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-s
 const button='rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold disabled:opacity-50';
 const primary='rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50';
 const endpoint='/api/sales/credits';
+const overview='/api/sales/credits-overview';
 
-async function request<T>(companyId:string,path='',body?:Draft,signal?:AbortSignal):Promise<T>{
-  const response=await fetch(endpoint+path,{method:body?'POST':'GET',signal,cache:'no-store',
+async function request<T>(companyId:string,path='',body?:Draft,signal?:AbortSignal,base=endpoint):Promise<T>{
+  const response=await fetch(base+path,{method:body?'POST':'GET',signal,cache:'no-store',
     headers:{'x-company-id':companyId,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
   const data=await response.json().catch(()=>({}));
   if(!response.ok)throw new Error(data.error||'No se pudo consultar Crédito.');
   return data as T;
 }
 
-export function MakdCreditPanel({companyId}:{companyId:string}){
+export function MakdCreditPanel({companyId,canCollect=true,onOpenCollections}:{companyId:string;canCollect?:boolean;onOpenCollections?:()=>void}){
   const [query,setQuery]=useState('');
   const [status,setStatus]=useState<'open'|'paid'>('open');
   const [page,setPage]=useState(0);
@@ -46,13 +48,13 @@ export function MakdCreditPanel({companyId}:{companyId:string}){
     const controller=new AbortController();
     setLoading(true);setError('');setRows([]);setMore(false);
     const timeout=setTimeout(()=>{
-      void request<{rows:Credit[];more:boolean}>(companyId,`?${new URLSearchParams({q:query,status,page:String(page)})}`,undefined,controller.signal)
+      void request<{rows:Credit[];more:boolean}>(companyId,`?${new URLSearchParams({q:query,status,page:String(page)})}`,undefined,controller.signal,canCollect?endpoint:overview)
         .then(data=>{if(!controller.signal.aborted){setRows(data.rows);setMore(data.more);}})
         .catch(err=>{if(!controller.signal.aborted)setError(String(err.message));})
         .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     },180);
     return ()=>{clearTimeout(timeout);controller.abort();};
-  },[companyId,query,status,page,revision]);
+  },[companyId,query,status,page,revision,canCollect]);
 
   useEffect(()=>{
     if(!credit?.id)return;
@@ -73,7 +75,7 @@ export function MakdCreditPanel({companyId}:{companyId:string}){
   }
   async function submit(event:React.FormEvent){
     event.preventDefault();
-    if(!draft||!credit||submitLock.current)return;
+    if(!canCollect||!draft||!credit||submitLock.current)return;
     submitLock.current=true;setBusy(true);setPaymentError('');
     const controller=new AbortController();
     writeSignal.current=controller;
@@ -100,32 +102,24 @@ export function MakdCreditPanel({companyId}:{companyId:string}){
   return <section className="mx-auto max-w-5xl space-y-4 pb-8" aria-labelledby="makd-credit-title">
     <header>
       <h1 id="makd-credit-title" className="text-xl font-bold text-slate-900">Ventas · Crédito</h1>
-      <p className="text-sm text-slate-600">Consulta lo que debe cada cliente y registra abonos en su factura original.</p>
-      <p className="mt-1 text-xs text-slate-600">Aquí se actualiza el saldo de la factura. No se genera otra venta ni un movimiento de caja o banco.</p>
+      <p className="text-sm text-slate-600">{canCollect?'Consulta lo que debe cada cliente y registra abonos en su factura original.':'Consulta lo que debe cada cliente sin cambiar el flujo de cobranza de tu empresa.'}</p>
+      {canCollect?<p className="mt-1 text-xs text-slate-600">Aquí se actualiza el saldo de la factura. No se genera otra venta ni un movimiento de caja o banco.</p>:
+        onOpenCollections&&<button type="button" className={button+' mt-2'} onClick={onOpenCollections}>Abrir Cobranza</button>}
     </header>
     {notice&&<p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">{notice}</p>}
-    <div className="flex flex-wrap gap-2">
-      <label className="min-w-[220px] flex-1 text-xs font-semibold text-slate-700">Factura o cliente
-        <input className={input} value={query} onChange={event=>{setQuery(event.target.value);setPage(0);}} disabled={!!credit} />
-      </label>
-      <label className="text-xs font-semibold text-slate-700">Estado
-        <select className={input} value={status} onChange={event=>{setStatus(event.target.value==='paid'?'paid':'open');setPage(0);}} disabled={!!credit}>
-          <option value="open">Con saldo pendiente</option><option value="paid">Pagadas</option>
-        </select>
-      </label>
+    <CreditFilters entity="Factura o cliente" query={query} status={status} disabled={!!credit}
+      onQuery={value=>{setQuery(value);setPage(0);}} onStatus={value=>{setStatus(value==='paid'?'paid':'open');setPage(0);}}>
       <button type="button" className={button+' self-end'} disabled={loading||!!credit} onClick={()=>setRevision(n=>n+1)}>Actualizar</button>
-    </div>
+    </CreditFilters>
     {loading&&<p role="status" className="text-sm">Cargando facturas a crédito…</p>}
     {error&&<p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-900">{error}</p>}
     {!loading&&!error&&!rows.length&&<p className="text-sm text-slate-600">No hay facturas con ese filtro.</p>}
-    {!credit&&<ul className="space-y-2">{rows.map(row=><li key={row.id} className="rounded-xl border bg-white p-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div><h2 className="font-bold">{row.invoice} · {row.customer}</h2><p className="text-xs text-slate-600">{date(row.issued)} · Total {usd(row.total)} · Abonado {usd(row.paid)}</p></div>
-        <div className="flex flex-wrap items-center gap-2"><strong className="text-sm">Saldo {usd(row.balance)}</strong>
-          <button type="button" className={button} onClick={()=>select(row,false)}>Historial</button>
-          {Number(row.balance)>0&&<button type="button" className={primary} onClick={()=>select(row,true)}>Registrar abono</button>}
-        </div>
-      </div>
+    {!credit&&<ul className="space-y-2">{rows.map(row=><li key={row.id}>
+      <CreditCard heading={`${row.invoice} · ${row.customer}`} description={date(row.issued)}
+        total={usd(row.total)} paid={usd(row.paid)} balance={usd(row.balance)}
+        retained={Number(row.retained)>0?usd(row.retained!):undefined}
+        actions={canCollect&&<><button type="button" className={button} onClick={()=>select(row,false)}>Historial</button>
+         {Number(row.balance)>0&&<button type="button" className={primary} onClick={()=>select(row,true)}>Registrar abono</button>}</>}/>
     </li>)}</ul>}
     {!credit&&(page>0||more)&&<nav aria-label="Páginas de Crédito" className="flex items-center gap-2">
       <button type="button" className={button} disabled={page===0||loading} onClick={()=>setPage(n=>Math.max(0,n-1))}>Anterior</button>

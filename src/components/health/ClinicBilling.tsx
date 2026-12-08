@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { CreditCard,CreditFilters,type CreditStatus } from '../credit/CreditListParts';
 import { CLINIC_BILLING, clinicChargeLines, clinicCurrencies, clinicMoney, clinicPaymentMethods, type ClinicCurrency } from '../../domain/clinicBilling';
 import { useCompanyDocumentIdentity } from '../../hooks/useCompanyDocumentIdentity';
 
@@ -88,6 +89,7 @@ export function ClinicQuoteEditor({companyId,patient,services}:{companyId:string
 
 export function ClinicBilling({companyId,canConfigure}:{companyId:string;canConfigure:boolean}) {
  const [view,setView]=useState<'pending'|'issued'|'settings'>('pending');
+ const [query,setQuery]=useState('');const [creditStatus,setCreditStatus]=useState<CreditStatus>('all');
  const [rows,setRows]=useState<Charge[]>([]);
  const [page,setPage]=useState(0);const [next,setNext]=useState<number|null>(null);
  const [settings,setSettings]=useState<Settings>(emptySettings);
@@ -111,12 +113,12 @@ export function ClinicBilling({companyId,canConfigure}:{companyId:string;canConf
    }).catch(e=>{if(!c.signal.aborted)setError(e.message);}).finally(()=>{if(!c.signal.aborted)setLoading(false);});
   }else{
    setRows([]);
-   void billingRequest<{charges:Charge[];nextOffset:number|null}>(companyId,'/queue?state='+view+'&offset='+page,{signal:c.signal})
+   void billingRequest<{charges:Charge[];nextOffset:number|null}>(companyId,'/queue?'+new URLSearchParams({state:view,offset:String(page),...(view==='issued'?{q:query,balance:creditStatus}:{})}),{signal:c.signal})
    .then(r=>{if(!c.signal.aborted){setRows(r.charges);setNext(r.nextOffset);}})
    .catch(e=>{if(!c.signal.aborted)setError(e.message);}).finally(()=>{if(!c.signal.aborted)setLoading(false);});
   }
   return()=>c.abort();
- },[companyId,view,page,refresh]);
+ },[companyId,view,page,refresh,query,creditStatus]);
  useEffect(()=>{
   if(view!=='issued'||!open)return;
   const c=new AbortController();setReceipts([]);
@@ -149,6 +151,8 @@ export function ClinicBilling({companyId,canConfigure}:{companyId:string;canConf
  return <div className="mx-auto max-w-5xl space-y-4 p-3 sm:p-6">
   <header><h1 className="text-2xl font-semibold">Facturación clínica</h1><p className="text-sm text-slate-600">Presupuestos, cuentas de cobro internas y abonos. La factura fiscal se emite por el medio autorizado de la clínica.</p></header>
   <nav aria-label="Facturación clínica" className="flex flex-wrap gap-2">{(['pending','issued',...(canConfigure?['settings']:[])] as typeof view[]).map(v=><button key={v} disabled={busy} aria-pressed={view===v} className={view===v?primary:secondary} onClick={()=>{setPage(0);setNotice('');setView(v);}}>{v==='pending'?'Pendientes':v==='issued'?'Emitidas y abonos':'Tarifas y numeración'}</button>)}</nav>
+  {view==='issued'&&<CreditFilters entity="Cuenta o paciente" query={query} status={creditStatus} allowAll disabled={busy}
+   onQuery={value=>{setQuery(value);setPage(0);}} onStatus={value=>{setCreditStatus(value);setPage(0);}}/>}
   {error&&<p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
   {notice&&<p role="status" className="rounded-lg bg-teal-50 p-3 text-sm text-teal-900">{notice}</p>}
   {loading?<p role="status" className="text-sm">Cargando…</p>:view==='settings'&&canConfigure?<form className="space-y-3 rounded-xl border border-slate-200 bg-white p-4" onSubmit={e=>{e.preventDefault();void transact('/settings',{prefix:settings.prefix,nextNumber:settings.next_number,tariffs},'Configuración guardada.','PUT');}}>
@@ -166,13 +170,15 @@ export function ClinicBilling({companyId,canConfigure}:{companyId:string;canConf
    <button type="button" className={secondary} disabled={busy||tariffs.length>=80} onClick={()=>setTariffs(old=>[...old,{service:'',currency:'USD',price:''}])}>Añadir tarifa</button>{' '}
    <button className={primary} disabled={busy}>Guardar configuración</button>
   </form>:<>
-   {!rows.length&&<p className="text-sm text-slate-600">{view==='pending'?'No hay presupuestos pendientes.':'No hay cuentas emitidas.'}</p>}
-   {rows.map(c=><article key={c.id} className="space-y-2 rounded-xl border border-slate-200 bg-white p-4">
-    <div className="flex flex-wrap justify-between gap-2"><div><h2 className="font-semibold">{c.patient_name}</h2><p className="text-sm text-slate-600">{c.patient_document||'Sin documento en ficha'}{c.bill_number?' · '+c.bill_number:''}{c.fiscal_reference?' · Ref. externa '+c.fiscal_reference:''}</p></div><strong>{clinicMoney(c.total_cents,c.currency)}</strong></div>
+   {!rows.length&&<p className="text-sm text-slate-600">{view==='pending'?'No hay presupuestos pendientes.':'No hay cuentas emitidas que coincidan con el filtro.'}</p>}
+   {rows.map(c=><CreditCard key={c.id}
+    heading={c.bill_number?`${c.bill_number} · ${c.patient_name}`:c.patient_name}
+    description={[c.patient_document||'Sin documento en ficha',c.fiscal_reference?'Ref. externa '+c.fiscal_reference:''].filter(Boolean).join(' · ')}
+    total={clinicMoney(c.total_cents,c.currency)} paid={c.bill_number?clinicMoney(c.paid_cents,c.currency):undefined}
+    balance={c.bill_number?clinicMoney(c.total_cents-c.paid_cents,c.currency):undefined}
+    actions={<><button disabled={busy} className={secondary} aria-expanded={open===c.id} onClick={()=>{setOpen(open===c.id?'':c.id);setFiscal('');setAmount('');}}>{view==='pending'?'Revisar y emitir':'Abonos y detalle'}</button>
+     {c.bill_number&&<button className={secondary} onClick={()=>print(c)}>Imprimir cuenta</button>}</>}>
     <ul className="text-sm text-slate-700">{c.lines.map((line,i)=><li key={i}>{line.quantity} × {line.service} · {clinicMoney(line.totalCents,c.currency)}</li>)}</ul>
-    {c.bill_number&&<p className="text-sm font-semibold">Pagado: {clinicMoney(c.paid_cents,c.currency)} · Saldo: {clinicMoney(c.total_cents-c.paid_cents,c.currency)}</p>}
-    <div className="flex flex-wrap gap-2"><button disabled={busy} className={secondary} aria-expanded={open===c.id} onClick={()=>{setOpen(open===c.id?'':c.id);setFiscal('');setAmount('');}}>{view==='pending'?'Revisar y emitir':'Abonos y detalle'}</button>
-     {c.bill_number&&<button className={secondary} onClick={()=>print(c)}>Imprimir cuenta</button>}</div>
     {open===c.id&&view==='pending'&&<form className="space-y-2 border-t pt-2" onSubmit={e=>{e.preventDefault();void transact('/charges/'+c.id+'/issue',{fiscalReference:fiscal},'Cuenta emitida. Aparece en Emitidas y abonos.');}}>
      <label className="grid gap-1 text-sm">Número fiscal externo (opcional)<input maxLength={65} value={fiscal} disabled={busy} className={control} onChange={e=>setFiscal(e.target.value)}/></label>
      <button className={primary} disabled={busy}>Confirmar cuenta de cobro interna</button>
@@ -189,7 +195,7 @@ export function ClinicBilling({companyId,canConfigure}:{companyId:string;canConf
       <button className={primary} disabled={busy}>Registrar pago</button>
      </form>}
     </>}
-   </article>)}
+   </CreditCard>)}
    <div className="flex gap-2">{page>0&&<button disabled={busy} className={secondary} onClick={()=>setPage(Math.max(0,page-30))}>Anterior</button>}{next!==null&&<button disabled={busy} className={secondary} onClick={()=>setPage(next)}>Siguiente</button>}</div>
   </>}
  </div>;

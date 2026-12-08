@@ -2,6 +2,7 @@ import type { Express, RequestHandler } from 'express';
 import { createHash, randomUUID } from 'node:crypto';
 import { tenantStorageContext, type TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
 import { sendWebPushToRoles, sendWebPushToUsers } from '../notify/webPush.ts';
+import { registerCommercialCreditOverview } from './commercialCreditOverview.ts';
 import { registerMakdCreditRoutes } from './makdCreditRoutes.ts';
 import { registerCollectionPaymentReceiptRoutes } from './collectionPaymentReceiptRoutes.ts';
 import { VAT_RETENTION_INSTALL_STATEMENTS } from '../collections/vatRetentionSql.ts';
@@ -182,6 +183,7 @@ export interface CollectionsRouteDeps {
 
 export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDeps) {
   const { getNeonSql, adminOnly, isActiveCollector } = deps;
+  registerCommercialCreditOverview(app,getNeonSql);
   registerMakdCreditRoutes(app,{getNeonSql,companyId:()=>process.env.MAKD_SHOP_COMPANY_ID});
   registerCollectionPaymentReceiptRoutes(app,{getNeonSql,adminOnly,ensureLedger:async sql=>{await ensureCollectionsSchema(sql);await ensureVatSchema(sql);}});
 
