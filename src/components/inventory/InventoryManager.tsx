@@ -31,6 +31,7 @@ import { useStore } from '../../context/StoreContext';
 import { ShoeProduct, ShoeType, MovementType, ProductCategory } from '../../types';
 import { ProductFormModal } from './ProductFormModal';
 import { StockMovementModal } from './StockMovementModal';
+import { descendingFootwearTags, groupFootwearModels } from '../../domain/footwearDisplayOrder';
 import { inventoryMovementUnit } from '../../domain/inventoryMovementUnit';
 import { ShoeLabelModal } from './ShoeLabelModal';
 import { ProductionLabelModal } from './ProductionLabelModal';
@@ -44,13 +45,14 @@ import { AleInventoryAssistant } from './AleInventoryAssistant';
 
 interface InventoryManagerProps {
   canPrintProductionLabels?: boolean;
+  groupShoeModels?: boolean;
   pendingAleReview?: { aiData: ShoeAiResult; image: string } | null;
   onAleReviewHandled?: () => void;
   inventoryAiAction?: 'purchase' | 'product' | null;
   onInventoryAiActionHandled?: () => void;
 }
 
-export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleReview, onAleReviewHandled, inventoryAiAction, onInventoryAiActionHandled, canPrintProductionLabels }) => {
+export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleReview, onAleReviewHandled, inventoryAiAction, onInventoryAiActionHandled, canPrintProductionLabels, groupShoeModels = false }) => {
   const industry = COMPANY_INDUSTRIES[resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry'))];
   const isFootwear = resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry')) === 'footwear';
   const stockUnit = industry.unitLabel;
@@ -232,7 +234,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
     const existing = products.map((p) => p.tipo).filter(Boolean);
     return ['Todos', ...Array.from(new Set([...requestedTypes, ...existing]))];
   }, [products, isFootwear]);
-  const shoeSizes = ['Todas', '35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45'];
+  const shoeSizes = groupShoeModels ? ['Todas', ...descendingFootwearTags(products.filter(p => p.activo))] : ['Todas', '35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45'];
 
   // Filtered Products
   const filteredProducts = useMemo(() => {
@@ -244,16 +246,18 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
         selectedCategory === 'Todas' || (p.categoria || industry.initialCategories[0]) === selectedCategory;
 
       const nombre = (p.nombre || '').toLowerCase();
+      const modelo = (p.modelo || '').toLowerCase();
       const sku = (p.sku || '').toLowerCase();
       const barcode = String(p.codigo_barras || '').toLowerCase();
       const color = (p.color || '').toLowerCase();
       const marca = (p.marca || '').toLowerCase();
       const clasificacionInventario = (p.clasificacion_inventario || 'Mercancía').toLowerCase();
-      const talla = String(p.talla || '');
+      const talla = String(p.talla || '').trim();
 
       const matchSearch =
         !query ||
         nombre.includes(query) ||
+        modelo.includes(query) ||
         sku.includes(query) ||
         barcode.includes(query) ||
         color.includes(query) ||
@@ -281,6 +285,10 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
       return matchCategory && matchSearch && matchBrand && matchType && matchSize && matchStock;
     });
   }, [products, searchQuery, selectedCategory, selectedBrand, selectedType, selectedSize, selectedStockStatus]);
+
+  const groupedModels = useMemo(() => isFootwear && groupShoeModels
+    ? groupFootwearModels(filteredProducts, products)
+    : [], [isFootwear, groupShoeModels, filteredProducts, products]);
 
   // Filtered movements for Kardex
   const filteredMovements = useMemo(() => {
@@ -657,13 +665,26 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
           </div>
 
           {isFootwear && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4">
-              {filteredProducts.map((p) => {
+            <div className={groupShoeModels ? "grid grid-cols-1 xl:grid-cols-2 gap-4" : "grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4"}>
+              {(groupShoeModels ? groupedModels : filteredProducts.map(p => ({ key: p.id, label: p.nombre, representative: p, variants: [p] }))).map(({ key, label, representative, variants }) => (
+                <article key={key} className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                  {groupShoeModels && <header className="flex items-center gap-3 p-4 border-b border-slate-100">
+                    {variants.find(p => p.imagen)?.imagen && <img src={variants.find(p => p.imagen)?.imagen} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-16 w-16 shrink-0 rounded-lg bg-slate-50 object-contain" />}
+                    <div className="min-w-0">
+                      <div className="text-[10px] uppercase tracking-wider font-bold text-indigo-600">{representative.marca} {representative.modelo && `· ${representative.modelo}`}</div>
+                      <h3 className="text-sm break-words font-bold text-slate-900">{label}</h3>
+                    </div>
+                  </header>}
+                  <div className="divide-y divide-slate-100">
+                  {variants.map((p) => {
                 const isOutOfStock = p.stock === 0;
                 const isLowStock = p.stock > 0 && p.stock <= p.stock_minimo;
                 return (
-                  <article key={p.id} className="bg-white rounded-2xl border border-slate-200 shadow-sm hover:shadow-md hover:border-indigo-300 transition-all overflow-hidden flex flex-col">
-                    <div className="relative p-3">
+                  <div key={p.id} className="min-w-0">
+                    {groupShoeModels ? <div className="px-4 pt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+                      <span className="font-bold text-slate-900">{p.talla ? `Talla ${p.talla}` : 'Sin talla'}{p.color && ` · ${p.color}`}</span>
+                      <span className={isOutOfStock ? 'text-rose-700' : isLowStock ? 'text-amber-700' : 'text-emerald-700'}>{p.stock > 0 ? `${p.stock} pares` : 'Agotado'}</span>
+                    </div> : <div className="relative p-3">
                       <div className="h-52 sm:h-48 rounded-xl bg-slate-50 border border-slate-100 overflow-hidden flex items-center justify-center">
                         {p.imagen ? <img src={p.imagen} alt={p.nombre} loading="lazy" referrerPolicy="no-referrer" className="w-full h-full object-contain p-2" /> : <div className="text-5xl">👟</div>}
                       </div>
@@ -671,9 +692,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
                       <span className={`absolute top-5 right-5 px-2 py-1 rounded-full text-[10px] font-bold ${isOutOfStock ? 'bg-rose-100 text-rose-700' : isLowStock ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>
                         {isOutOfStock ? 'AGOTADO' : isLowStock ? `Últimos ${p.stock}` : `${p.stock} pares`}
                       </span>
-                    </div>
+                    </div>}
                     <div className="px-4 pb-4 flex-1 flex flex-col">
-                      <div className="text-[10px] uppercase tracking-wider font-bold text-indigo-600">{p.marca} · {p.tipo}</div>
+                      {!groupShoeModels && <><div className="text-[10px] uppercase tracking-wider font-bold text-indigo-600">{p.marca} · {p.tipo}</div>
                       <h3 className="mt-1 text-sm font-bold text-slate-900 leading-snug line-clamp-2">{p.nombre}</h3>
                       <div className="mt-1 text-xs text-slate-500">
                         <div className="font-medium text-slate-600">{p.color || 'Color no indicado'}</div>
@@ -687,6 +708,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
                           </details>
                         )}
                       </div>
+                      </>}
                       <div className="mt-3 pt-3 border-t border-slate-100 flex items-end justify-between gap-2">
                         <div><div className="text-xl font-extrabold text-slate-900 font-mono">${(p.precio || 0).toFixed(2)}</div><div className="text-[10px] text-slate-400">{((p.precio || 0) * exchangeRate).toFixed(0)} Bs · SKU {p.sku}</div></div>
                         <div className="text-right"><div className="text-[10px] text-slate-400">Costo</div><div className="text-sm font-semibold text-slate-700">${(p.costo || 0).toFixed(2)}</div></div>
@@ -715,9 +737,12 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
                         <button type="button" disabled={adjustingStockIds.has(activeCompanyId + ':' + p.id)} onClick={() => adjustStock(p.id, 1, 'Ingreso rápido manual (+1 par)', 'entrada')} title="Sumar 1 par" className="px-3 py-2 rounded-lg bg-slate-100 text-slate-700 text-xs">+1</button>
                       </div>
                     </div>
-                  </article>
+                  </div>
                 );
               })}
+                  </div>
+                </article>
+              ))}
             </div>
           )}
           {!isFootwear && <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">

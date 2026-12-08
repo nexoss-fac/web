@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { availableScannedFootwearSizes, descendingFootwearTags, orderFootwearCatalog } from './footwearDisplayOrder.ts';
+import { groupFootwearModels, availableScannedFootwearSizes, descendingFootwearTags, orderFootwearCatalog } from './footwearDisplayOrder.ts';
 
 test('size tags follow actual catalog sizes and sort decimals numerically',()=>{
   const sizes=[' 33 ','48','40','45,5','45.75','48','Única','','EU 46'];
@@ -74,4 +74,35 @@ test('a single available variant remains an explicit selection and a sold-out mo
   assert.deepEqual(availableScannedFootwearSizes(scanned, [scanned]), [scanned]);
   const out = { ...scanned, stock: 0 };
   assert.deepEqual(availableScannedFootwearSizes(out, [out]), []);
+});
+
+test('model cards group existing SKUs across colors and order numeric and fractional sizes', () => {
+  const item = (id: string, talla: string, extra = {}) => ({
+    id, talla, nombre: 'Nike Downshifter', marca: 'Nike', modelo: 'DR100', color: 'Negro',
+    tipo: 'Running', categoria: 'Calzado', activo: true, stock: 1, ...extra
+  });
+  const catalog = [
+    item('40', '40'), item('other', '45', { modelo: 'DR200' }),
+    item('44', '44', { color: 'Blanco' }), item('decimal', '42,5'),
+    item('fake', '43', { es_original: false }),
+    item('hat', 'Única', { categoria: 'Gorras' }),
+    item('41', '41', { stock: 0 }),
+  ];
+  const groups = groupFootwearModels(catalog);
+  assert.deepEqual(groups.map(group => group.variants.map(p => p.id)),
+    [['44', 'decimal', '41', '40'], ['other'], ['fake'], ['hat']]);
+  assert.equal(groups[0].variants[2].stock, 0);
+  assert.equal(groups[0].variants[0], catalog[2]);
+  assert.deepEqual(catalog.map(p => p.id), ['40', 'other', '44', 'decimal', 'fake', 'hat', '41']);
+});
+
+test('legacy catalog rows join an unambiguous model but filters do not hide reference conflicts', () => {
+  const base = { nombre: 'Nike Downshifter', marca: 'Nike', color: 'Negro', tipo: 'Running', activo: true, stock: 1 };
+  const legacy = { ...base, id: 'legacy', talla: '44' };
+  const explicit = { ...base, id: 'explicit', talla: '42', modelo: 'DR100' };
+  assert.deepEqual(groupFootwearModels([explicit, legacy]).map(g => g.variants.map(p => p.id)), [['legacy', 'explicit']]);
+  const conflict = { ...explicit, id: 'out-of-stock', stock: 0, modelo: 'DR200' };
+  assert.deepEqual(groupFootwearModels([explicit, legacy], [explicit, legacy, conflict]).map(g => g.variants.map(p => p.id)), [['explicit'], ['legacy']]);
+  const generic = { ...legacy, id: 'generic', nombre: 'Zapato deportivo Nike' };
+  assert.equal(groupFootwearModels([generic, { ...generic, id: 'other-generic' }]).length, 2);
 });

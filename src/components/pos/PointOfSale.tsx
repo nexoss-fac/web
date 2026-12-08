@@ -45,7 +45,7 @@ import { getTodayVenezuela, createSaleTimestamp } from '../../utils/dateUtils';
 import { COMPANY_INDUSTRIES, resolveIndustryTemplate } from '../../domain/companyIndustries';
 
 import { calculateCasheaSplit } from '../../domain/casheaSplit';
-import { availableScannedFootwearSizes, catalogVariantLabel, descendingFootwearTags, isFootwearCatalogProduct, orderFootwearCatalog } from '../../domain/footwearDisplayOrder';
+import { availableScannedFootwearSizes, catalogVariantLabel, descendingFootwearTags, groupFootwearModels, isFootwearCatalogProduct, orderFootwearCatalog } from '../../domain/footwearDisplayOrder';
 
 const normalizedType = (value: string) => value.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 const matchesType = (type: string, selected: string) => selected === 'Todos' || normalizedType(type || '') === normalizedType(selected);
@@ -234,6 +234,7 @@ export const PointOfSale: React.FC<{
     const query = (searchQuery || '').toLowerCase().trim();
     const matches = availableProducts.filter((p) => {
       const nombre = (p.nombre || '').toLowerCase();
+      const modelo = (p.modelo || '').toLowerCase();
       const sku = (p.sku || '').toLowerCase();
       const barcode = String(p.codigo_barras || '').toLowerCase();
       const color = (p.color || '').toLowerCase();
@@ -243,6 +244,7 @@ export const PointOfSale: React.FC<{
       const matchSearch =
         !query ||
         nombre.includes(query) ||
+        modelo.includes(query) ||
         sku.includes(query) ||
         barcode.includes(query) ||
         color.includes(query) ||
@@ -260,6 +262,10 @@ export const PointOfSale: React.FC<{
     });
     return isFootwear ? orderFootwearCatalog(matches) : matches;
   }, [availableProducts, isFootwear, searchQuery, selectedCategory, selectedBrand, selectedType, selectedSize]);
+
+  const groupedModels = useMemo(() => chooseSizeAfterScan
+    ? groupFootwearModels(scannedSizes ?? filteredProducts, availableProducts)
+    : [], [chooseSizeAfterScan, scannedSizes, filteredProducts, availableProducts]);
 
   // Cart Calculations
   const subtotalUsd = useMemo(() => {
@@ -944,7 +950,42 @@ export const PointOfSale: React.FC<{
                 <p className="text-sm font-semibold text-slate-700">No se encontraron {industry.productLabel.toLowerCase()}s con esos criterios.</p>
                 <p className="text-xs text-slate-400 mt-1">Prueba cambiando los filtros o limpiando la búsqueda.</p>
               </div>
-            ) : (
+            ) : chooseSizeAfterScan ? groupedModels.map(({ key, label, representative, variants }) => {
+              const footwear = isFootwearCatalogProduct(representative);
+              const image = variants.find(product => product.imagen)?.imagen;
+              return (
+                <article key={key} className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
+                  <div className="mb-3 flex items-center gap-3">
+                    {image && <img src={image} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-14 w-14 shrink-0 rounded-lg bg-slate-50 object-contain" />}
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-bold uppercase text-indigo-600">{representative.marca} {representative.modelo && `· ${representative.modelo}`}</div>
+                      <h3 className="break-words text-sm font-bold text-slate-900">{label}</h3>
+                    </div>
+                  </div>
+                  <ul aria-label={footwear ? `Tallas de ${label}` : undefined} className="divide-y divide-slate-100">
+                    {variants.map(prod => {
+                      const inCart = cart.find(item => item.product.id === prod.id)?.quantity ?? 0;
+                      return (
+                        <li key={prod.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                          <div>
+                            <div className="text-sm font-bold text-slate-900">{prod.talla ? `${footwear ? 'Talla' : 'Variante'} ${prod.talla}` : 'Sin talla'}{prod.color && ` · ${prod.color}`}</div>
+                            <div className="text-xs text-slate-600">{prod.stock > 0 ? `${prod.stock} disponibles` : 'Agotado'}{prod.sku && ` · ${prod.sku}`}</div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <div className="text-right font-mono"><div className="text-sm font-semibold">${prod.precio.toFixed(2)}</div><div className="text-[10px] text-slate-500">{(prod.precio * exchangeRate).toFixed(0)} Bs</div></div>
+                            <button type="button" onClick={() => handleAddToCart(prod)} disabled={inCart >= prod.stock}
+                              aria-label={`Agregar ${label}${prod.talla ? ` talla ${prod.talla}` : ''}${prod.color ? ` color ${prod.color}` : ''} a la factura`}
+                              className="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-bold text-white disabled:bg-slate-100 disabled:text-slate-500">
+                              {inCart > 0 ? `Agregar (${inCart})` : 'Agregar'}
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </article>
+              );
+            }) : (
               (scannedSizes ?? filteredProducts).map((prod, idx) => {
                 const inCart = cart.find((i) => i.product.id === prod.id);
                 const isOutOfStock = prod.stock <= 0;
