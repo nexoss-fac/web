@@ -6,30 +6,29 @@ import { printCanvasToMxw01 } from '../../utils/mxw01Bluetooth';
 type Output = { id: string; name: string };
 type Label = { title: string; code: string; expiry: string; made: string | null };
 type ThermalHeight = 20 | 25;
+type ThermalWidth = 36 | 40;
 
-function makeLabel(label: Label, height: ThermalHeight, trimLeftMm = 0) {
+function makeLabel(label: Label, height: ThermalHeight, width: ThermalWidth = 40) {
   const scale = 300 / 25.4;
   const canvas = document.createElement('canvas');
-  const designWidth = Math.round(40 * scale);
-  canvas.width = Math.round((40 - trimLeftMm) * scale);
+  canvas.width = Math.round(width * scale);
   canvas.height = Math.round(height * scale);
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('No se pudo preparar la etiqueta en este navegador.');
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.translate(canvas.width - designWidth, 0);
   ctx.fillStyle = '#000';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const line = (value: string, relativeY: number, preferredSize: number) => {
     let size = preferredSize;
     do { ctx.font = `bold ${size}px Arial, sans-serif`; size--; }
-    while (ctx.measureText(value).width > designWidth - 6 * scale && size >= 18);
-    if (ctx.measureText(value).width > designWidth - (trimLeftMm ? 5 : 4) * scale) throw new Error('El texto no cabe en este formato.');
-    ctx.fillText(value, designWidth / 2, canvas.height * relativeY);
+    while (ctx.measureText(value).width > canvas.width - 6 * scale && size >= (width === 36 ? 14 : 18));
+    if (ctx.measureText(value).width > canvas.width - 4 * scale) throw new Error('El texto no cabe en este formato.');
+    ctx.fillText(value, canvas.width / 2, canvas.height * relativeY);
   };
   line(label.title, label.made ? .15 : .20, 33);
-  ctx.fillRect(Math.round(3 * scale), Math.round(canvas.height * (label.made ? .27 : .34)), Math.round(34 * scale), 2);
+  ctx.fillRect(Math.round(3 * scale), Math.round(canvas.height * (label.made ? .27 : .34)), Math.round((width - 6) * scale), 2);
   line('LOTE ' + label.code, label.made ? .41 : .51, 30);
   if (label.made) line('ELAB. ' + label.made, .60, 29);
   line('VENCE ' + label.expiry, label.made ? .83 : .79, 45);
@@ -76,7 +75,7 @@ export function ProductionLabelModal({ companyId, product, onClose, enableBlueto
 
   const selected = lots.find(b => b.id === lotId);
   const showMade = companyId === 'd20b38eb-6cea-4b5f-85f1-b89b084e3a44';
-  const documentWidth = showMade ? 38 : 40;
+  const documentWidth: ThermalWidth = showMade ? 36 : 40;
   const made = showMade ? formatProductionLabelDate(selected?.produced_on) : null;
   const missingMade = Boolean(selected && showMade && !made);
   const label = selected && !missingMade && eligibleLabelLots([selected], product.id, getTodayVenezuela()).length
@@ -89,7 +88,7 @@ export function ProductionLabelModal({ companyId, product, onClose, enableBlueto
     if (!label?.code) return;
     setError('');
     try {
-      const url = makeLabel(label, height, 40 - documentWidth).toDataURL('image/png');
+      const url = makeLabel(label, height, documentWidth).toDataURL('image/png');
       if (download) {
         const a = document.createElement('a');
         a.href = url; a.download = `${label.code}-${documentWidth}x${height}-mm.png`; a.click();
