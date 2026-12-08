@@ -34,6 +34,7 @@ import { CustomerOrdersManager } from './components/orders/CustomerOrdersManager
 const AccountingManager = lazy(() => import('./components/accounting/AccountingManager').then((m) => ({ default: m.AccountingManager })));
 const ReceiptScannerModal = lazy(() => import('./components/expenses/ReceiptScannerModal').then((m) => ({ default: m.ReceiptScannerModal })));
 const CompanyAdminPanel = lazy(() => import('./components/admin/CompanyAdminPanel').then((m) => ({ default: m.CompanyAdminPanel })));
+const MakdCreditPanel = lazy(() => import('./components/credit/MakdCreditPanel').then(m => ({ default: m.MakdCreditPanel })));
 const CollectionsPanel = lazy(() => import('./components/collections/CollectionsPanel').then((m) => ({ default: m.CollectionsPanel })));
 
 function ViewFallback() {
@@ -63,6 +64,7 @@ function AppContent() {
   // MAKD SHOP no utiliza el flujo de cobranza/supervisión de anaqueles.
   // La restricción es de presentación y navegación para esta empresa únicamente.
   const isMakdCompany = selectedCompanyName.toLowerCase().includes('makd');
+  const isMakdCreditCompany = companyIndustry === 'footwear' && /^makd[ -]+shop$/i.test(selectedCompanyName.trim());
   const canUseClinicBilling = companyIndustry === 'health' && (isCompanyAdmin || companyRole === 'cashier');
   const isClinicStaff = isCompanyAdmin || companyRole === 'doctor';
   // Producción y trazabilidad solo corresponden a empresas que transforman/fabrican productos.
@@ -97,6 +99,7 @@ function AppContent() {
   }, []);
   useEffect(() => {
     if ((userRole === 'cajera' || !isCompanyAdmin) && activeTab === 'admin') setActiveTab(companyIndustry === 'health' ? 'health' : 'pos');
+    if (activeTab === 'credit' && (!isCompanyAdmin || companyIndustry === 'health')) { setActiveTab(companyIndustry === 'health' ? 'health' : 'pos'); return; }
     if (!isManufacturingIndustry && activeTab === 'production') setActiveTab('pos');
     if (isMakdCompany && activeTab === 'firmaContable') setActiveTab('pos');
     if (companyIndustry === 'health' && companyRole === 'cashier' && activeTab !== 'clinicBilling' && activeTab !== 'pos') { setActiveTab('clinicBilling'); return; }
@@ -160,15 +163,19 @@ function AppContent() {
           companyRole={companyRole}
           onSelectCompany={handleCompanySelect}
           isCompanyAdmin={isCompanyAdmin}
+          commercialCredit={companyIndustry !== 'health'}
         />
 
         {/* Dynamic Page Views with Suspense */}
         <main className={`flex-1 overflow-y-auto pb-24 lg:pb-6 ${activeTab === 'pos' ? 'min-h-0 px-0 pt-0' : activeTab === 'reports' ? 'p-0' : 'p-3 sm:p-6'}`}>
           <Suspense fallback={<ViewFallback />}>
-            {activeTab === 'pos' && <PointOfSale key={activeCompanyId} industryTemplate={companyIndustry} isMakdCompany={isMakdCompany} onNavigateToLayaways={userRole === 'admin' ? () => setActiveTab('layaways') : undefined} />}
+            {activeTab === 'pos' && <PointOfSale key={activeCompanyId} industryTemplate={companyIndustry} isMakdCompany={isMakdCompany} onNavigateToLayaways={isCompanyAdmin ? () => setActiveTab(isMakdCreditCompany ? 'credit' : 'layaways') : undefined} />}
             {activeTab === 'inventory' && <InventoryManager key={activeCompanyId} groupShoeModels={isMakdCompany} canPrintProductionLabels={isCompanyAdmin && companyIndustry === 'food_manufacturing'} pendingAleReview={pendingAleReview} onAleReviewHandled={() => setPendingAleReview(null)} inventoryAiAction={inventoryAiAction} onInventoryAiActionHandled={() => setInventoryAiAction(null)} />}
             {activeTab === 'production' && isCompanyAdmin && isManufacturingIndustry && <ProductionManager key={activeCompanyId} companyId={activeCompanyId} canRelease={companyRole === 'owner'} />}
             {activeTab === 'inventoryReport' && <InventoryMovementReport />}
+            {activeTab === 'credit' && isCompanyAdmin && companyIndustry !== 'health' &&
+              <MakdCreditPanel key={activeCompanyId} companyId={activeCompanyId} canCollect={isMakdCreditCompany}
+                onOpenCollections={isMakdCompany ? undefined : () => setActiveTab('collections')} />}
             {activeTab === 'layaways' && (selectedCompanyName.toLowerCase().includes('macizo') ? <CustomerOrdersManager /> : <LayawaysManager />)}
                     {activeTab === 'reports' && <SalesReports />}
             {activeTab === 'cash' && <CashClosure />}
@@ -284,16 +291,16 @@ function AppContent() {
             )}
           </button>}
 
-          {userRole === 'admin' && <button
-            onClick={() => setActiveTab('layaways')}
+          {isCompanyAdmin && companyIndustry !== 'health' && <button
+            onClick={() => setActiveTab('credit')}
             className={`flex flex-col items-center justify-center py-1 px-1 rounded-xl transition cursor-pointer min-w-0 flex-1 ${
-              activeTab === 'layaways' ? 'text-indigo-600 font-bold' : 'text-slate-500 hover:text-slate-800'
+              activeTab === 'credit' ? 'text-indigo-600 font-bold' : 'text-slate-500 hover:text-slate-800'
             }`}
           >
-            <div className={`p-1 rounded-lg ${activeTab === 'layaways' ? 'bg-indigo-50' : ''}`}>
+            <div className={`p-1 rounded-lg ${activeTab === 'credit' ? 'bg-indigo-50' : ''}`}>
               <span className="text-lg">🔖</span>
             </div>
-            <span className="text-[10px] tracking-tight mt-0.5 font-bold">{selectedCompanyName.toLowerCase().includes('macizo') ? 'Pedidos' : 'Crédito'}</span>
+            <span className="text-[10px] tracking-tight mt-0.5 font-bold">Crédito</span>
           </button>}
 
           {userRole !== 'cajera' && <button

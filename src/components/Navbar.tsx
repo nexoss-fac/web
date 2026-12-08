@@ -40,7 +40,7 @@ import { MakdLogo } from './common/MakdLogo';
 import { UserWindowModal } from './common/UserWindowModal';
 import { CompanyProfileId, CompanyProfileSelector } from './companies/CompanyProfileSelector';
 
-export type NavigationTab = 'pos' | 'clinicBilling' | 'health' | 'inventory' | 'layaways' | 'reports' | 'cash' | 'expenses' | 'conciliacion' | 'contabilidad' | 'inventoryReport' | 'fiscal' | 'production' | 'admin' | 'firmaContable' | 'collections';
+export type NavigationTab = 'pos' | 'clinicBilling' | 'health' | 'inventory' | 'credit' | 'layaways' | 'reports' | 'cash' | 'expenses' | 'conciliacion' | 'contabilidad' | 'inventoryReport' | 'fiscal' | 'production' | 'admin' | 'firmaContable' | 'collections';
 
 interface NavbarProps {
   activeTab: NavigationTab;
@@ -71,7 +71,8 @@ export const Sidebar: React.FC<{
       icon: ShoppingCart,
       items: [
         { id: 'pos' as const, label: 'Ventas', subtitle: 'Inventario / Salida', icon: ShoppingCart, count: null },
-        { id: 'layaways' as const, label: companyName.toLowerCase().includes('macizo') ? 'Créditos y Pedidos' : 'Crédito', icon: BookmarkCheck, count: activeLayawaysCount || null },
+        ...(!isHealthIndustry && isCompanyAdmin ? [{id:'credit' as const,label:'Crédito',icon:BookmarkCheck,count:null}] : []),
+        ...(!isMakdCompany ? [{ id: 'layaways' as const, label: companyName.toLowerCase().includes('macizo') ? 'Pedidos' : 'Apartados', icon: BookmarkCheck, count: activeLayawaysCount || null }] : []),
         ...(!isMakdCompany ? [{ id: 'collections' as const, label: 'Cobranza y anaqueles', icon: ClipboardList, count: null }] : []),
         { id: 'cash' as const, label: 'Caja & Arqueo', icon: Wallet, count: null },
       ],
@@ -322,7 +323,8 @@ export const Header: React.FC<{
   companyRole?: string;
   onSelectCompany: (companyId: CompanyProfileId) => void;
   isCompanyAdmin?: boolean;
-}> = ({ activeTab, setActiveTab, onToggleMobile, activeCompanyId, activeCompanyName, companyRole, onSelectCompany, isCompanyAdmin = false }) => {
+  commercialCredit?: boolean;
+}> = ({ activeTab, setActiveTab, onToggleMobile, activeCompanyId, activeCompanyName, companyRole, onSelectCompany, isCompanyAdmin = false, commercialCredit = false }) => {
   const roleDisplay = companyRoleDisplay(companyRole);
   const {
     exchangeRate,
@@ -333,7 +335,6 @@ export const Header: React.FC<{
     clearNotification,
     userRole,
     sales,
-    layaways,
     bcvInfo,
     isBcvSyncing,
     isAutoSyncEnabled,
@@ -353,7 +354,6 @@ export const Header: React.FC<{
   const [showUserModal, setShowUserModal] = useState(false);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
-  const activeLayawaysCount = layaways ? layaways.filter((l) => l.estado === 'activo').length : 0;
 
   // Live Revenue Calculation (Today's Sales)
   const todayStr = new Date().toISOString().split('T')[0];
@@ -381,8 +381,10 @@ export const Header: React.FC<{
         return activeCompanyName?.trim() ? activeCompanyName.trim() + ' · Salud y bienestar' : 'Salud y bienestar';
       case 'inventory':
         return 'Compras';
-      case 'layaways':
+      case 'credit':
         return 'Crédito';
+      case 'layaways':
+        return activeCompanyName?.toLowerCase().includes('macizo') ? 'Pedidos' : 'Apartados';
       case 'collections':
         return 'Cobranza y supervisión de anaqueles';
       case 'reports':
@@ -435,26 +437,19 @@ export const Header: React.FC<{
         <CompanyProfileSelector activeCompanyId={activeCompanyId} onSelect={onSelectCompany} />
         
         {/* Quick Credit Access Button */}
-        {userRole === 'admin' && setActiveTab && (
+        {isCompanyAdmin && commercialCredit && setActiveTab && (
           <button
-            id="header-quick-layaways-btn"
-            onClick={() => setActiveTab('layaways')}
+            id="header-quick-credit-btn"
+            onClick={() => setActiveTab('credit')}
             className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer border shrink-0 ${
-              activeTab === 'layaways'
+              activeTab === 'credit'
                 ? 'bg-amber-600 text-white border-amber-700 shadow-2xs'
                 : 'bg-amber-50 text-amber-900 border-amber-200/80 hover:bg-amber-100 hover:border-amber-300'
             }`}
             title="Crédito"
           >
-            <BookmarkCheck className={`w-3.5 h-3.5 ${activeTab === 'layaways' ? 'text-white' : 'text-amber-600'}`} />
+            <BookmarkCheck className={`w-3.5 h-3.5 ${activeTab === 'credit' ? 'text-white' : 'text-amber-600'}`} />
             <span className="hidden sm:inline">Crédito</span>
-            {activeLayawaysCount > 0 && (
-              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-                activeTab === 'layaways' ? 'bg-white text-amber-700' : 'bg-amber-600 text-white'
-              }`}>
-                {activeLayawaysCount}
-              </span>
-            )}
           </button>
         )}
 
