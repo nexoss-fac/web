@@ -1,9 +1,11 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, FileText, Loader2, Plus, ScanLine, Trash2, Upload, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, FileText, Loader2, Plus, ScanLine, Share2, Trash2, Upload, X } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import type { ShoeProduct } from '../../types';
 import { getSaleDateKey, getTodayVenezuela } from '../../utils/dateUtils';
 import { resolveIndustryTemplate } from '../../domain/companyIndustries';
+import { InvoiceImageShareDialog, type InvoiceImageShare } from '../common/InvoiceImageShareDialog';
+import { isShareableInvoiceFile, prepareInvoiceShareImages } from '../../utils/invoiceShareImages';
 
 type InvoiceLine = {
   description: string; sku: string; barcode: string; quantity: number; unit: string;
@@ -39,12 +41,27 @@ function suggestedProduct(line: InvoiceLine, products: ShoeProduct[]): string {
   return '';
 }
 
-export const PurchaseInvoiceScanner: React.FC<{ onClose: () => void; onConfirmed: () => Promise<void> | void }> = ({ onClose, onConfirmed }) => {
+type PurchaseInvoiceScannerProps = { onClose: () => void; onConfirmed: () => Promise<void> | void };
+
+export const PurchaseInvoiceScanner: React.FC<PurchaseInvoiceScannerProps> = (props) => {
+  const { activeCompanyId } = useStore();
+  // Never carry a local attachment or a prepared image across companies.
+  return activeCompanyId ? <PurchaseInvoiceScannerSession key={activeCompanyId} {...props} /> : null;
+};
+
+function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoiceScannerProps) {
   const { products, exchangeRate, historicalRates, sales, expenses } = useStore();
   const industryKey = resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry'));
   const isSingleMerchandiseFlow = industryKey === 'footwear';
   const fileRef = useRef<HTMLInputElement>(null);
-  const [fileName, setFileName] = useState('');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const fileName = selectedFile?.name || '';
+  const scanOnSelection = useRef(true);
+  const revision = useRef(0);
+  const scanRequest = useRef<AbortController | null>(null);
+  const [shareValue, setShareValue] = useState<InvoiceImageShare | null>(null);
+  const [preparingShare, setPreparingShare] = useState(false);
+  const [shareError, setShareError] = useState('');
   const [draft, setDraft] = useState<InvoiceDraft | null>(null);
   const [mappings, setMappings] = useState<Mapping[]>([]);
   const [rate, setRate] = useState(String(exchangeRate || ''));
@@ -52,6 +69,11 @@ export const PurchaseInvoiceScanner: React.FC<{ onClose: () => void; onConfirmed
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+
+  useEffect(() => () => {
+    revision.current++;
+    scanRequest.current?.abort();
+  }, []);
 
   const activeProducts = useMemo(() => products.filter((product) => product.activo !== false), [products]);
   const getKnownRateForDate = (date: string): number => {
@@ -76,17 +98,26 @@ export const PurchaseInvoiceScanner: React.FC<{ onClose: () => void; onConfirmed
     current.map((mapping, i) => i === index ? { ...mapping, [field]: value } : mapping)
   );
 
-  const readFile = async (file: File) => {
+  const resetDocument = () => {
+    revision.current++;
+    scanRequest.current?.abort();
+    scanRequest.current = null;
     setError(''); setSuccess(''); setDraft(null); setMappings([]);
-    if (!/^(image\/(jpeg|png|webp)|application\/pdf)$/i.test(file.type)) {
-      setError('Formato no compatible. Selecciona una imagen JPG, PNG, WEBP o un PDF.');
+    setSelectedFile(null); setLoading(false);
+    setShareValue(null); setPreparingShare(false); setShareError('');
+  };
+
+  const readFile = async (file: File, scan: boolean) => {
+    resetDocument();
+    if (!isShareableInvoiceFile(file)) {
+      setError('Selecciona un JPG, PNG, WebP o PDF no vacío de hasta 18 MB.');
       return;
     }
-    if (file.size > 18 * 1024 * 1024) {
-      setError('El archivo supera 18 MB. Reduce el tamaño del PDF o de la imagen e inténtalo de nuevo.');
-      return;
-    }
-    setFileName(file.name);
+    setSelectedFile(file);
+    if (!scan) return;
+    const currentRevision = revision.current;
+    const controller = new AbortController();
+    scanRequest.current = controller;
     setLoading(true);
     try {
       const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -95,11 +126,13 @@ export const PurchaseInvoiceScanner: React.FC<{ onClose: () => void; onConfirmed
         reader.onerror = () => reject(new Error('No se pudo leer el archivo.'));
         reader.readAsDataURL(file);
       });
+      if (currentRevision !== revision.current) return;
       const response = await fetch('/api/purchases/scan-invoice', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
         body: JSON.stringify({ documentBase64: dataUrl }),
       });
       const payload = await response.json();
+      if (currentRevision !== revision.current) return;
       if (!response.ok || !payload.success) throw new Error(payload.error || 'No se pudo analizar el documento.');
       const scannedDraft = payload.draft as InvoiceDraft;
       // Calzado opera con un único inventario de mercancía: la IA no debe
@@ -112,9 +145,37 @@ export const PurchaseInvoiceScanner: React.FC<{ onClose: () => void; onConfirmed
       setRate(historicalRate > 0 ? String(historicalRate) : '');
       setMappings(next.lines.map((line) => ({ productId: suggestedProduct(line, activeProducts), unitFactor: '' })));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'No se pudo analizar el documento.');
+      if (currentRevision === revision.current) {
+        setError(cause instanceof Error ? cause.message : 'No se pudo analizar el documento.');
+      }
     } finally {
-      setLoading(false);
+      if (currentRevision === revision.current) {
+        scanRequest.current = null;
+        setLoading(false);
+      }
+    }
+  };
+
+  const openFilePicker = (scan: boolean) => {
+    scanOnSelection.current = scan;
+    fileRef.current?.click();
+  };
+
+  const prepareShare = async () => {
+    if (!selectedFile || preparingShare) return;
+    const currentRevision = revision.current;
+    setPreparingShare(true);
+    setShareError('');
+    try {
+      const files = await prepareInvoiceShareImages(selectedFile, 'factura-de-compra');
+      if (currentRevision !== revision.current) return;
+      setShareValue({files, message: 'Hola, te comparto la imagen de la factura de compra.'});
+    } catch (cause) {
+      if (currentRevision === revision.current) {
+        setShareError(cause instanceof Error ? cause.message : 'No se pudo preparar la imagen de la factura.');
+      }
+    } finally {
+      if (currentRevision === revision.current) setPreparingShare(false);
     }
   };
 
@@ -161,7 +222,7 @@ export const PurchaseInvoiceScanner: React.FC<{ onClose: () => void; onConfirmed
 
   return (
     <div className="fixed inset-0 z-[100] bg-slate-950/60 backdrop-blur-sm flex items-start justify-center p-2 sm:p-5 overflow-y-auto">
-      <section className="w-full max-w-6xl bg-white rounded-2xl shadow-2xl my-2 overflow-hidden">
+      <section inert={Boolean(shareValue)} className="w-full max-w-6xl bg-white rounded-2xl shadow-2xl my-2 overflow-hidden">
         <header className="sticky top-0 z-10 bg-slate-900 text-white px-4 sm:px-6 py-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-indigo-500/20 flex items-center justify-center"><ScanLine className="w-5 h-5 text-indigo-300" /></div>
@@ -176,19 +237,35 @@ export const PurchaseInvoiceScanner: React.FC<{ onClose: () => void; onConfirmed
               <FileText className="w-10 h-10 text-indigo-500 mx-auto mb-3" />
               <h3 className="font-bold text-slate-800">Carga la factura del proveedor</h3>
               <p className="text-sm text-slate-500 mt-1">Fotografía, imagen o PDF. La IA extrae los datos y no registra nada hasta que revises y confirmes.</p>
-              <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp,application/pdf" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void readFile(file); event.currentTarget.value = ''; }} />
-              <button type="button" onClick={() => fileRef.current?.click()} disabled={loading} className="mt-5 inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm disabled:opacity-50">
+              <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp,application/pdf" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void readFile(file, scanOnSelection.current); event.currentTarget.value = ''; }} />
+              <button type="button" onClick={() => openFilePicker(true)} disabled={loading} className="mt-5 inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm disabled:opacity-50">
                 {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
                 {loading ? 'Analizando documento…' : 'Seleccionar factura'}
               </button>
+              <button type="button" onClick={() => openFilePicker(false)} disabled={loading}
+                className="mt-3 sm:ml-2 inline-flex items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-white px-4 py-3 text-sm font-semibold text-indigo-700 disabled:opacity-50">
+                Elegir archivo solo para compartir
+              </button>
               {fileName && <p className="text-xs text-slate-500 mt-3">{fileName}</p>}
+            </div>
+          )}
+
+          {selectedFile && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 p-3">
+              <button type="button" onClick={() => void prepareShare()} disabled={preparingShare || saving}
+                className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                {preparingShare ? <Loader2 className="h-4 w-4 animate-spin" /> : <Share2 className="h-4 w-4" />}
+                {preparingShare ? 'Preparando imagen…' : 'Compartir imagen por WhatsApp'}
+              </button>
+              <span className="text-xs text-slate-500">Usa el archivo original de esta pantalla. No registra la compra.</span>
+              {shareError && <p role="alert" className="w-full text-sm text-rose-700">{shareError}</p>}
             </div>
           )}
 
           {draft && <>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div><p className="font-bold text-slate-900">Documento extraído: {fileName}</p><p className="text-xs text-slate-500">Verifica todos los campos. La lectura de IA puede contener errores.</p></div>
-              <button type="button" onClick={() => { setDraft(null); setMappings([]); setFileName(''); }} className="text-xs font-semibold text-indigo-700 hover:underline">Cambiar documento</button>
+              <button type="button" onClick={resetDocument} disabled={saving} className="text-xs font-semibold text-indigo-700 hover:underline">Cambiar documento</button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <label className="text-xs font-semibold text-slate-600">Tipo de documento<select value={draft.documentType} onChange={(e) => updateHeader('documentType', e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm"><option value="factura">Factura</option><option value="nota_entrega">Nota de entrega</option><option value="otro">Otro</option></select></label>
@@ -253,6 +330,8 @@ export const PurchaseInvoiceScanner: React.FC<{ onClose: () => void; onConfirmed
           </button>}
         </footer>
       </section>
+      {shareValue && <InvoiceImageShareDialog value={shareValue} onClose={() => setShareValue(null)} />}
     </div>
   );
-};
+}
+
