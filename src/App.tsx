@@ -166,7 +166,7 @@ function AppContent() {
         <main className={`flex-1 overflow-y-auto pb-24 lg:pb-6 ${activeTab === 'pos' ? 'min-h-0 px-0 pt-0' : activeTab === 'reports' ? 'p-0' : 'p-3 sm:p-6'}`}>
           <Suspense fallback={<ViewFallback />}>
             {activeTab === 'pos' && <PointOfSale key={activeCompanyId} industryTemplate={companyIndustry} isMakdCompany={isMakdCompany} onNavigateToLayaways={userRole === 'admin' ? () => setActiveTab('layaways') : undefined} />}
-            {activeTab === 'inventory' && <InventoryManager key={activeCompanyId} canPrintProductionLabels={isCompanyAdmin && companyIndustry === 'food_manufacturing'} pendingAleReview={pendingAleReview} onAleReviewHandled={() => setPendingAleReview(null)} inventoryAiAction={inventoryAiAction} onInventoryAiActionHandled={() => setInventoryAiAction(null)} />}
+            {activeTab === 'inventory' && <InventoryManager key={activeCompanyId} groupShoeModels={isMakdCompany} canPrintProductionLabels={isCompanyAdmin && companyIndustry === 'food_manufacturing'} pendingAleReview={pendingAleReview} onAleReviewHandled={() => setPendingAleReview(null)} inventoryAiAction={inventoryAiAction} onInventoryAiActionHandled={() => setInventoryAiAction(null)} />}
             {activeTab === 'production' && isCompanyAdmin && isManufacturingIndustry && <ProductionManager key={activeCompanyId} companyId={activeCompanyId} canRelease={companyRole === 'owner'} />}
             {activeTab === 'inventoryReport' && <InventoryMovementReport />}
             {activeTab === 'layaways' && (selectedCompanyName.toLowerCase().includes('macizo') ? <CustomerOrdersManager /> : <LayawaysManager />)}

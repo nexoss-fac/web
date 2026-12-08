@@ -105,3 +105,48 @@ export function availableScannedFootwearSizes<T extends FootwearScanVariant>(sca
   return eligible.filter(product => product.stock > 0 && ids.has(product.id))
     .sort((left, right) => compareFootwearSizesDesc(left.talla, right.talla));
 }
+
+export function groupFootwearModels<T extends FootwearScanVariant>(visible: readonly T[], catalog: readonly T[] = visible) {
+  const identity = (product: T) => [knownIdentity(product.marca), normalizeIdentity(product.genero), product.es_original ?? null];
+  const modelKey = (product: T, model: string) => JSON.stringify(['model', ...identity(product), model]);
+  const legacyKey = (product: T) => {
+    const name = descriptiveName(product);
+    return knownIdentity(product.marca) && knownIdentity(product.color) && name
+      ? JSON.stringify(['legacy', ...identity(product), normalizeIdentity(product.tipo), knownIdentity(product.color), name])
+      : '';
+  };
+  const references = new Map<string, Set<string>>();
+  for (const product of catalog) {
+    if (!product.activo || !isFootwearCatalogProduct(product)) continue;
+    const legacy = legacyKey(product);
+    const model = knownIdentity(product.modelo);
+    if (!legacy || !model) continue;
+    const models = references.get(legacy) ?? new Set<string>();
+    models.add(model);
+    references.set(legacy, models);
+  }
+
+  const groups = new Map<string, { key: string; variants: T[] }>();
+  for (const product of visible) {
+    const explicit = knownIdentity(product.modelo);
+    const legacy = legacyKey(product);
+    const models = references.get(legacy);
+    const key = !isFootwearCatalogProduct(product) || !knownIdentity(product.marca)
+      ? JSON.stringify(['sku', product.id])
+      : explicit ? modelKey(product, explicit)
+      : normalizeIdentity(product.modelo) || !legacy || (models?.size ?? 0) > 1
+        ? JSON.stringify(['sku', product.id])
+        : models?.size === 1 ? modelKey(product, Array.from(models)[0]) : legacy;
+    const group = groups.get(key) ?? { key, variants: [] };
+    group.variants.push(product);
+    groups.set(key, group);
+  }
+
+  return Array.from(groups.values(), ({ key, variants }) => {
+    variants.sort((a, b) => compareFootwearSizesDesc(a.talla, b.talla)
+      || collator.compare(a.color ?? '', b.color ?? ''));
+    const representative = variants.find(p => knownIdentity(p.modelo)) ?? variants[0];
+    const label = representative.nombre || representative.modelo || 'Modelo sin nombre';
+    return { key, label, representative, variants };
+  });
+}
