@@ -35,6 +35,23 @@ function makeLabel(label: Label, height: ThermalHeight, width: ThermalWidth = 40
   return canvas;
 }
 
+function makeBluetoothLabel(label: Label, height: ThermalHeight, width: ThermalWidth) {
+  const artwork = makeLabel(label, height, width);
+  if (width === 40) return artwork;
+
+  // Keep the nominal 40-mm input so the MXW01 driver preserves the existing
+  // vertical scale. Center the 36-mm artwork in that fixed-width raster.
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(40 * 300 / 25.4);
+  canvas.height = artwork.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('No se pudo preparar la etiqueta en este navegador.');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(artwork, Math.round((canvas.width - artwork.width) / 2), 0);
+  return canvas;
+}
+
 export function ProductionLabelModal({ companyId, product, onClose, enableBluetooth = false }: {
   companyId: string; product: Output; onClose: () => void; enableBluetooth?: boolean;
 }) {
@@ -123,7 +140,7 @@ export function ProductionLabelModal({ companyId, product, onClose, enableBlueto
     setBluetoothStatus('Conectando con la impresora…');
     setBluetoothBusy(true);
     try {
-      await printCanvasToMxw01(makeLabel(label, height), copyCount, controller.signal, (completed, total) =>
+      await printCanvasToMxw01(makeBluetoothLabel(label, height, documentWidth), copyCount, controller.signal, (completed, total) =>
         setBluetoothStatus(`Enviadas ${completed} de ${total} etiquetas…`));
       setBluetoothStatus(`Etiquetas enviadas a la impresora: ${copyCount}.`);
     } catch (e) {
