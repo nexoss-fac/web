@@ -7,7 +7,7 @@ type Output = { id: string; name: string };
 type Label = { title: string; code: string; expiry: string; made: string | null };
 type ThermalHeight = 20 | 25;
 
-function makeLabel(label: Label, height: ThermalHeight) {
+function makeLabel(label: Label, height: ThermalHeight, shiftLeftMm = 0) {
   const scale = 300 / 25.4;
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(40 * scale);
@@ -19,15 +19,17 @@ function makeLabel(label: Label, height: ThermalHeight) {
   ctx.fillStyle = '#000';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
+  const shift = Math.round(shiftLeftMm * scale);
+  const centerX = canvas.width / 2 - shift;
   const line = (value: string, relativeY: number, preferredSize: number) => {
     let size = preferredSize;
     do { ctx.font = `bold ${size}px Arial, sans-serif`; size--; }
-    while (ctx.measureText(value).width > canvas.width - 6 * scale && size >= 18);
-    if (ctx.measureText(value).width > canvas.width - 4 * scale) throw new Error('El texto no cabe en este formato.');
-    ctx.fillText(value, canvas.width / 2, canvas.height * relativeY);
+    while (ctx.measureText(value).width > canvas.width - 6 * scale && size >= (shift ? 14 : 18));
+    if (ctx.measureText(value).width > canvas.width - (shift ? 6 : 4) * scale) throw new Error('El texto no cabe en este formato.');
+    ctx.fillText(value, centerX, canvas.height * relativeY);
   };
   line(label.title, label.made ? .15 : .20, 33);
-  ctx.fillRect(Math.round(3 * scale), Math.round(canvas.height * (label.made ? .27 : .34)), Math.round(34 * scale), 2);
+  ctx.fillRect(Math.round(3 * scale) - shift, Math.round(canvas.height * (label.made ? .27 : .34)), Math.round(34 * scale), 2);
   line('LOTE ' + label.code, label.made ? .41 : .51, 30);
   if (label.made) line('ELAB. ' + label.made, .60, 29);
   line('VENCE ' + label.expiry, label.made ? .83 : .79, 45);
@@ -74,6 +76,8 @@ export function ProductionLabelModal({ companyId, product, onClose, enableBlueto
 
   const selected = lots.find(b => b.id === lotId);
   const showMade = companyId === 'd20b38eb-6cea-4b5f-85f1-b89b084e3a44';
+  // Fitgurt's thermal setup leaves 2 mm of extra space on the left.
+  const shiftLeftMm = showMade ? 2 : 0;
   const made = showMade ? formatProductionLabelDate(selected?.produced_on) : null;
   const missingMade = Boolean(selected && showMade && !made);
   const label = selected && !missingMade && eligibleLabelLots([selected], product.id, getTodayVenezuela()).length
@@ -86,7 +90,7 @@ export function ProductionLabelModal({ companyId, product, onClose, enableBlueto
     if (!label?.code) return;
     setError('');
     try {
-      const url = makeLabel(label, height).toDataURL('image/png');
+      const url = makeLabel(label, height, shiftLeftMm).toDataURL('image/png');
       if (download) {
         const a = document.createElement('a');
         a.href = url; a.download = `${label.code}-40x${height}-mm.png`; a.click();
@@ -121,7 +125,7 @@ export function ProductionLabelModal({ companyId, product, onClose, enableBlueto
     setBluetoothStatus('Conectando con la impresora…');
     setBluetoothBusy(true);
     try {
-      await printCanvasToMxw01(makeLabel(label, height), copyCount, controller.signal, (completed, total) =>
+      await printCanvasToMxw01(makeLabel(label, height, shiftLeftMm), copyCount, controller.signal, (completed, total) =>
         setBluetoothStatus(`Enviadas ${completed} de ${total} etiquetas…`));
       setBluetoothStatus(`Etiquetas enviadas a la impresora: ${copyCount}.`);
     } catch (e) {
