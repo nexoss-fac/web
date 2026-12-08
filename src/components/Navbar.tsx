@@ -40,7 +40,7 @@ import { MakdLogo } from './common/MakdLogo';
 import { UserWindowModal } from './common/UserWindowModal';
 import { CompanyProfileId, CompanyProfileSelector } from './companies/CompanyProfileSelector';
 
-export type NavigationTab = 'pos' | 'clinicBilling' | 'health' | 'inventory' | 'credit' | 'layaways' | 'reports' | 'cash' | 'expenses' | 'conciliacion' | 'contabilidad' | 'inventoryReport' | 'fiscal' | 'production' | 'admin' | 'firmaContable' | 'collections';
+export type NavigationTab = 'pos' | 'clinicBilling' | 'health' | 'inventory' | 'credit' | 'orders' | 'layaways' | 'reports' | 'cash' | 'expenses' | 'conciliacion' | 'contabilidad' | 'inventoryReport' | 'fiscal' | 'production' | 'admin' | 'firmaContable' | 'collections';
 
 interface NavbarProps {
   activeTab: NavigationTab;
@@ -72,7 +72,9 @@ export const Sidebar: React.FC<{
       items: [
         { id: 'pos' as const, label: 'Ventas', subtitle: 'Inventario / Salida', icon: ShoppingCart, count: null },
         ...(!isHealthIndustry && isCompanyAdmin ? [{id:'credit' as const,label:'Crédito',icon:BookmarkCheck,count:null}] : []),
-        ...(!isMakdCompany ? [{ id: 'layaways' as const, label: companyName.toLowerCase().includes('macizo') ? 'Pedidos' : 'Apartados', icon: BookmarkCheck, count: activeLayawaysCount || null }] : []),
+        ...(isManufacturingIndustry && isCompanyAdmin ? [{id:'orders' as const,label:'Pedidos',icon:ClipboardList,count:null}] : []),
+        ...(!isMakdCompany && !(isManufacturingIndustry && companyName.toLowerCase().includes('macizo'))
+          ? [{ id: 'layaways' as const, label: companyName.toLowerCase().includes('macizo') ? 'Pedidos' : 'Apartados', icon: BookmarkCheck, count: activeLayawaysCount || null }] : []),
         ...(!isMakdCompany ? [{ id: 'collections' as const, label: 'Cobranza y anaqueles', icon: ClipboardList, count: null }] : []),
         { id: 'cash' as const, label: 'Caja & Arqueo', icon: Wallet, count: null },
       ],
@@ -383,6 +385,8 @@ export const Header: React.FC<{
         return 'Compras';
       case 'credit':
         return 'Crédito';
+      case 'orders':
+        return 'Pedidos';
       case 'layaways':
         return activeCompanyName?.toLowerCase().includes('macizo') ? 'Pedidos' : 'Apartados';
       case 'collections':
