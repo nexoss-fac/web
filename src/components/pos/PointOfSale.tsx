@@ -944,7 +944,9 @@ export const PointOfSale: React.FC<{
           </div>}
 
           {/* Product Cards Grid */}
-          <div className={`grid min-w-0 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4 max-h-[min(72vh,900px)] overflow-y-auto overscroll-contain pr-1 pb-1`}>
+          <div className={chooseSizeAfterScan
+            ? 'grid min-w-0 grid-cols-1 content-start items-start gap-4 xl:grid-cols-2'
+            : 'grid min-w-0 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4 max-h-[min(72vh,900px)] overflow-y-auto overscroll-contain pr-1 pb-1'}>
             {(scannedSizes ?? filteredProducts).length === 0 ? !scannedProduct && (
               <div className="col-span-2 py-12 text-center bg-white rounded-xl border border-dashed border-slate-200 text-slate-500">
                 <p className="text-sm font-semibold text-slate-700">No se encontraron {industry.productLabel.toLowerCase()}s con esos criterios.</p>
@@ -954,7 +956,7 @@ export const PointOfSale: React.FC<{
               const footwear = isFootwearCatalogProduct(representative);
               const image = variants.find(product => product.imagen)?.imagen;
               return (
-                <article key={key} className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
+                <article key={key} className="min-w-0 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm only:col-span-full">
                   <div className="mb-3 flex items-center gap-3">
                     {image && <img src={image} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-14 w-14 shrink-0 rounded-lg bg-slate-50 object-contain" />}
                     <div className="min-w-0">
@@ -967,7 +969,7 @@ export const PointOfSale: React.FC<{
                       const inCart = cart.find(item => item.product.id === prod.id)?.quantity ?? 0;
                       return (
                         <li key={prod.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                          <div>
+                          <div className="min-w-0 break-words">
                             <div className="text-sm font-bold text-slate-900">{prod.talla ? `${footwear ? 'Talla' : 'Variante'} ${prod.talla}` : 'Sin talla'}{prod.color && ` · ${prod.color}`}</div>
                             <div className="text-xs text-slate-600">{prod.stock > 0 ? `${prod.stock} disponibles` : 'Agotado'}{prod.sku && ` · ${prod.sku}`}</div>
                           </div>
