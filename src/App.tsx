@@ -34,6 +34,7 @@ import { CustomerOrdersManager } from './components/orders/CustomerOrdersManager
 const AccountingManager = lazy(() => import('./components/accounting/AccountingManager').then((m) => ({ default: m.AccountingManager })));
 const ReceiptScannerModal = lazy(() => import('./components/expenses/ReceiptScannerModal').then((m) => ({ default: m.ReceiptScannerModal })));
 const CompanyAdminPanel = lazy(() => import('./components/admin/CompanyAdminPanel').then((m) => ({ default: m.CompanyAdminPanel })));
+const MakdCreditPanel = lazy(() => import('./components/credit/MakdCreditPanel').then(m => ({ default: m.MakdCreditPanel })));
 const CollectionsPanel = lazy(() => import('./components/collections/CollectionsPanel').then((m) => ({ default: m.CollectionsPanel })));
 
 function ViewFallback() {
@@ -63,6 +64,7 @@ function AppContent() {
   // MAKD SHOP no utiliza el flujo de cobranza/supervisión de anaqueles.
   // La restricción es de presentación y navegación para esta empresa únicamente.
   const isMakdCompany = selectedCompanyName.toLowerCase().includes('makd');
+  const isMakdCreditCompany = companyIndustry === 'footwear' && /^makd[ -]+shop$/i.test(selectedCompanyName.trim());
   const canUseClinicBilling = companyIndustry === 'health' && (isCompanyAdmin || companyRole === 'cashier');
   const isClinicStaff = isCompanyAdmin || companyRole === 'doctor';
   // Producción y trazabilidad solo corresponden a empresas que transforman/fabrican productos.
@@ -169,7 +171,9 @@ function AppContent() {
             {activeTab === 'inventory' && <InventoryManager key={activeCompanyId} groupShoeModels={isMakdCompany} canPrintProductionLabels={isCompanyAdmin && companyIndustry === 'food_manufacturing'} pendingAleReview={pendingAleReview} onAleReviewHandled={() => setPendingAleReview(null)} inventoryAiAction={inventoryAiAction} onInventoryAiActionHandled={() => setInventoryAiAction(null)} />}
             {activeTab === 'production' && isCompanyAdmin && isManufacturingIndustry && <ProductionManager key={activeCompanyId} companyId={activeCompanyId} canRelease={companyRole === 'owner'} />}
             {activeTab === 'inventoryReport' && <InventoryMovementReport />}
-            {activeTab === 'layaways' && (selectedCompanyName.toLowerCase().includes('macizo') ? <CustomerOrdersManager /> : <LayawaysManager />)}
+            {activeTab === 'layaways' && (isMakdCreditCompany
+              ? isCompanyAdmin && <MakdCreditPanel key={activeCompanyId} companyId={activeCompanyId} />
+              : selectedCompanyName.toLowerCase().includes('macizo') ? <CustomerOrdersManager /> : <LayawaysManager />)}
                     {activeTab === 'reports' && <SalesReports />}
             {activeTab === 'cash' && <CashClosure />}
             {activeTab === 'expenses' && <ExpensesManager isManufacturingIndustry={isManufacturingIndustry} />}
