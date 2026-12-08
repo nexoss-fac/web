@@ -184,7 +184,8 @@ export interface CollectionsRouteDeps {
 export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDeps) {
   const { getNeonSql, adminOnly, isActiveCollector } = deps;
   registerCommercialCreditOverview(app,getNeonSql);
-  registerMakdCreditRoutes(app,{getNeonSql,companyId:()=>process.env.MAKD_SHOP_COMPANY_ID});
+  // Authorized pilot: use the immutable MAKD Shop tenant ID, not display name or storefront settings.
+  registerMakdCreditRoutes(app,{getNeonSql,companyId:()=> '2fcf8bfc-4bdb-4356-ad7b-2c6665f5542d'});
   registerCollectionPaymentReceiptRoutes(app,{getNeonSql,adminOnly,ensureLedger:async sql=>{await ensureCollectionsSchema(sql);await ensureVatSchema(sql);}});
 
   // The invoice form remembers what the business confirmed, not a tax determination.
