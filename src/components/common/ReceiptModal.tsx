@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Printer,
   CheckCircle,
@@ -24,6 +24,8 @@ import { BarcodeSvg } from './BarcodeSvg';
 import { resolveIndustryTemplate, COMPANY_INDUSTRIES } from '../../domain/companyIndustries';
 import { MakdLogo } from './MakdLogo';
 import { MacizoPreprintedInvoice } from './MacizoPreprintedInvoice';
+import { InvoiceImageShareDialog, type InvoiceImageShare } from './InvoiceImageShareDialog';
+import { renderSaleInvoiceImages } from '../../utils/saleInvoiceImage';
 
 interface ReceiptModalProps {
   sale: Sale | null;
@@ -40,7 +42,13 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
   const companyLogo = localStorage.getItem('nexoss_active_company_logo') || '';
   const isMacizoNatural = /macizo\s*natural|fitgurt/i.test(activeCompanyName);
   const isFootwear = resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry')) === 'footwear';
-  const { updateSaleDate } = useStore();
+  const { updateSaleDate, activeCompanyId } = useStore();
+  const [companyAtOpen] = useState(activeCompanyId);
+  const sharingAllowed = Boolean(activeCompanyId && companyAtOpen === activeCompanyId);
+  const [invoiceShare, setInvoiceShare] = useState<(InvoiceImageShare & {saleId: string}) | null>(null);
+  const shareGeneration = useRef(0);
+  const [sharePreparing, setSharePreparing] = useState(false);
+  const [shareError, setShareError] = useState('');
   const [activeView, setActiveView] = useState<'thermal' | 'digital' | 'macizo'>('thermal');
   const [thermalWidth, setThermalWidth] = useState<'80mm' | '58mm'>('80mm');
   const [isEditingDate, setIsEditingDate] = useState(false);
@@ -54,6 +62,13 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
     setEmailRecipient(sale?.cliente_correo || '');
     setEmailStatus(null);
   }, [sale?.id, sale?.cliente_correo]);
+
+  useEffect(() => {
+    setInvoiceShare(null);
+    setShareError('');
+    setSharePreparing(false);
+    return () => { shareGeneration.current++; };
+  }, [sale?.id, activeCompanyId]);
 
   if (!sale) return null;
 
@@ -229,14 +244,28 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
     }
   };
 
-  const handleShareWhatsApp = () => {
-    const rawText = getReceiptSummaryText();
-    const encodedText = encodeURIComponent(rawText);
-    const cleanPhone = (sale.cliente_telefono || '').replace(/\D/g, '');
-    const url = cleanPhone
-      ? `https://wa.me/${cleanPhone.startsWith('58') ? cleanPhone : '58' + cleanPhone}?text=${encodedText}`
-      : `https://wa.me/?text=${encodedText}`;
-    window.open(url, '_blank');
+  const handleShareWhatsApp = async () => {
+    if (!sharingAllowed || sharePreparing) return;
+    const generation = ++shareGeneration.current;
+    setSharePreparing(true);
+    setShareError('');
+    try {
+      const files = await renderSaleInvoiceImages(sale, {
+        name: activeCompanyName, rif: companyRif, address: companyAddress, logo: companyLogo,
+        variantLabel: isFootwear ? industry.variantLabel : undefined,
+      });
+      if (generation !== shareGeneration.current) return;
+      setInvoiceShare({
+        files, saleId: sale.id,
+        message: `Hola, te compartimos la imagen de la factura N.º ${sale.numero_factura} de ${activeCompanyName}.`,
+      });
+    } catch (error) {
+      if (generation === shareGeneration.current) {
+        setShareError(error instanceof Error ? error.message : 'No se pudo preparar la imagen.');
+      }
+    } finally {
+      if (generation === shareGeneration.current) setSharePreparing(false);
+    }
   };
 
   return (
@@ -794,6 +823,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
               {emailSending ? 'Enviando…' : 'Enviar factura por correo'}
             </button>
           </div>
+          {sharingAllowed && shareError && <p role="alert" className="w-full text-xs font-semibold text-rose-600">{shareError}</p>}
           {emailStatus && <p role="status" aria-live="polite" className={`w-full text-xs font-semibold ${emailStatus.type === 'success' ? 'text-emerald-700' : 'text-rose-600'}`}>{emailStatus.message}</p>}
           <button
             type="button"
@@ -806,11 +836,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
 
           <button
             type="button"
-            onClick={handleShareWhatsApp}
+            onClick={() => void handleShareWhatsApp()}
+            disabled={!sharingAllowed || sharePreparing}
             className="flex-1 min-w-[130px] py-2.5 sm:py-3 px-3 sm:px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition shadow-md shadow-emerald-600/20 whitespace-nowrap shrink-0"
           >
             <Share2 className="w-4 h-4 shrink-0" />
-            <span>Enviar WhatsApp</span>
+            <span>{sharePreparing ? 'Preparando imagen…' : 'Compartir por WhatsApp'}</span>
           </button>
 
           <button
@@ -846,6 +877,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
         </div>
 
       </div>
+      {sharingAllowed && invoiceShare?.saleId === sale.id && (
+        <InvoiceImageShareDialog value={invoiceShare} onClose={() => setInvoiceShare(null)} />
+      )}
     </div>
   );
 };
+
