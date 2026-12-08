@@ -958,7 +958,11 @@ export const PointOfSale: React.FC<{
               return (
                 <article key={key} className="min-w-0 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm only:col-span-full">
                   <div className="mb-3 flex items-center gap-3">
-                    {image && <img src={image} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-14 w-14 shrink-0 rounded-lg bg-slate-50 object-contain" />}
+                    {image && (
+                      <div className="flex h-28 w-28 max-w-[48%] shrink-0 items-center justify-center rounded-xl border border-slate-100 bg-slate-50 p-1.5 sm:h-36 sm:w-40 xl:h-40 xl:w-44">
+                        <img src={image} alt={label} loading="lazy" referrerPolicy="no-referrer" className="h-full w-full object-contain" />
+                      </div>
+                    )}
                     <div className="min-w-0">
                       <div className="text-[10px] font-bold uppercase text-indigo-600">{representative.marca} {representative.modelo && `· ${representative.modelo}`}</div>
                       <h3 className="break-words text-sm font-bold text-slate-900">{label}</h3>
