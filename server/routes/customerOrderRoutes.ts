@@ -1,5 +1,6 @@
 import type { Express, RequestHandler } from 'express';
 import { randomUUID } from 'node:crypto';
+import { registerOrderDeliveryProofRoutes } from './orderDeliveryProofRoutes.ts';
 import { tenantStorageContext, type TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
 
 type Sql = any;
@@ -51,6 +52,7 @@ async function ensureOrdersSchema(sql: Sql) {
 }
 export function registerCustomerOrderRoutes(app: Express, deps: { getNeonSql: () => Sql; adminOnly: RequestHandler }) {
   const { getNeonSql, adminOnly } = deps;
+  registerOrderDeliveryProofRoutes(app,{getNeonSql,adminOnly});
   app.get('/api/customer-orders/invoices', adminOnly, async (_req, res) => {
     const sql = getNeonSql();
     if (!sql) return res.status(503).json({ error: 'Base de datos de empresa no disponible.' });

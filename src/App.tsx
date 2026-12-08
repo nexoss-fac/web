@@ -101,6 +101,7 @@ function AppContent() {
     if ((userRole === 'cajera' || !isCompanyAdmin) && activeTab === 'admin') setActiveTab(companyIndustry === 'health' ? 'health' : 'pos');
     if (activeTab === 'credit' && (!isCompanyAdmin || companyIndustry === 'health')) { setActiveTab(companyIndustry === 'health' ? 'health' : 'pos'); return; }
     if (!isManufacturingIndustry && activeTab === 'production') setActiveTab('pos');
+    if (activeTab === 'orders' && (!isManufacturingIndustry || !isCompanyAdmin)) setActiveTab(companyIndustry === 'health' ? 'health' : 'pos');
     if (isMakdCompany && activeTab === 'firmaContable') setActiveTab('pos');
     if (companyIndustry === 'health' && companyRole === 'cashier' && activeTab !== 'clinicBilling' && activeTab !== 'pos') { setActiveTab('clinicBilling'); return; }
     if (activeTab === 'clinicBilling' && !canUseClinicBilling) { setActiveTab(companyIndustry === 'health' ? 'health' : 'pos'); return; }
@@ -176,7 +177,11 @@ function AppContent() {
             {activeTab === 'credit' && isCompanyAdmin && companyIndustry !== 'health' &&
               <MakdCreditPanel key={activeCompanyId} companyId={activeCompanyId} canCollect={isMakdCreditCompany}
                 onOpenCollections={isMakdCompany ? undefined : () => setActiveTab('collections')} />}
-            {activeTab === 'layaways' && (selectedCompanyName.toLowerCase().includes('macizo') ? <CustomerOrdersManager /> : <LayawaysManager />)}
+            {activeTab === 'orders' && isManufacturingIndustry && isCompanyAdmin &&
+              <CustomerOrdersManager key={activeCompanyId} companyId={activeCompanyId} companyName={selectedCompanyName} deliveryProofEnabled />}
+            {activeTab === 'layaways' && (selectedCompanyName.toLowerCase().includes('macizo')
+              ? isCompanyAdmin && <CustomerOrdersManager key={activeCompanyId} companyId={activeCompanyId} companyName={selectedCompanyName} deliveryProofEnabled={isManufacturingIndustry} />
+              : <LayawaysManager />)}
                     {activeTab === 'reports' && <SalesReports />}
             {activeTab === 'cash' && <CashClosure />}
             {activeTab === 'expenses' && <ExpensesManager isManufacturingIndustry={isManufacturingIndustry} />}
