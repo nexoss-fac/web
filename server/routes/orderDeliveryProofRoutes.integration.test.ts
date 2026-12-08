@@ -11,9 +11,24 @@ import { registerCustomerOrderRoutes } from './customerOrderRoutes.ts';
 
 const url=process.env.CONTROL_PLANE_TEST_DATABASE_URL;
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jwS0AAAAASUVORK5CYII=','base64');
-const header='%PDF-1.4\n';
-const object='1 0 obj\n<</Type /Catalog>>\nendobj\n';
-const pdf=Buffer.from(header+object+'xref\n0 2\n0000000000 65535 f\n0000000009 00000 n\ntrailer\n<</Size 2 /Root 1 0 R>>\nstartxref\n'+(header.length+object.length)+'\n%%EOF\n');
+// Two-page synthetic PDF with an embedded test signature marker (not a real certificate).
+const header='%PDF-1.7\n';
+const pages = [
+ '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R] >> >>',
+ '<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>',
+ '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 5 0 R >>',
+ '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 6 0 R >>',
+ ...['one','two'].map(name=>{const stream=(`% Test page ${name} with signed invoice\n`).repeat(1000);return `<< /Length ${stream.length} >>\nstream\n${stream}endstream`;}),
+ '<< /FT /Sig /T (Sample digital signature) /V 8 0 R >>',
+ '<< /Type /Sig /ByteRange [0 10 20 30] /Contents <DEADBEEF> >>',
+];
+const offsets:number[]=[];
+const body=pages.reduce((out,page,i)=>{
+ offsets.push(out.length); return out+`${i+1} 0 obj\n${page}\nendobj\n`;
+},header);
+const pdf=Buffer.from(body+`xref\n0 ${pages.length+1}\n0000000000 65535 f \n`+
+ offsets.map(offset=>`${String(offset).padStart(10,'0')} 00000 n \n`).join('')+
+ `trailer\n<< /Size ${pages.length+1} /Root 1 0 R >>\nstartxref\n${body.length}\n%%EOF\n`);
 
 test('private delivery evidence: two manufacturing tenants, partial and full dispatch, retry without an additional dispatch or payment', {skip:!url}, async()=>{
  const dbUrl=new URL(url!);
@@ -99,7 +114,8 @@ test('private delivery evidence: two manufacturing tenants, partial and full dis
   let res=await upload(png);
   assert.equal(res.status,201);const first=(await res.json() as any).proof;
   assert.equal(first.invoiceNumber,'QA-FIT-001');
-  assert.deepEqual(Object.keys(first).sort(),['id','invoiceNumber','mimeType','sizeBytes','uploadedAt'].sort());
+  assert.equal(first.storedSizeBytes,png.length);
+  assert.deepEqual(Object.keys(first).sort(),['id','invoiceNumber','mimeType','sizeBytes','storedSizeBytes','uploadedAt'].sort());
   res=await upload(png);assert.equal(res.status,200);assert.equal((await res.json() as any).proof.id,first.id);
   assert.deepEqual(await snapshot(a),before);
   res=await list('factory-b');assert.equal(res.status,200);assert.deepEqual((await res.json() as any).proofs,[]);
@@ -124,7 +140,12 @@ test('private delivery evidence: two manufacturing tenants, partial and full dis
   const foreign=(await otherCompany.json() as any).proof;
   assert.equal(foreign.invoiceNumber,'QA-MFG-001');
   assert.equal(second.mimeType,'application/pdf');
+  assert.equal(second.sizeBytes,pdf.length);
+  assert.ok(second.storedSizeBytes<pdf.length);
+  const stored=(await a.query('SELECT encoding,size_bytes,octet_length(bytes) AS stored FROM nexoss_order_delivery_proofs WHERE id=$1',[second.id])).rows[0];
+  assert.deepEqual(stored,{encoding:'gzip',size_bytes:pdf.length,stored:second.storedSizeBytes});
   res=await fetch(orders+'/order-1/delivery-proofs/'+second.id+'/file',{headers:base('factory-a')});
+  assert.equal(res.headers.get('content-length'),String(pdf.length));
   assert.deepEqual(Buffer.from(await res.arrayBuffer()),pdf);
   assert.equal((await list()).status,200);
   assert.deepEqual((await (await list()).json() as any).proofs.map((p:any)=>p.id),[second.id,first.id]);

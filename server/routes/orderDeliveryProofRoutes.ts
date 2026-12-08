@@ -2,6 +2,7 @@ import express, { type Express, type Request, type RequestHandler, type Response
 import { createHash, randomUUID } from 'node:crypto';
 import { tenantStorageContext, type TenantAuthenticatedRequest, type TenantStorageContext } from '../multiempresa/companyAccess.ts';
 import { DELIVERY_PROOF_MAX_BYTES, deliveryProofExtensions, deliveryProofFilename, isDeliveryProofIndustry, type DeliveryProof, type DeliveryProofMime } from '../../src/domain/orderDeliveryProof.ts';
+import { encodeProofPdf, decodeStoredProof } from './orderDeliveryProofCompression.ts';
 import { sniffDentalStudyFile } from './dentalStudyFiles.ts';
 
 type Sql = (strings: TemplateStringsArray, ...values: unknown[]) => Promise<any[]>;
@@ -25,7 +26,11 @@ async function ensureProofSchema(sql: Sql) {
         mime_type text NOT NULL CHECK (mime_type IN ('image/jpeg','image/png','application/pdf')),
         size_bytes integer NOT NULL CHECK (size_bytes BETWEEN 1 AND 5242880),
         sha256 char(64) NOT NULL,
-        bytes bytea NOT NULL CHECK (octet_length(bytes)=size_bytes),
+        encoding text NOT NULL DEFAULT 'identity' CHECK (encoding IN ('identity','gzip')),
+        bytes bytea NOT NULL CHECK (
+          (encoding='identity' AND octet_length(bytes)=size_bytes) OR
+          (encoding='gzip' AND mime_type='application/pdf' AND octet_length(bytes)<size_bytes)
+        ),
         uploaded_by text NOT NULL,
         uploaded_at timestamptz NOT NULL DEFAULT now(),
         UNIQUE (company_id,order_id,invoice_sale_id,sha256)
@@ -38,9 +43,9 @@ async function ensureProofSchema(sql: Sql) {
   await pending;
 }
 
-type Row = { id: string; invoice_number: string; mime_type: DeliveryProofMime; size_bytes: number; uploaded_at: string };
+type Row = { id: string; invoice_number: string; mime_type: DeliveryProofMime; size_bytes: number; stored_size_bytes: number; uploaded_at: string };
 const metadata = (row: Row): DeliveryProof => ({
-  id: row.id, invoiceNumber: row.invoice_number, mimeType: row.mime_type, sizeBytes: row.size_bytes, uploadedAt: row.uploaded_at,
+  id: row.id, invoiceNumber: row.invoice_number, mimeType: row.mime_type, sizeBytes: row.size_bytes, storedSizeBytes: row.stored_size_bytes, uploadedAt: row.uploaded_at,
 });
 
 export function registerOrderDeliveryProofRoutes(app: Express, deps: {
@@ -91,10 +96,10 @@ export function registerOrderDeliveryProofRoutes(app: Express, deps: {
   app.get(route,deps.adminOnly,withManufacturing(async(req,res,sql,tenant)=>{
     const offset=req.query.offset===undefined?0:typeof req.query.offset==='string' && /^\d{1,5}$/.test(req.query.offset)?Number(req.query.offset):-1;
     if(offset<0 || offset>10000)return res.status(400).json({error:'Página inválida.'});
-    const rows=await sql`SELECT p.id,p.invoice_number,p.mime_type,p.size_bytes,p.uploaded_at
+    const rows=await sql`SELECT p.id,p.invoice_number,p.mime_type,p.size_bytes,p.stored_size_bytes,p.uploaded_at
       FROM nexoss_customer_orders o
       LEFT JOIN LATERAL (
-        SELECT id,invoice_number,mime_type,size_bytes,uploaded_at FROM nexoss_order_delivery_proofs
+        SELECT id,invoice_number,mime_type,size_bytes,octet_length(bytes) AS stored_size_bytes,uploaded_at FROM nexoss_order_delivery_proofs
         WHERE company_id=${tenant.companyId} AND order_id=o.id
         ORDER BY uploaded_at DESC,id DESC LIMIT ${pageSize+1} OFFSET ${offset}
       ) p ON TRUE WHERE o.id=${req.params.orderId} ORDER BY p.uploaded_at DESC,p.id DESC`;
@@ -113,6 +118,7 @@ export function registerOrderDeliveryProofRoutes(app: Express, deps: {
     const [order]=await sql`SELECT id FROM nexoss_customer_orders WHERE id=${orderId}`;
     if(!order)return res.status(404).json({error:'Pedido no encontrado.'});
     const hash=sha(bytes);
+    const stored=mime==='application/pdf' ? await encodeProofPdf(bytes,hash) : {bytes,encoding:'identity'};
     // Compare the expected invoice with the committed order, to avoid attaching a
     // file to a different invoice after concurrent dispatch or a company switch.
     const [inserted]=await sql`WITH linked_order AS MATERIALIZED (
@@ -121,15 +127,15 @@ export function registerOrderDeliveryProofRoutes(app: Express, deps: {
       FOR UPDATE
     )
       INSERT INTO nexoss_order_delivery_proofs
-        (id,company_id,order_id,invoice_sale_id,invoice_number,mime_type,size_bytes,sha256,bytes,uploaded_by)
-      SELECT ${randomUUID()}::uuid,${tenant.companyId},o.id,i.id,i.numero_factura,${mime},${bytes.length},${hash},
-        decode(${bytes.toString('base64')},'base64'),${tenant.platformUserId||tenant.uid}
+        (id,company_id,order_id,invoice_sale_id,invoice_number,mime_type,size_bytes,sha256,encoding,bytes,uploaded_by)
+      SELECT ${randomUUID()}::uuid,${tenant.companyId},o.id,i.id,i.numero_factura,${mime},${bytes.length},${hash},${stored.encoding},
+        decode(${stored.bytes.toString('base64')},'base64'),${tenant.platformUserId||tenant.uid}
       FROM linked_order o JOIN sales_transactions i ON i.id=o.invoice_sale_id
       WHERE COALESCE(i.estado,'completada')<>'anulada'
       ON CONFLICT(company_id,order_id,invoice_sale_id,sha256) DO NOTHING
-      RETURNING id,invoice_number,mime_type,size_bytes,uploaded_at`;
+      RETURNING id,invoice_number,mime_type,size_bytes,octet_length(bytes) AS stored_size_bytes,uploaded_at`;
     if(inserted)return res.status(201).json({proof:metadata(inserted)});
-    const [prior]=await sql`SELECT id,invoice_number,mime_type,size_bytes,uploaded_at FROM nexoss_order_delivery_proofs
+    const [prior]=await sql`SELECT id,invoice_number,mime_type,size_bytes,octet_length(bytes) AS stored_size_bytes,uploaded_at FROM nexoss_order_delivery_proofs
       WHERE company_id=${tenant.companyId} AND order_id=${orderId} AND invoice_sale_id=${invoiceId} AND sha256=${hash}`;
     if(prior)return res.json({proof:metadata(prior),duplicate:true});
     return res.status(409).json({error:'El pedido todavía no registra ese despacho o cambió de factura. Actualiza el pedido y revisa el vínculo.'});
@@ -137,14 +143,15 @@ export function registerOrderDeliveryProofRoutes(app: Express, deps: {
   app.get(route+'/:proofId/file',deps.adminOnly,withManufacturing(async(req,res,sql,tenant)=>{
     const proofId=req.params.proofId;
     if(typeof proofId!=='string'||!uuidPattern.test(proofId))return res.status(404).json({error:'Comprobante no encontrado.'});
-    const [row]=await sql`SELECT id,mime_type,size_bytes,sha256,
+    const [row]=await sql`SELECT id,mime_type,size_bytes,sha256,encoding,
       CASE WHEN ${req.method==='HEAD'} THEN NULL ELSE encode(bytes,'base64') END AS base64
       FROM nexoss_order_delivery_proofs
       WHERE company_id=${tenant.companyId} AND order_id=${req.params.orderId} AND id=${proofId}::uuid LIMIT 1`;
     if(!row)return res.status(404).json({error:'Comprobante no encontrado.'});
     if(!Object.hasOwn(deliveryProofExtensions,row.mime_type))return res.status(503).json({error:'Formato guardado no disponible.'});
-    const bytes=req.method==='HEAD'?null:Buffer.from(row.base64||'','base64');
-    if(bytes && (bytes.length!==row.size_bytes || sha(bytes)!==row.sha256))return res.status(503).json({error:'No se pudo verificar el archivo.'});
+    const head=req.method==='HEAD';
+    const bytes=head?null:await decodeStoredProof(Buffer.from(row.base64||'','base64'),row.encoding,row.size_bytes,row.sha256);
+    if(!head && !bytes)return res.status(503).json({error:'No se pudo verificar el archivo.'});
     res.set({'Content-Type':row.mime_type,'Content-Length':String(row.size_bytes),
       'Content-Disposition':`attachment; filename="${deliveryProofFilename({id:row.id,mimeType:row.mime_type})}"`,
       'Content-Security-Policy':"default-src 'none'; sandbox",'Cross-Origin-Resource-Policy':'same-origin','X-Content-Type-Options':'nosniff'});
