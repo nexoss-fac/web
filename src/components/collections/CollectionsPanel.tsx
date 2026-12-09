@@ -136,7 +136,6 @@ export const CollectionsPanel: React.FC<{ companyId: string; role: string }> = (
       {error && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</div>}
       {notice && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</div>}
 
-      {vatEnabled && <VatRetentionForm key={companyId} companyId={companyId} onSaved={()=>void load()} />}
       {vatEnabled&&<CollectionPaymentReceiptArchive key={companyId} companyId={companyId} />}
       {isAdmin && <>
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
