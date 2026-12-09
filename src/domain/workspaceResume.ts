@@ -33,7 +33,7 @@ export function workspaceStartTab(
   if (role==='cashier'||browserRole==='cajera') return !health && requested==='fiscal' ? 'fiscal' : 'pos';
   const fallback=health && admin ? 'health' : 'pos';
   if (!requested || !modules.has(requested)) return fallback;
-  if (health) return admin && ['health','clinicBilling','admin','contabilidad','fiscal','pos'].includes(requested) ? requested : fallback;
+  if (health) return admin && ['health','clinicBilling','admin','contabilidad','fiscal','pos','inventory','reports'].includes(requested) ? requested : fallback;
   if (['health','clinicBilling'].includes(requested)) return fallback;
   if ((requested==='credit'||requested==='admin')&&!admin) return fallback;
   if (requested==='production'&&(!admin||!manufacturing)) return fallback;
