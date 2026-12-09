@@ -5,7 +5,8 @@
 
 import { hasMakdCreditWorkspace } from './domain/makdCreditCompany';
 import { companyRoleDisplay } from './domain/companyRoleDisplay';
-import React, { useEffect, useState, lazy, Suspense } from 'react';
+import { readWorkspaceResume, rememberWorkspace, workspaceStartTab } from './domain/workspaceResume';
+import React, { useCallback, useEffect, useState, lazy, Suspense } from 'react';
 import { Camera, Bot, ReceiptText, PackageSearch, ScanBarcode, ChevronUp, X } from 'lucide-react';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { Sidebar, Header, NavigationTab } from './components/Navbar';
@@ -48,7 +49,7 @@ function ViewFallback() {
 }
 
 function AppContent() {
-  const [activeTab, setActiveTab] = useState<NavigationTab>(() => localStorage.getItem('nexoss_active_company_industry') === 'health' ? 'health' : 'pos');
+  const [activeTab, setActiveTabState] = useState<NavigationTab>(() => localStorage.getItem('nexoss_active_company_industry') === 'health' ? 'health' : 'pos');
   // Escáner de gastos con cámara: se abre desde la barra inferior del teléfono.
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [isGlobalAleOpen, setIsGlobalAleOpen] = useState(false);
@@ -79,11 +80,9 @@ function AppContent() {
   }, [activeCompanyId, companyRole, isMakdCompany]);
   useEffect(() => {
     const syncRole = () => {
+      setActiveCompanyId(localStorage.getItem('nexoss_active_company_id') || '');
       setCompanyRole(localStorage.getItem('nexoss_active_company_role') || '');
-      const industry = localStorage.getItem('nexoss_active_company_industry') || 'other';
-      setCompanyIndustry(industry);
-      const companyName = localStorage.getItem('nexoss_active_company_name') || '';
-      setActiveTab(localStorage.getItem('nexoss_active_company_role') === 'collector' && !companyName.toLowerCase().includes('makd') ? 'collections' : industry === 'health' ? 'health' : 'pos');
+      setCompanyIndustry(localStorage.getItem('nexoss_active_company_industry') || 'other');
     };
     window.addEventListener('nexoss:company-selected', syncRole);
     return () => window.removeEventListener('nexoss:company-selected', syncRole);
@@ -93,46 +92,49 @@ function AppContent() {
       setSelectedCompanyName(localStorage.getItem('nexoss_active_company_name') || 'Empresa');
       const industry = localStorage.getItem('nexoss_active_company_industry') || 'other';
       setCompanyIndustry(industry);
-      setActiveTab(industry === 'health' ? 'health' : 'pos');
     };
     window.addEventListener('nexoss:company-profile-updated', syncCompanyName);
     return () => window.removeEventListener('nexoss:company-profile-updated', syncCompanyName);
   }, []);
   useEffect(() => {
-    if ((userRole === 'cajera' || !isCompanyAdmin) && activeTab === 'admin') setActiveTab(companyIndustry === 'health' ? 'health' : 'pos');
-    if (activeTab === 'credit' && (!isCompanyAdmin || companyIndustry === 'health')) { setActiveTab(companyIndustry === 'health' ? 'health' : 'pos'); return; }
-    if (!isManufacturingIndustry && activeTab === 'production') setActiveTab('pos');
-    if (isMakdCompany && activeTab === 'firmaContable') setActiveTab('pos');
-    if (companyIndustry === 'health' && companyRole === 'cashier' && activeTab !== 'clinicBilling' && activeTab !== 'pos') { setActiveTab('clinicBilling'); return; }
-    if (activeTab === 'clinicBilling' && !canUseClinicBilling) { setActiveTab(companyIndustry === 'health' ? 'health' : 'pos'); return; }
+    if ((userRole === 'cajera' || !isCompanyAdmin) && activeTab === 'admin') setActiveTabState(companyIndustry === 'health' ? 'health' : 'pos');
+    if (activeTab === 'credit' && (!isCompanyAdmin || companyIndustry === 'health')) { setActiveTabState(companyIndustry === 'health' ? 'health' : 'pos'); return; }
+    if (!isManufacturingIndustry && activeTab === 'production') setActiveTabState('pos');
+    if (isMakdCompany && activeTab === 'firmaContable') setActiveTabState('pos');
+    if (companyIndustry === 'health' && companyRole === 'cashier' && activeTab !== 'clinicBilling' && activeTab !== 'pos') { setActiveTabState('clinicBilling'); return; }
+    if (activeTab === 'clinicBilling' && !canUseClinicBilling) { setActiveTabState(companyIndustry === 'health' ? 'health' : 'pos'); return; }
     if (activeTab === 'clinicBilling') return;
-    if (((userRole === 'cajera' && !['doctor', 'collector'].includes(companyRole)) || companyRole === 'cashier') && activeTab !== 'pos' && activeTab !== 'fiscal' && activeTab !== 'collections') setActiveTab('pos');
-    if (activeTab === 'health' && companyIndustry === 'health' && !isClinicStaff) setActiveTab('pos');
+    if (((userRole === 'cajera' && !['doctor', 'collector'].includes(companyRole)) || companyRole === 'cashier') && activeTab !== 'pos' && activeTab !== 'fiscal' && activeTab !== 'collections') setActiveTabState('pos');
+    if (activeTab === 'health' && companyIndustry === 'health' && !isClinicStaff) setActiveTabState('pos');
   }, [userRole, companyRole, isCompanyAdmin, isClinicStaff, canUseClinicBilling, isManufacturingIndustry, companyIndustry, activeTab, isMakdCompany]);
-  const handleCompanySelect = (companyId: string) => {
+  const uid = currentUser?.uid || '';
+  const setActiveTab = (tab: NavigationTab) => {
+    const allowed = workspaceStartTab(companyIndustry, companyRole, selectedCompanyName, userRole, tab);
+    setActiveTabState(tab);
+    if (currentUser?.emailVerified && localStorage.getItem('nexoss_active_company_id') === activeCompanyId) {
+      rememberWorkspace(uid, activeCompanyId, allowed);
+    }
+  };
+  const activateWorkspace = useCallback((companyId: string, role: string, restoring = false) => {
     setIsGlobalAleOpen(false);
     setPendingAleReview(null);
     setInventoryAiAction(null);
     setActiveCompanyId(companyId);
-    setSelectedCompanyName(localStorage.getItem('nexoss_active_company_name') || 'Empresa');
-    setCompanyRole(localStorage.getItem('nexoss_active_company_role') || '');
-    setCompanyIndustry(localStorage.getItem('nexoss_active_company_industry') || 'other');
-    const companyName = localStorage.getItem('nexoss_active_company_name') || '';
-    setActiveTab(localStorage.getItem('nexoss_active_company_role') === 'collector' && !companyName.toLowerCase().includes('makd') ? 'collections' : localStorage.getItem('nexoss_active_company_industry') === 'health' ? 'health' : 'pos');
-  };
+    setCompanyRole(role);
+    const name = localStorage.getItem('nexoss_active_company_name') || 'Empresa';
+    const industry = localStorage.getItem('nexoss_active_company_industry') || 'other';
+    setSelectedCompanyName(name);
+    setCompanyIndustry(industry);
+    const resume = restoring ? readWorkspaceResume(uid) : null;
+    const tab = workspaceStartTab(industry, role, name, userRole, resume?.companyId === companyId ? resume.tab : undefined);
+    setActiveTabState(tab);
+    rememberWorkspace(uid, companyId, tab);
+  }, [uid, userRole]);
+  const handleCompanySelect = (companyId: string) =>
+    activateWorkspace(companyId, localStorage.getItem('nexoss_active_company_role') || '');
 
   return (
-    <CompanyWorkspaceGate user={currentUser} loading={isAuthLoading} onTenantSelected={(companyId, role) => {
-      setIsGlobalAleOpen(false);
-      setPendingAleReview(null);
-      setInventoryAiAction(null);
-      localStorage.setItem('nexoss_active_company_role', role);
-      setActiveCompanyId(companyId);
-      setCompanyRole(role);
-      setSelectedCompanyName(localStorage.getItem('nexoss_active_company_name') || 'Empresa');
-      setCompanyIndustry(localStorage.getItem('nexoss_active_company_industry') || 'other');
-      if (role === 'collector') setActiveTab('collections');
-    }} onLogout={logoutUserAction}>
+    <CompanyWorkspaceGate user={currentUser} loading={isAuthLoading} onTenantSelected={activateWorkspace} onLogout={logoutUserAction}>
     <div className="flex min-h-screen bg-slate-50 font-sans text-slate-900 selection:bg-indigo-500 selection:text-white">
       
       {/* High Density Slate-900 Sidebar */}
