@@ -5,8 +5,17 @@ import pg from 'pg';
 import express from 'express';
 import { commitPurchaseInvoice } from './commitPurchaseInvoice.ts';
 import { normalizePurchaseInvoiceDraft } from './purchaseInvoice.ts';
-import { registerPurchaseInvoiceRoutes } from '../routes/purchaseInvoiceRoutes.ts';
+import { purchaseConfirmationForCompany, registerPurchaseInvoiceRoutes } from '../routes/purchaseInvoiceRoutes.ts';
 import { tenantStorageContext } from '../multiempresa/companyAccess.ts';
+
+import { commitPurchaseInvoice as commitLegacyPurchaseInvoice } from './commitPurchaseInvoiceLegacy.ts';
+
+test('only the authorized Fitgurt company gets the corrected route', () => {
+  assert.equal(purchaseConfirmationForCompany('d20b38eb-6cea-4b5f-85f1-b89b084e3a44'), commitPurchaseInvoice);
+  assert.equal(purchaseConfirmationForCompany('2fcf8bfc-4bdb-4356-ad7b-2c6665f5542d'), commitLegacyPurchaseInvoice);
+  assert.equal(purchaseConfirmationForCompany('fitgurt'), commitLegacyPurchaseInvoice);
+  assert.equal(purchaseConfirmationForCompany(''), commitLegacyPurchaseInvoice);
+});
 
 const dbUrl=process.env.CONTROL_PLANE_TEST_DATABASE_URL;
 test('purchase confirmation uses exact versions and authoritative stock, once, without partial writes', {skip:!dbUrl}, async()=>{
