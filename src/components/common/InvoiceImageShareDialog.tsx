@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {supportsInvoiceFileShare} from '../../utils/invoiceShareImages';
 
-export type InvoiceImageShare = {files: File[]; message: string};
+export type InvoiceImageShare = {files: File[]; message: string; filesOnly?: boolean};
 
 export function InvoiceImageShareDialog({value, onClose}: {value:InvoiceImageShare; onClose:()=>void}) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -25,8 +25,10 @@ export function InvoiceImageShareDialog({value, onClose}: {value:InvoiceImageSha
     setNotice('');
     setBusy(true);
     try {
-      await navigator.share({files:value.files,text:message.trim()});
-      setNotice('Revisa en WhatsApp que estén las imágenes y el mensaje antes de enviar.');
+      // Some WhatsApp versions discard the file when both text and files are shared.
+      await navigator.share(value.filesOnly ? {files:value.files} : {files:value.files,text:message.trim()});
+      setNotice(value.filesOnly ? 'En WhatsApp, verifica que la imagen esté adjunta antes de enviar.'
+        : 'Revisa en WhatsApp que estén las imágenes y el mensaje antes de enviar.');
     } catch (error) {
       if (!(error instanceof Error && error.name === 'AbortError')) {
         setNotice('No se pudo abrir el panel de compartir. Descarga las imágenes y adjúntalas en WhatsApp.');
@@ -68,7 +70,9 @@ export function InvoiceImageShareDialog({value, onClose}: {value:InvoiceImageSha
             className="rounded border px-3 py-2">Abrir WhatsApp Web</a>}
         </div>
         <p className="mt-2 text-xs text-slate-600">{canShare
-          ? 'Elige WhatsApp y verifica el destinatario. Si el mensaje no aparece, usa «Copiar mensaje».'
+          ? value.filesOnly
+            ? 'Se adjunta la imagen. Si quieres agregar el mensaje, cópialo y pégalo como descripción en WhatsApp.'
+            : 'Elige WhatsApp y verifica el destinatario. Si el mensaje no aparece, usa «Copiar mensaje».'
           : 'Descarga las imágenes, adjúntalas en el chat correcto y pega el mensaje.'}</p>
         {notice && <p role="status" className="mt-2 text-sm">{notice}</p>}
     </dialog>
