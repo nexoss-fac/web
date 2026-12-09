@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { hasMakdCreditWorkspace } from './domain/makdCreditCompany';
 import { companyRoleDisplay } from './domain/companyRoleDisplay';
 import React, { useEffect, useState, lazy, Suspense } from 'react';
 import { Camera, Bot, ReceiptText, PackageSearch, ScanBarcode, ChevronUp, X } from 'lucide-react';
@@ -64,7 +65,7 @@ function AppContent() {
   // MAKD SHOP no utiliza el flujo de cobranza/supervisión de anaqueles.
   // La restricción es de presentación y navegación para esta empresa únicamente.
   const isMakdCompany = selectedCompanyName.toLowerCase().includes('makd');
-  const isMakdCreditCompany = companyIndustry === 'footwear' && /^makd[ -]+shop$/i.test(selectedCompanyName.trim());
+  const isMakdCreditCompany = hasMakdCreditWorkspace(activeCompanyId, companyIndustry);
   const canUseClinicBilling = companyIndustry === 'health' && (isCompanyAdmin || companyRole === 'cashier');
   const isClinicStaff = isCompanyAdmin || companyRole === 'doctor';
   // Producción y trazabilidad solo corresponden a empresas que transforman/fabrican productos.

@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { tenantStorageContext, type TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
 import { sendWebPushToRoles, sendWebPushToUsers } from '../notify/webPush.ts';
 import { registerCommercialCreditOverview } from './commercialCreditOverview.ts';
+import { MAKD_CREDIT_COMPANY_ID } from '../../src/domain/makdCreditCompany.ts';
 import { registerMakdCreditRoutes } from './makdCreditRoutes.ts';
 import { registerCollectionPaymentReceiptRoutes } from './collectionPaymentReceiptRoutes.ts';
 import { VAT_RETENTION_INSTALL_STATEMENTS } from '../collections/vatRetentionSql.ts';
@@ -185,7 +186,7 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
   const { getNeonSql, adminOnly, isActiveCollector } = deps;
   registerCommercialCreditOverview(app,getNeonSql);
   // Authorized pilot: use the immutable MAKD Shop tenant ID, not display name or storefront settings.
-  registerMakdCreditRoutes(app,{getNeonSql,companyId:()=> '2fcf8bfc-4bdb-4356-ad7b-2c6665f5542d'});
+  registerMakdCreditRoutes(app,{getNeonSql,companyId:()=>MAKD_CREDIT_COMPANY_ID});
   registerCollectionPaymentReceiptRoutes(app,{getNeonSql,adminOnly,ensureLedger:async sql=>{await ensureCollectionsSchema(sql);await ensureVatSchema(sql);}});
 
   // The invoice form remembers what the business confirmed, not a tax determination.
