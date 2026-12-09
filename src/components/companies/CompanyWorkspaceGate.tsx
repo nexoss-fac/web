@@ -1,5 +1,6 @@
+import { clearWorkspaceResume, readWorkspaceResume } from '../../domain/workspaceResume';
 import { STARTER_DENTAL_SERVICES } from '../../domain/dentalCatalog';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import { AlertCircle, Building2, LoaderCircle, LogOut, Plus, ShieldCheck } from 'lucide-react';
 
@@ -18,7 +19,7 @@ type EmailCompanyMatch = { id: string; legalName: string; tradeName: string; sta
 
 type Invitation = { id: string; companyId: string; companyName: string; role: string; expiresAt: string; email?: string };
 
-type Props = { user: FirebaseUser | null; loading: boolean; onTenantSelected: (id: string, role: string) => void; onLogout: () => Promise<void>; children: React.ReactNode };
+type Props = { user: FirebaseUser | null; loading: boolean; onTenantSelected: (id: string, role: string, restoreView?: boolean) => void; onLogout: () => Promise<void>; children: React.ReactNode };
 
 const headers = { 'Content-Type': 'application/json' };
 
@@ -98,16 +99,21 @@ export const CompanyWorkspaceGate: React.FC<Props> = ({ user, loading, onTenantS
   const [adminData, setAdminData] = useState<any>(null);
 
   const [tenantDatabaseEnvNames, setTenantDatabaseEnvNames] = useState<Record<string, string>>({});
+  const [companiesOwner, setCompaniesOwner] = useState<string | null>(null);
+  const [activeOwner, setActiveOwner] = useState<string | null>(null);
+  const attemptedResume = useRef<string | null>(null);
+  const uid = user?.uid || '';
 
 
 
-  const loadCompanies = useCallback(async (): Promise<Company[]> => {
+
+  const loadCompanies = useCallback(async (signal?: AbortSignal): Promise<Company[]> => {
 
     setBusy(true); setError('');
 
     try {
 
-      const response = await fetch('/api/platform/companies');
+      const response = await fetch('/api/platform/companies', { signal, cache: 'no-store' });
 
       const data = await response.json();
 
@@ -115,7 +121,9 @@ export const CompanyWorkspaceGate: React.FC<Props> = ({ user, loading, onTenantS
 
       const rows = Array.isArray(data.companies) ? data.companies as Company[] : [];
 
-      setCompanies(rows);
+      if (signal?.aborted) return [];
+      setCompaniesOwner(uid);
+      setCompanies(rows);
       setEmailMatches(Array.isArray(data.emailMatches) ? data.emailMatches as EmailCompanyMatch[] : []);
 
       setInvitations(Array.isArray(data.invitations) ? data.invitations as Invitation[] : []);
@@ -126,39 +134,73 @@ export const CompanyWorkspaceGate: React.FC<Props> = ({ user, loading, onTenantS
 
       return rows;
 
-    } catch (err) { setError(err instanceof Error ? err.message : 'Error de conexión.'); }
-
-    finally { setBusy(false); }
-
-    return [];
-
-  }, []);
-
-
-
-  useEffect(() => { if (user?.emailVerified) void loadCompanies(); }, [user, loadCompanies]);
+    } catch (err) {
+      if (!signal?.aborted) setError(err instanceof Error ? err.message : 'Error de conexión.');
+    } finally { if (!signal?.aborted) setBusy(false); }
+    return [];
+  }, [uid]);
 
   useEffect(() => {
-    const syncSelectedCompany = () => {
-      const selectedId = localStorage.getItem('nexoss_active_company_id') || '';
+    if (loading) return;
+    if (!user) {
+      attemptedResume.current = null;
+      clearWorkspaceResume();
+      return;
+    }
+    if (!user.emailVerified) return;
+    setCompanies([]);
+    setEmailMatches([]);
+    setInvitations([]);
+    setManagedInvitations([]);
+    setPlatformAdmin(false);
+    setActiveCompany(null);
+    setActiveOwner(null);
+    const controller = new AbortController();
+    void loadCompanies(controller.signal);
+    return () => controller.abort();
+  }, [uid, user?.emailVerified, loading, loadCompanies]);
+
+  useEffect(() => {
+    if (!uid || companiesOwner !== uid || !user?.emailVerified) return;
+    const validateSelectedCompany = (selectedId: string, restoring: boolean) => {
       const selected = companies.find((company) => company.id === selectedId);
       const subscription = selected?.subscription;
-      const subscriptionIsActive = Boolean(subscription
-        && ['active', 'trialing'].includes(subscription.status)
-        && Date.parse(subscription.currentPeriodEnd) > Date.now());
-      if (selected?.status === 'active' && subscriptionIsActive) {
-        setActiveCompany(selected);
-        persistActiveCompanyProfile(selected);
-        window.dispatchEvent(new Event('nexoss:company-profile-updated'));
-        setMode('list');
-      } else {
+      if (selected?.status !== 'active' || !subscription || !['active', 'trialing'].includes(subscription.status)
+          || !(Date.parse(subscription.currentPeriodEnd) > Date.now())) {
         setActiveCompany(null);
+        setActiveOwner(null);
+        return false;
       }
+      setActiveOwner(uid);
+      setActiveCompany(selected);
+      persistActiveCompanyProfile(selected);
+      window.dispatchEvent(new Event('nexoss:company-profile-updated'));
+      setMode('list');
+      if (restoring) {
+        localStorage.setItem('nexoss_active_company_id', selected.id);
+        window.dispatchEvent(new Event('nexoss:company-selected'));
+        onTenantSelected(selected.id, selected.role, true);
+      }
+      return true;
     };
-    syncSelectedCompany();
+    if (attemptedResume.current !== uid) {
+      attemptedResume.current = uid;
+      // An invitation links to a different workflow. Do not hide it with an automatic return.
+      if (!new URLSearchParams(window.location.search).has('invitation')) {
+        const resume = readWorkspaceResume(uid);
+        if (resume) {
+          if (!validateSelectedCompany(resume.companyId, true)) clearWorkspaceResume();
+        } else {
+          validateSelectedCompany(localStorage.getItem('nexoss_active_company_id') || '', true);
+        }
+      }
+    }
+    const syncSelectedCompany = () => {
+      validateSelectedCompany(localStorage.getItem('nexoss_active_company_id') || '', false);
+    };
     window.addEventListener('nexoss:company-selected', syncSelectedCompany);
     return () => window.removeEventListener('nexoss:company-selected', syncSelectedCompany);
-  }, [companies]);
+  }, [companies, companiesOwner, uid, user?.emailVerified, onTenantSelected]);
 
 
 
@@ -240,7 +282,9 @@ export const CompanyWorkspaceGate: React.FC<Props> = ({ user, loading, onTenantS
 
   if (!user.emailVerified) return <main className="min-h-screen grid place-items-center bg-slate-950 px-4 text-slate-100"><section className="max-w-lg rounded-2xl border border-slate-800 bg-slate-900 p-7"><h1 className="text-xl font-bold">Verifica tu correo</h1><p className="mt-3 text-sm text-slate-300">Firebase todavía no marca {user.email} como verificado. La identidad debe estar verificada antes de registrar empresas o aceptar invitaciones.</p><p className="mt-2 text-xs text-slate-400">En el emulador local, abre Firebase Emulator UI → Authentication → Users y utiliza el enlace de verificación generado.</p><div className="mt-5 grid gap-2 sm:grid-cols-2"><button onClick={() => void resendVerificationEmail().then(()=>setError('Enlace solicitado. Revisa Firebase Emulator UI.')).catch(()=>setError('No se pudo solicitar el enlace.'))} className="rounded-lg border border-slate-700 px-3 py-2 text-sm">Solicitar enlace</button><button onClick={() => void refreshCurrentFirebaseUser().then(()=>window.location.reload()).catch(()=>setError('No se pudo actualizar la sesión.'))} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-bold">Ya verifiqué · actualizar</button></div>{error && <p role="alert" className="mt-3 text-sm text-rose-300">{error}</p>}<button onClick={() => void onLogout()} className="mt-4 text-xs text-slate-400">Cerrar sesión</button></section></main>;
 
-  if (activeCompany?.status === 'active' && localStorage.getItem('nexoss_active_company_id') === activeCompany.id && mode === 'list') {
+  if (companiesOwner !== uid && !error) return <div role="status" className="min-h-screen grid place-items-center bg-slate-950 text-slate-300">Verificando acceso a tu empresa…</div>;
+
+  if (activeOwner === uid && companiesOwner === uid && activeCompany?.status === 'active' && localStorage.getItem('nexoss_active_company_id') === activeCompany.id && mode === 'list') {
     const isClinicDoctor = activeCompany.role === 'doctor' && resolveIndustryTemplate(activeCompany.industryTemplate, activeCompany.activity || '') === 'health';
     return <>{children}{isClinicDoctor && <DoctorProfessionalProfile
       key={user.uid + ':' + activeCompany.id} companyId={activeCompany.id}
@@ -301,6 +345,7 @@ export const CompanyWorkspaceGate: React.FC<Props> = ({ user, loading, onTenantS
 window.dispatchEvent(new Event('nexoss:company-selected'));
 
 onTenantSelected(company.id, company.role);
+    setActiveOwner(uid);
 
     setActiveCompany(company); setMode('list');
 
