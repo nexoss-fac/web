@@ -26,6 +26,7 @@ import { MakdLogo } from './MakdLogo';
 import { MacizoPreprintedInvoice } from './MacizoPreprintedInvoice';
 import { InvoiceImageShareDialog, type InvoiceImageShare } from './InvoiceImageShareDialog';
 import { renderSaleInvoiceImages } from '../../utils/saleInvoiceImage';
+import { renderThermalTicketImage } from '../../utils/thermalTicketImage';
 
 interface ReceiptModalProps {
   sale: Sale | null;
@@ -47,6 +48,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
   const sharingAllowed = Boolean(activeCompanyId && companyAtOpen === activeCompanyId);
   const [invoiceShare, setInvoiceShare] = useState<(InvoiceImageShare & {saleId: string}) | null>(null);
   const shareGeneration = useRef(0);
+  const thermalTicket = useRef<HTMLDivElement>(null);
   const [sharePreparing, setSharePreparing] = useState(false);
   const [shareError, setShareError] = useState('');
   const [activeView, setActiveView] = useState<'thermal' | 'digital' | 'macizo'>('thermal');
@@ -245,18 +247,21 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
   };
 
   const handleShareWhatsApp = async () => {
-    if (!sharingAllowed || sharePreparing) return;
+    if (!sharingAllowed || sharePreparing || (activeView === 'thermal' && isEditingDate)) return;
     const generation = ++shareGeneration.current;
     setSharePreparing(true);
     setShareError('');
     try {
-      const files = await renderSaleInvoiceImages(sale, {
+      const wantsTicket = activeView === 'thermal';
+      const paper = thermalTicket.current;
+      if (wantsTicket && !paper) throw new Error('No se encontró el ticket para compartir.');
+      const files = wantsTicket && paper ? await renderThermalTicketImage(paper, sale.numero_factura) : await renderSaleInvoiceImages(sale, {
         name: activeCompanyName, rif: companyRif, address: companyAddress, logo: companyLogo,
         variantLabel: isFootwear ? industry.variantLabel : undefined,
       });
       if (generation !== shareGeneration.current) return;
       setInvoiceShare({
-        files, saleId: sale.id,
+        files, saleId: sale.id, filesOnly: wantsTicket,
         message: `Hola, te compartimos la imagen de la factura N.º ${sale.numero_factura} de ${activeCompanyName}.`,
       });
     } catch (error) {
@@ -386,14 +391,14 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
         </div>
 
         {/* Modal Scrollable Body */}
-        <div id="nexoss-receipt-print-area" className="p-3 sm:p-5 bg-slate-100/60 overflow-y-auto max-h-[calc(85vh-180px)] flex justify-center print:p-0 print:bg-white print:max-h-none">
+        <div id="nexoss-receipt-print-area" className="p-3 sm:p-5 bg-slate-100/60 overflow-y-auto min-h-0 max-h-[calc(85vh-180px)] flex items-start justify-center print:p-0 print:bg-white print:max-h-none">
           
           {/* ======================================================== */}
           {/* VIEW 1: TICKET TÉRMICO (Realista con corte dentado y POS) */}
           {/* ======================================================== */}
           {activeView === 'thermal' && (
-            <div
-              className={`bg-stone-50 text-stone-900 font-mono text-[11px] leading-relaxed shadow-lg border border-stone-200/80 rounded-sm relative print-receipt-container transition-all mx-auto ${
+            <div ref={thermalTicket}
+              className={`w-full shrink-0 bg-stone-50 text-stone-900 font-mono text-[11px] leading-relaxed shadow-lg border border-stone-200/80 rounded-sm relative print-receipt-container transition-all mx-auto ${
                 thermalWidth === '58mm' ? 'max-w-[280px] p-3 text-[10px]' : 'max-w-[340px] sm:max-w-[360px] p-4 sm:p-5'
               }`}
             >
@@ -417,6 +422,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
                 <div className="mt-2.5 inline-block px-3 py-1 bg-stone-200/90 text-stone-900 border border-stone-300 rounded font-black text-xs tracking-wider">
                   FACTURA #{sale.numero_factura}
                 </div>
+                {sale.estado === 'anulada' && <p className="font-bold text-rose-800">FACTURA ANULADA</p>}
 
                 {/* Date with quick editor */}
                 <div className="mt-1.5 flex items-center justify-center gap-1.5 text-[10px] text-stone-600">
@@ -488,7 +494,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
                   <span className="text-stone-500 shrink-0">DIRECCIÓN:</span>
                   <span className="text-stone-900 text-right break-words">{sale.cliente_direccion || 'No indicada'}</span>
                 </div>
-                <div className="flex justify-between items-baseline gap-2">
+                <div data-ticket-internal className="flex justify-between items-baseline gap-2">
                   <span className="text-stone-500 shrink-0">CAJERO / TURNO:</span>
                   <span className="text-stone-900 font-semibold">{sale.usuario || 'Cajero Principal'}</span>
                 </div>
@@ -575,12 +581,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
                       <div className="min-w-0 pr-2">
                         <span className="font-bold text-stone-900">{p.cuenta}</span>
                         {p.referencia && (
-                          <span className="text-stone-500 text-[9.5px] ml-1">
+                          <span data-ticket-internal className="text-stone-500 text-[9.5px] ml-1">
                             (Ref: {p.referencia})
                           </span>
                         )}
                         {isCashea && (
-                          <span className="ml-1 text-[9px] font-black uppercase text-amber-800">
+                          <span data-ticket-internal className="ml-1 text-[9px] font-black uppercase text-amber-800">
                             [{p.estado_liquidacion === 'conciliado_en_banco' ? 'Liquidado' : 'Por Conciliar'}]
                           </span>
                         )}
@@ -594,7 +600,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
 
                 {/* Cashea summary if exists */}
                 {sale.total_cashea_pendiente_usd !== undefined && sale.total_cashea_pendiente_usd > 0 && (
-                  <div className="mt-2 pt-1.5 border-t border-stone-300 text-[10px] text-stone-700">
+                  <div data-ticket-internal className="mt-2 pt-1.5 border-t border-stone-300 text-[10px] text-stone-700">
                     <div className="flex justify-between">
                       <span>Caja Inmediata:</span>
                       <span className="font-bold">${(sale.total_positivo_inmediato_usd || 0).toFixed(2)}</span>
@@ -606,7 +612,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
                   </div>
                 )}
                 {!!sale.cashea_abonos?.length && (
-                  <div className="mt-2 pt-1.5 border-t border-stone-300 text-[9px] text-stone-700">
+                  <div data-ticket-internal className="mt-2 pt-1.5 border-t border-stone-300 text-[9px] text-stone-700">
                     <p className="font-black uppercase tracking-wide mb-1">Abonos Cashea registrados</p>
                     {sale.cashea_abonos.map((abono) => (
                       <div key={abono.id} className="flex justify-between gap-2 py-0.5">
@@ -837,11 +843,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
           <button
             type="button"
             onClick={() => void handleShareWhatsApp()}
-            disabled={!sharingAllowed || sharePreparing}
-            className="flex-1 min-w-[130px] py-2.5 sm:py-3 px-3 sm:px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition shadow-md shadow-emerald-600/20 whitespace-nowrap shrink-0"
+            disabled={!sharingAllowed || sharePreparing || (activeView === 'thermal' && isEditingDate)}
+            className="flex-1 min-w-[130px] py-2.5 sm:py-3 px-3 sm:px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition shadow-md shadow-emerald-600/20 text-center"
           >
             <Share2 className="w-4 h-4 shrink-0" />
-            <span>{sharePreparing ? 'Preparando imagen…' : 'Compartir por WhatsApp'}</span>
+            <span>{sharePreparing ? 'Preparando imagen…' : 'Compartir imagen por WhatsApp'}</span>
           </button>
 
           <button
