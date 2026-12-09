@@ -5,7 +5,9 @@ import { tenantStorageContext } from '../multiempresa/companyAccess.ts';
 import { logger } from '../logger.ts';
 import { compressFiscalPdfDataUrl } from '../fiscalPdfCompression.ts';
 
-export function registerPurchaseInvoiceRoutes(app: Express, adminOnly: RequestHandler): void {
+export function registerPurchaseInvoiceRoutes(
+  app: Express, adminOnly: RequestHandler, confirm = commitPurchaseInvoice,
+): void {
   app.post('/api/purchases/scan-invoice', adminOnly, async (req: Request, res: Response) => {
     try {
       const { documentBase64 } = req.body || {};
@@ -54,7 +56,7 @@ export function registerPurchaseInvoiceRoutes(app: Express, adminOnly: RequestHa
       if (!draft || !Array.isArray(mappings)) {
         return res.status(400).json({ success: false, error: 'Faltan la factura revisada y sus relaciones con el inventario.' });
       }
-      const result = await commitPurchaseInvoice({
+      const result = await confirm({
         draft,
         mappings,
         exchangeRate: Number(exchangeRate),
