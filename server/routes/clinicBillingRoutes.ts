@@ -144,13 +144,23 @@ export function registerClinicBillingRoutes(app: Express, deps: {getNeonSql:type
     const cents=clinicMinorUnits(req.body?.amount);
     const method=clinicPaymentMethods.find(m=>m===req.body?.method);
     if (!isUUID(id) || !isUUID(requestId) || !method || cents===null) return res.status(400).json({error:'Completa el monto y la forma de pago.'});
-    const [row]=await sql`WITH credited AS (
-      UPDATE health_billing_charges SET paid_cents=paid_cents+${cents}
-      WHERE company_id=${t.companyId} AND id=${id}::uuid AND billed_at IS NOT NULL AND total_cents-paid_cents>=${cents}
-      RETURNING id,paid_cents,total_cents
-    )
-    INSERT INTO health_billing_receipts (company_id,id,charge_id,amount_cents,method,registered_by)
-    SELECT ${t.companyId},${requestId}::uuid,id,${cents},${method},${t.uid} FROM credited RETURNING id`;
-    return row ? res.status(201).json({recorded:true}) : res.status(409).json({error:'El abono supera el saldo o la cuenta no está disponible. Actualiza la lista.'});
+    let recorded=false;
+    try {
+      const [row]=await sql`WITH credited AS (
+        UPDATE health_billing_charges SET paid_cents=paid_cents+${cents}
+        WHERE company_id=${t.companyId} AND id=${id}::uuid AND billed_at IS NOT NULL AND total_cents-paid_cents>=${cents}
+        RETURNING id
+      )
+      INSERT INTO health_billing_receipts (company_id,id,charge_id,amount_cents,method,registered_by)
+      SELECT ${t.companyId},${requestId}::uuid,id,${cents},${method},${t.uid} FROM credited RETURNING id`;
+      recorded=Boolean(row);
+    } catch(e) {
+      // A duplicate receipt causes the entire statement, including the credit, to roll back.
+      if ((e as {code?:string})?.code!=='23505') throw e;
+    }
+    if(recorded)return res.status(201).json({recorded:true});
+    const [prior]=await sql`SELECT id FROM health_billing_receipts WHERE company_id=${t.companyId} AND id=${requestId}::uuid
+      AND charge_id=${id}::uuid AND amount_cents=${cents} AND method=${method} AND registered_by=${t.uid}`;
+    return prior?res.json({recorded:true}):res.status(409).json({error:'El abono supera el saldo o la operación no coincide. Actualiza la lista.'});
   }));
 }
