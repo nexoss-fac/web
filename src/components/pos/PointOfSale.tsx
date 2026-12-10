@@ -78,6 +78,24 @@ export const PointOfSale: React.FC<{
   const isMacizoNatural = /macizo\s*natural/i.test(localStorage.getItem('nexoss_active_company_name') || '');
   const isFootwear = industryKey === 'footwear';
   const chooseSizeAfterScan = isFootwear && isMakdCompany;
+  const posLayoutRef = useRef<HTMLDivElement>(null);
+
+  // The app header is outside the scrolling main. Size the pinned invoice
+  // against that actual scrollport so its last controls stay reachable.
+  React.useLayoutEffect(() => {
+    if (!isMakdCompany) return;
+    const layout = posLayoutRef.current;
+    const scrollport = layout?.closest('main');
+    if (!layout || !scrollport) return;
+
+    const syncHeight = () => {
+      layout.style.setProperty('--pos-scrollport-height', `${scrollport.clientHeight}px`);
+    };
+    syncHeight();
+    const observer = new ResizeObserver(syncHeight);
+    observer.observe(scrollport);
+    return () => observer.disconnect();
+  }, [isMakdCompany]);
 
   // Search & Filter State
   const [searchQuery, setSearchQuery] = useState('');
@@ -746,7 +764,7 @@ export const PointOfSale: React.FC<{
   };
 
   return (
-    <div className="w-full min-w-0 max-w-none mx-0 space-y-4 px-2 sm:px-4 lg:px-5">
+    <div ref={posLayoutRef} className="w-full min-w-0 max-w-none mx-0 space-y-4 px-2 sm:px-4 lg:px-5">
       
       {/* Top Banner / Stats */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs">
@@ -1102,7 +1120,9 @@ export const PointOfSale: React.FC<{
         <div
           className={`${billingViewMode === 'fullscreen' && cart.length > 0
             ? 'fixed inset-0 z-[100] h-[100dvh] w-screen overflow-y-auto overscroll-contain bg-slate-50 p-2 sm:p-4 lg:p-6 rounded-none'
-            : 'space-y-4 transition-all duration-200'} ${
+            : `space-y-4 transition-all duration-200 ${isMakdCompany
+                ? 'lg:sticky lg:top-2 lg:self-start lg:min-w-0 lg:max-h-[calc(var(--pos-scrollport-height,100dvh)-2rem)] lg:overflow-y-auto lg:overscroll-y-contain'
+                : ''}`} ${
             mobileActiveView === 'catalog' && !(billingViewMode === 'fullscreen' && cart.length > 0) ? 'hidden lg:block' : 'block'
           } ${
             cart.length === 0
