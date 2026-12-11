@@ -306,6 +306,22 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
     : (['Preparación', 'Qué llevar', 'Seguimiento'] as const);
   const fieldClass = 'w-full rounded-lg border border-slate-300 px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700';
 
+  const patient = record?.patient;
+  const textValue = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+  const birthDate = textValue(patient?.birth_date).match(/^(\d{4})-(\d{2})-(\d{2})(?:$|T)/);
+  const patientDetails = patient ? [
+    ['N.º de historia', textValue(patient.patient_number)],
+    ['Cédula / documento', textValue(patient.national_id)],
+    ['Fecha de nacimiento', birthDate ? `${birthDate[3]}/${birthDate[2]}/${birthDate[1]}` : ''],
+    ['Edad', ageAtIssue(patient.birth_date, new Date())],
+    ['Género', textValue(patient.gender)],
+    ['Ocupación', textValue(patient.occupation)],
+    ['Teléfono', textValue(patient.phone)],
+    ['Correo', textValue(patient.email)],
+    ['Dirección', textValue(patient.address)],
+    ['Contacto de emergencia', textValue(patient.emergency_contact_name)],
+    ['Teléfono de emergencia', textValue(patient.emergency_contact_phone)],
+  ] : [];
   const filtered = patients.filter((patient) => `${patient.patient_number} ${patient.first_name} ${patient.last_name} ${patient.phone || ''}`.toLocaleLowerCase('es').includes(query.toLocaleLowerCase('es')));
   const openButtons: Array<{ kind: FormKind; label: string; icon: typeof Stethoscope }> = [
     { kind: 'appointment', label: 'Nueva cita', icon: CalendarDays }, { kind: 'consultation', label: 'Nueva consulta', icon: Stethoscope }, { kind: 'prescription', label: 'Nuevo récipe', icon: ClipboardPlus },
@@ -327,7 +343,19 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
     {section === 'patients' && <div className="grid gap-5 lg:grid-cols-[300px_1fr]">
       <aside className="rounded-xl border border-slate-200 bg-white p-4"><label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3"><Search className="h-4 w-4 text-slate-400" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Buscar paciente" className="w-full py-2 text-sm outline-none" /></label><div className="mt-3 max-h-[65vh] space-y-1 overflow-y-auto">{loading ? <p className="p-3 text-sm text-slate-500">Cargando pacientes…</p> : filtered.map((patient) => <button key={patient.id} onClick={() => void loadRecord(patient.id)} className={`w-full rounded-lg p-3 text-left ${selectedId === patient.id ? 'bg-teal-50 ring-1 ring-teal-300' : 'hover:bg-slate-50'}`}><strong className="block text-sm">{patient.last_name}, {patient.first_name}</strong><span className="text-xs text-slate-500">{patient.patient_number} · {patient.phone || 'Sin teléfono'}</span></button>)}</div></aside>
       <main className="min-w-0">{!record ? <div className="flex min-h-72 flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white text-center"><Users className="h-8 w-8 text-slate-400" /><h2 className="mt-3 font-semibold">{recordLoading ? 'Cargando expediente…' : 'Selecciona un paciente'}</h2><p className="mt-1 text-sm text-slate-500">{recordLoading ? 'Espera mientras abrimos el expediente.' : 'Abre un expediente o registra un paciente nuevo.'}</p></div> : <div className="space-y-6">
-        <section className="rounded-xl border border-slate-200 bg-white p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-2xl font-medium">{record.patient.first_name} {record.patient.last_name}</h2><p className="mt-1 text-sm text-slate-600">{record.patient.patient_number} · {record.patient.birth_date ? new Date(record.patient.birth_date).toLocaleDateString() : 'Fecha de nacimiento no indicada'} · {record.patient.phone || 'Sin teléfono'} · {record.patient.email || 'Sin correo'}</p></div><span className="rounded-full bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-800">Expediente clínico</span></div><div className="mt-4 rounded-lg border border-slate-200 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">Historia médica</h3><button type="button" onClick={() => openForm('clinicalHistory')} className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900">Completar historia médica</button></div><p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{record.patient.general_clinical_info || 'Sin información clínica general.'}</p>{record.patient.allergies && <p className="mt-2 text-sm text-amber-800"><strong>Alergias:</strong> {record.patient.allergies}</p>}{record.patient.current_medications && <p className="mt-2 whitespace-pre-wrap text-sm text-slate-700"><strong>Medicamentos actuales:</strong> {record.patient.current_medications}</p>}</div><div className="mt-4 flex flex-wrap gap-2">{openButtons.map(({ kind, label, icon: Icon }) => <button key={kind} onClick={() => openForm(kind)} className="rounded-lg bg-[#102b4c] px-3.5 py-2.5 text-sm font-semibold text-white"><Icon className="mr-1.5 inline h-4 w-4" />{label}</button>)}</div></section>
+        <section className="rounded-xl border border-slate-200 bg-white p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-2xl font-medium">{record.patient.first_name} {record.patient.last_name}</h2></div><span className="rounded-full bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-800">Expediente clínico</span></div>
+        <section aria-label="Datos del paciente" className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-4">
+          <h3 className="text-sm font-semibold">Datos del paciente</h3>
+          <dl className="mt-3 grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
+            {patientDetails.map(([label, value]) => (
+              <div key={label} className="min-w-0">
+                <dt className="text-xs font-medium text-slate-600">{label}</dt>
+                <dd className="break-words whitespace-pre-wrap text-sm text-slate-900">{value || 'No registrado'}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+        <div className="mt-4 rounded-lg border border-slate-200 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">Historia médica</h3><button type="button" onClick={() => openForm('clinicalHistory')} className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900">Completar historia médica</button></div><p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{record.patient.general_clinical_info || 'Sin información clínica general.'}</p>{record.patient.allergies && <p className="mt-2 text-sm text-amber-800"><strong>Alergias:</strong> {record.patient.allergies}</p>}{record.patient.current_medications && <p className="mt-2 whitespace-pre-wrap text-sm text-slate-700"><strong>Medicamentos actuales:</strong> {record.patient.current_medications}</p>}</div><div className="mt-4 flex flex-wrap gap-2">{openButtons.map(({ kind, label, icon: Icon }) => <button key={kind} onClick={() => openForm(kind)} className="rounded-lg bg-[#102b4c] px-3.5 py-2.5 text-sm font-semibold text-white"><Icon className="mr-1.5 inline h-4 w-4" />{label}</button>)}</div></section>
         {companyId && record.patient.id === selectedId && !dentalCatalog && (isDoctor || canManagePayments) && <ClinicQuoteEditor key={companyId + '/' + selectedId} companyId={companyId} patient={{id:selectedId,name:[record.patient.first_name,record.patient.last_name].filter(Boolean).join(' ')}} services={activeDentalServices.map(s=>s.name)} />}
         {companyId && record.patient.id === selectedId && <DentalStudiesPanel medical companyId={companyId} patientId={selectedId} visits={record.consultations} />}
         {dentalCatalog && companyId && record.patient.id === selectedId && <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
