@@ -342,7 +342,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
             title="Leer una factura de proveedor, revisar sus renglones y registrar la entrada de inventario"
           >
             <UploadCloud className="w-4 h-4" />
-            <span>Leer factura de compra</span>
+            <span>Escanear factura de compra</span>
           </button>
           <button
             id="new-product-btn"
