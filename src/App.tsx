@@ -195,8 +195,8 @@ function AppContent() {
         </main>
 
         {/* ALE · centro de herramientas inteligentes */}
-        {!(companyIndustry === 'health' && !isCompanyAdmin) && <div className="fixed right-5 bottom-24 lg:bottom-7 z-[80] flex flex-col items-end gap-3">
-          {isAleMenuOpen && <section role="menu" aria-label="Herramientas de ALE" className="w-[min(21rem,calc(100vw-2rem))] rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl shadow-slate-900/20">
+        {!(companyIndustry === 'health' && !isCompanyAdmin) && <div className="pointer-events-none fixed inset-x-0 bottom-24 z-[80] flex min-w-0 flex-col items-end gap-3 pl-[calc(1rem+env(safe-area-inset-left,0px))] pr-[calc(1rem+env(safe-area-inset-right,0px))] lg:inset-x-auto lg:right-5 lg:bottom-7 lg:w-[21rem] lg:p-0">
+          {isAleMenuOpen && <section role="menu" aria-label="Herramientas de ALE" className="pointer-events-auto w-full max-w-[21rem] rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl shadow-slate-900/20">
             <div className="flex items-center justify-between px-1 pb-2">
               <div>
                 <p className="text-sm font-extrabold text-slate-900">¿Qué necesitas hacer?</p>
@@ -232,10 +232,10 @@ function AppContent() {
             aria-label={isAleMenuOpen ? 'Cerrar menú de ALE' : 'Abrir menú de ALE'}
             aria-expanded={isAleMenuOpen}
             title="Elegir herramienta de ALE"
-            className="group relative flex flex-col items-center gap-1.5 rounded-full border-0 bg-transparent p-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-4"
+            className="pointer-events-auto group relative flex flex-col items-center gap-1.5 rounded-full border-0 bg-transparent p-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-4"
           >
             <span className="absolute inset-0 rounded-full bg-cyan-400/15 blur-xl scale-125 group-hover:bg-cyan-300/25 transition-colors" />
-            {isAleMenuOpen ? <span className="relative flex h-14 w-14 items-center justify-center rounded-full bg-slate-900 text-white shadow-lg ring-2 ring-cyan-300"><X className="h-6 w-6" /></span> : <AleAvatar size="md" className="transition-transform duration-300 group-hover:scale-110 group-hover:-translate-y-1" />}
+            {isAleMenuOpen ? <span className="relative flex h-14 w-14 items-center justify-center rounded-full bg-slate-900 text-white shadow-lg ring-2 ring-cyan-300"><X className="h-6 w-6" /></span> : <AleAvatar size="md" className="transition-transform duration-300 motion-safe:lg:group-hover:scale-110 motion-safe:lg:group-hover:-translate-y-1" />}
             <span className="relative text-[10px] font-extrabold tracking-[0.18em] text-slate-700 drop-shadow-sm">ALE</span>
             {!isAleMenuOpen && <span className="absolute top-0 right-0 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-white" />}
           </button>
