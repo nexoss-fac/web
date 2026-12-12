@@ -36,9 +36,15 @@ export function planCasheaQuota(mov: Row, sale: Row, evidence: QuotaEvidence, ac
     return reject('La referencia, fecha o monto en Bs del extracto no coincide con el movimiento importado.');
   if (!Number.isFinite(detail.rate) || detail.rate <= 0)
     return reject('La liquidación no conserva una tasa histórica válida.');
-  if (sale.estado === 'anulada' || !Array.isArray(sale.pagos) || !validDay(day(sale.fecha instanceof Date ? sale.fecha.toISOString() : sale.fecha))
-    || day(sale.fecha instanceof Date ? sale.fecha.toISOString() : sale.fecha) > evidence.date)
-    return reject('La fecha o el estado de la venta requiere revisión.');
+  if (sale.estado === 'anulada')
+    return reject('La factura está anulada. Verifica qué factura vigente corresponde a la orden de Cashea.');
+  if (!Array.isArray(sale.pagos))
+    return reject('La factura no tiene un historial de pagos válido. No se aplicó la cuota.');
+  const saleDate = day(sale.fecha instanceof Date && Number.isFinite(sale.fecha.getTime()) ? sale.fecha.toISOString() : sale.fecha);
+  if (!validDay(saleDate))
+    return reject('La factura no tiene una fecha válida. No se aplicó la cuota.');
+  if (saleDate > evidence.date)
+    return reject('La factura es posterior al depósito. Verifica el vínculo con la orden de Cashea.');
   const payments = sale.pagos as SalePayment[];
   const financed = payments.filter(p => isCasheaPayment(p?.cuenta));
   if (financed.length !== 1) return reject('La factura no tiene un único pago Cashea identificable. Revisa la orden.');

@@ -34,6 +34,17 @@ test('applies US$5 of US$27 without settling or changing immediate payment', () 
   assert.equal(result.entry.tasa_cambio,900.022);
 });
 
+test('explains why an otherwise matching historical deposit remains pending', () => {
+  for (const [record, reason] of [
+    [{ ...sale, estado: 'anulada' }, /factura está anulada/],
+    [{ ...sale, pagos: null }, /historial de pagos válido/],
+    [{ ...sale, fecha: new Date(NaN) }, /fecha válida/],
+    [{ ...sale, fecha: '2026-11-11' }, /posterior al depósito/],
+  ] as const) {
+    assert.throws(() => planCasheaQuota(mov, record, evidence, 'actor-test'), reason);
+  }
+});
+
 test('closes only at zero and retains earlier quota history and immediate payment', () => {
   const prior = planCasheaQuota(mov, sale, evidence, 'actor-test');
   const final = planCasheaQuota({...mov,id:'bank-2',referencia:'00766',notas:notes({cuota:'2,3', montoAsignado:22})},

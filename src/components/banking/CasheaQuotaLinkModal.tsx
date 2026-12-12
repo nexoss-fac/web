@@ -20,7 +20,7 @@ export function CasheaQuotaLinkModal({ movement, companyId, sales, onClose, onSa
   const [busy, setBusy] = useState(false);
 
   const run = async () => {
-    if (!sale || busy) return;
+    if (!sale || sale.estado === 'anulada' || busy) return;
     const applying = !!preview;
     setBusy(true);
     setError('');
@@ -50,7 +50,12 @@ export function CasheaQuotaLinkModal({ movement, companyId, sales, onClose, onSa
       <h2 className="text-lg font-bold text-slate-900">Vincular cuota existente</h2>
       <p className="text-sm text-slate-600">Se usa el ingreso que ya está en NEXOSS. No se crea otro movimiento.</p>
       <p className="rounded-lg bg-slate-100 p-2 text-sm">Factura del reporte: <strong>{detail?.factura}</strong> · Cuota: {detail?.cuota}</p>
-      {!sale ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">No hay una coincidencia única. Revisa la orden en Cashea. Este movimiento queda pendiente.</p>
+      {!sale ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+        {matches.length > 1 ? 'Hay más de una factura con ese número. Verifica la orden en Cashea.' : 'No se encontró ese número de factura en NEXOSS. Verifica la orden en Cashea.'} El movimiento queda pendiente.
+      </p>
+        : sale.estado === 'anulada' ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+          La factura <strong>{sale.numero_factura}</strong> está anulada. Verifica qué factura vigente corresponde a la orden de Cashea. El movimiento queda pendiente.
+        </p>
         : <form className="space-y-3" onSubmit={e => { e.preventDefault(); void run(); }}>
           <p className="text-sm">Factura en NEXOSS: <strong>{sale.numero_factura}</strong> ({String(sale.fecha || '').slice(0,10)}) · {sale.cliente_nombre}</p>
           <fieldset disabled={busy || !!preview} className="space-y-2 text-sm">
