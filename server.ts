@@ -15,6 +15,8 @@ import path from 'path';
 import fs from 'fs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { addMoney, subtractMoney } from './server/money.ts';
+import { hasMakdCreditWorkspace } from './src/domain/makdCreditCompany.ts';
+import { registerCasheaQuotaRoutes } from './server/routes/casheaQuotaRoutes.ts';
 import { registerSalesRoutes } from './server/routes/salesRoutes.ts';
 import { registerPublicStorefrontRoutes } from './server/routes/publicStorefrontRoutes.ts';
 import { registerCollectionsRoutes } from './server/routes/collectionsRoutes.ts';
@@ -3054,6 +3056,11 @@ async function startServer() {
   });
 
   // 9. Bank Reconciliations API (Conciliación Bancaria con Neon)
+  registerCasheaQuotaRoutes(app, adminOnly);
+  const isCasheaQuotaPilot = () => {
+    const tenant = tenantStorageContext.getStore();
+    return !!tenant && hasMakdCreditWorkspace(tenant.companyId, tenant.industryTemplate);
+  };
   app.get('/api/bank-reconciliations', async (req, res) => {
     const sql = getNeonSql();
     if (!sql) {
@@ -3071,12 +3078,13 @@ async function startServer() {
   app.post('/api/bank-reconciliations', async (req, res) => {
     const sql = getNeonSql();
     const item = req.body;
+    if (item?.vinculado_tipo === 'cuota_cashea') return res.status(409).json({ saved: false, error: 'Usa Vincular cuota existente.' });
     if (!sql) {
       return res.json({ saved: false, message: 'DATABASE_URL no configurada' });
     }
     try {
       await initDatabaseSchema();
-      await sql`
+      const saved = await sql`
         INSERT INTO bank_reconciliations (
           id, fecha, banco, tipo, referencia, descripcion,
           monto_bs, monto_usd, estado_conciliacion, vinculado_tipo, vinculado_id, notas
@@ -3089,8 +3097,12 @@ async function startServer() {
           estado_conciliacion = EXCLUDED.estado_conciliacion,
           vinculado_tipo = EXCLUDED.vinculado_tipo,
           vinculado_id = EXCLUDED.vinculado_id,
-          notas = EXCLUDED.notas;
+          notas = EXCLUDED.notas
+        WHERE bank_reconciliations.vinculado_tipo IS DISTINCT FROM 'cuota_cashea'
+          AND (NOT ${isCasheaQuotaPilot()} OR left(COALESCE(bank_reconciliations.notas, ''), 17) <> 'CASHEA_EXCEL_ROW:')
+        RETURNING id;
       `;
+      if (!saved.length) return res.status(409).json({ saved: false, error: 'El movimiento de Cashea ya está registrado.' });
       res.json({ saved: true, id: item.id });
     } catch (err: unknown) {
       res.status(500).json({ saved: false, error: String(err) });
@@ -3101,19 +3113,23 @@ async function startServer() {
     const sql = getNeonSql();
     const { id } = req.params;
     const { estado_conciliacion, notas, vinculado_tipo, vinculado_id } = req.body;
+    if (vinculado_tipo === 'cuota_cashea') return res.status(409).json({ updated: false, error: 'Usa Vincular cuota existente.' });
     if (!sql) {
       return res.json({ updated: false, message: 'DATABASE_URL no configurada' });
     }
     try {
-      await sql`
+      const updated = await sql`
         UPDATE bank_reconciliations
         SET 
-          estado_conciliacion = COALESCE(${estado_conciliacion}, estado_conciliacion),
-          notas = COALESCE(${notas}, notas),
-          vinculado_tipo = COALESCE(${vinculado_tipo}, vinculado_tipo),
-          vinculado_id = COALESCE(${vinculado_id}, vinculado_id)
-        WHERE id = ${id};
+          estado_conciliacion = COALESCE(${estado_conciliacion ?? null}, estado_conciliacion),
+          notas = COALESCE(${notas ?? null}, notas),
+          vinculado_tipo = COALESCE(${vinculado_tipo ?? null}, vinculado_tipo),
+          vinculado_id = COALESCE(${vinculado_id ?? null}, vinculado_id)
+        WHERE id = ${id} AND vinculado_tipo IS DISTINCT FROM 'cuota_cashea'
+          AND (NOT ${isCasheaQuotaPilot()} OR left(COALESCE(bank_reconciliations.notas, ''), 17) <> 'CASHEA_EXCEL_ROW:')
+        RETURNING id;
       `;
+      if (!updated.length) return res.status(409).json({ updated: false, error: 'No se puede editar ese movimiento desde la conciliación general.' });
       res.json({ updated: true });
     } catch (err: unknown) {
       res.status(500).json({ updated: false, error: String(err) });

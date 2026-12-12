@@ -127,6 +127,10 @@ export interface SalePayment {
 }
 
 export interface CasheaAbono {
+  movimiento_bancario_id?: string;
+  pago_cashea_id?: string;
+  verificado_por?: string;
+  verificado_en?: string;
   id: string;
   fecha: string;
   referencia: string;
@@ -292,7 +296,7 @@ export interface BankMovement {
   monto_bs: number;
   monto_usd?: number;
   estado_conciliacion: 'conciliado' | 'pendiente' | 'discrepancia';
-  vinculado_tipo?: 'venta' | 'gasto' | 'transferencia' | 'otro';
+  vinculado_tipo?: 'venta' | 'gasto' | 'transferencia' | 'otro' | 'cuota_cashea';
   vinculado_id?: string;
   notas?: string;
   cashea?: {

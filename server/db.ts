@@ -990,13 +990,13 @@ export async function insertSale(sale: any): Promise<boolean> {
       ${sale.estado_cashea || 'sin_cashea'}
     )
     ON CONFLICT (id) DO UPDATE SET
-      pagos = EXCLUDED.pagos,
+      pagos = CASE WHEN jsonb_path_exists(COALESCE(sales_transactions.cashea_abonos,'[]'::jsonb), '$[*].movimiento_bancario_id') THEN sales_transactions.pagos ELSE EXCLUDED.pagos END,
       cliente_direccion = EXCLUDED.cliente_direccion,
       orden_entrega = EXCLUDED.orden_entrega,
       condicion_pago = EXCLUDED.condicion_pago,
-      total_positivo_inmediato_usd = EXCLUDED.total_positivo_inmediato_usd,
-      total_cashea_pendiente_usd = EXCLUDED.total_cashea_pendiente_usd,
-      estado_cashea = EXCLUDED.estado_cashea,
+      total_positivo_inmediato_usd = CASE WHEN jsonb_path_exists(COALESCE(sales_transactions.cashea_abonos,'[]'::jsonb), '$[*].movimiento_bancario_id') THEN sales_transactions.total_positivo_inmediato_usd ELSE EXCLUDED.total_positivo_inmediato_usd END,
+      total_cashea_pendiente_usd = CASE WHEN jsonb_path_exists(COALESCE(sales_transactions.cashea_abonos,'[]'::jsonb), '$[*].movimiento_bancario_id') THEN sales_transactions.total_cashea_pendiente_usd ELSE EXCLUDED.total_cashea_pendiente_usd END,
+      estado_cashea = CASE WHEN jsonb_path_exists(COALESCE(sales_transactions.cashea_abonos,'[]'::jsonb), '$[*].movimiento_bancario_id') THEN sales_transactions.estado_cashea ELSE EXCLUDED.estado_cashea END,
       estado = EXCLUDED.estado,
       fecha = EXCLUDED.fecha,
       notas = EXCLUDED.notas;
@@ -1122,14 +1122,13 @@ export async function updateSale(id: string, updates: Record<string, any>): Prom
     // Bases creadas antes de esta columna no la tienen: sin ella el abono fallaba en silencio.
     await sql`ALTER TABLE sales_transactions ADD COLUMN IF NOT EXISTS cashea_abonos JSONB DEFAULT '[]'::jsonb`;
   }
-  for (const key of keys) {
-    const val = typeof updates[key] === 'object' && updates[key] !== null
-      ? JSON.stringify(updates[key])
-      : updates[key];
-    const updated = await (sql as any).query(`UPDATE sales_transactions SET ${key} = $1 WHERE id = $2 RETURNING id`, [val, id]);
-    if (!updated?.length) return false;
-  }
-  return true;
+  const reconcileFields = ['pagos', 'total_positivo_inmediato_usd', 'total_cashea_pendiente_usd', 'estado_cashea', 'cashea_abonos'];
+  const touchesReconciliation = keys.some(key => reconcileFields.includes(key));
+  const fields = keys.map((key, index) => `${key} = $${index + 2}`).join(', ');
+  const values = keys.map(key => typeof updates[key] === 'object' && updates[key] !== null ? JSON.stringify(updates[key]) : updates[key]);
+  const guard = touchesReconciliation ? `AND NOT jsonb_path_exists(COALESCE(cashea_abonos,'[]'::jsonb), '$[*].movimiento_bancario_id')` : '';
+  const updated = await sql.query(`UPDATE sales_transactions SET ${fields} WHERE id = $1 ${guard} RETURNING id`, [id, ...values]);
+  return updated.length > 0;
 }
 
 // Anular una venta con error: no se borra (se conserva el historial), se

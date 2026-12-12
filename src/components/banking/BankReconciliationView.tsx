@@ -19,11 +19,15 @@ import {
 } from 'lucide-react';
 import { BdvFileImportModal } from './BdvFileImportModal';
 import { GoogleSheetsSyncModal } from '../common/GoogleSheetsSyncModal';
+import { casheaDetails, canLinkCasheaRow, CASHEA_EXCEL_PREFIX, CASHEA_QUOTA_LINK, invoiceKey } from '../../domain/casheaExistingMovement';
+import { CasheaQuotaLinkModal } from './CasheaQuotaLinkModal';
 import { CasheaExcelImportModal } from './CasheaExcelImportModal';
 
-export const BankReconciliationView: React.FC = () => {
+export const BankReconciliationView: React.FC<{canLinkQuota?: boolean; quotaPilot?: boolean}> = ({canLinkQuota = false, quotaPilot = false}) => {
   const {
     bankMovements,
+    activeCompanyId,
+    forceSync,
     addBankMovement,
     updateBankMovement,
     sales,
@@ -39,6 +43,8 @@ export const BankReconciliationView: React.FC = () => {
   const [isBdvModalOpen, setIsBdvModalOpen] = useState(false);
   const [isSheetsModalOpen, setIsSheetsModalOpen] = useState(false);
   const [isCasheaExcelModalOpen, setIsCasheaExcelModalOpen] = useState(false);
+  const [quotaTarget, setQuotaTarget] = useState<BankMovement | null>(null);
+  const [quotaNotice, setQuotaNotice] = useState('');
 
   // Cashea Reconciliation Target State
   const [casheaReconcileTarget, setCasheaReconcileTarget] = useState<{
@@ -119,6 +125,7 @@ export const BankReconciliationView: React.FC = () => {
       montoUsd: number;
       montoBs: number;
       montoExcelConciliadoUsd: number;
+      tieneFilaImportada: boolean;
       estado: string;
       referencia?: string;
     }> = [];
@@ -133,15 +140,17 @@ export const BankReconciliationView: React.FC = () => {
       montoUsd: number;
       montoBs: number;
       montoExcelConciliadoUsd: number;
+      tieneFilaImportada: boolean;
       estado: string;
       referencia?: string;
       bancoReceptor?: string;
     }> = [];
 
-    sales.forEach((s) => {
+    const importedInvoices = new Set(bankMovements.map(m => invoiceKey(casheaDetails(m.notas)?.factura)).filter(Boolean));
+    sales.filter(s => !quotaPilot || s.estado !== 'anulada').forEach((s) => {
       s.pagos.forEach((p) => {
         if ((p.cuenta || '').toLowerCase().includes('cashea')) {
-          const excelAssignedUsd = bankMovements
+          const legacyAssigned = () => bankMovements
             .filter((m) => m.vinculado_id === s.id && (m.notas || '').startsWith('CASHEA_EXCEL_ROW:'))
             .reduce((sum, m) => {
               try {
@@ -150,7 +159,15 @@ export const BankReconciliationView: React.FC = () => {
                 return sum + Number(details.montoAsignado || details.montoUSD || 0);
               } catch { return sum; }
             }, 0);
-          const restanteUsd = Math.max(0, p.monto_equivalente_usd - excelAssignedUsd);
+          const casheaPaymentCount = s.pagos.filter(pay => /\bcashea\b/i.test(pay.cuenta || '')).length;
+          const history = s.cashea_abonos || [];
+          const excelAssignedUsd = !quotaPilot ? legacyAssigned() : casheaPaymentCount === 1
+            ? history.reduce((sum, entry) => sum + (Number(entry.monto_aplicado_usd) || 0), 0) : 0;
+          const invoice = invoiceKey(s.numero_factura);
+          const tieneFilaImportada = quotaPilot && !!invoice && importedInvoices.has(invoice);
+          const restanteUsd = Math.max(0, quotaPilot && casheaPaymentCount === 1 && (Number(s.total_cashea_pendiente_usd) > 0 || s.estado_cashea === 'conciliado_total')
+            ? Number(s.total_cashea_pendiente_usd || 0)
+            : p.monto_equivalente_usd - excelAssignedUsd);
           const item = {
             saleId: s.id,
             factura: s.numero_factura,
@@ -161,6 +178,7 @@ export const BankReconciliationView: React.FC = () => {
             montoUsd: p.estado_liquidacion === 'conciliado_en_banco' ? p.monto_equivalente_usd : (restanteUsd <= 0.005 ? Math.min(p.monto_equivalente_usd, excelAssignedUsd) : restanteUsd),
             montoBs: (p.estado_liquidacion === 'conciliado_en_banco' ? p.monto_equivalente_usd : (restanteUsd <= 0.005 ? Math.min(p.monto_equivalente_usd, excelAssignedUsd) : restanteUsd)) * exchangeRate,
             montoExcelConciliadoUsd: excelAssignedUsd,
+            tieneFilaImportada,
             estado: p.estado_liquidacion || 'pendiente_banco',
             referencia: p.referencia,
             bancoReceptor: p.cuenta_banco_liquidacion || (excelAssignedUsd > 0 ? 'Importado desde Excel Cashea' : undefined),
@@ -175,7 +193,7 @@ export const BankReconciliationView: React.FC = () => {
     });
 
     return { pending, conciliados };
-  }, [sales, exchangeRate, bankMovements]);
+  }, [sales, exchangeRate, bankMovements, quotaPilot]);
 
   const totalCasheaPendingUsd = useMemo(() => {
     return casheaItems.pending.reduce((sum, item) => sum + item.montoUsd, 0);
@@ -184,6 +202,11 @@ export const BankReconciliationView: React.FC = () => {
   const handleConfirmCasheaReconciliation = (e: React.FormEvent) => {
     e.preventDefault();
     if (!casheaReconcileTarget) return;
+    if (quotaPilot && casheaItems.pending.some(item => item.saleId === casheaReconcileTarget.saleId && (item.tieneFilaImportada || item.montoExcelConciliadoUsd > 0.005))) {
+      setCasheaReconcileTarget(null);
+      setQuotaNotice('Usa el movimiento importado para no duplicar el ingreso.');
+      return;
+    }
 
     reconcileCasheaPayment(
       casheaReconcileTarget.saleId,
@@ -200,7 +223,7 @@ export const BankReconciliationView: React.FC = () => {
   const handleAutoReconcile = () => {
     let reconciledCount = 0;
     bankMovements.forEach((mov) => {
-      if (mov.estado_conciliacion === 'pendiente') {
+      if (mov.estado_conciliacion === 'pendiente' && (!quotaPilot || (!mov.notas?.startsWith(CASHEA_EXCEL_PREFIX) && /\S/.test(mov.referencia)))) {
         // Find matching sale by reference
         const matchingSale = sales.find((s) =>
           s.pagos.some((p) => p.referencia && p.referencia.trim() === mov.referencia.trim())
@@ -270,6 +293,11 @@ export const BankReconciliationView: React.FC = () => {
 
   return (
     <div className="space-y-6 pb-12">
+      {quotaNotice && <p role="status" className="mb-3 rounded-lg bg-blue-50 p-3 text-sm text-blue-900">{quotaNotice}</p>}
+      {quotaTarget && <CasheaQuotaLinkModal movement={quotaTarget} companyId={activeCompanyId} sales={sales}
+        onClose={() => setQuotaTarget(null)}
+        onSaved={message => { setQuotaTarget(null); setQuotaNotice(message); void forceSync(); }} />}
+
       {/* Header */}
       <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-center space-x-3">
@@ -543,8 +571,8 @@ export const BankReconciliationView: React.FC = () => {
                             <td className="py-3 px-4 text-center whitespace-nowrap">
                               <button
                                 type="button"
-                                disabled={item.montoExcelConciliadoUsd > 0.005}
-                                title={item.montoExcelConciliadoUsd > 0.005 ? 'Esta factura ya tiene cuotas registradas desde Excel. Importa las cuotas restantes para evitar duplicar el abono.' : 'Conciliar manualmente'}
+                                disabled={item.montoExcelConciliadoUsd > 0.005 || item.tieneFilaImportada}
+                                title={item.tieneFilaImportada || item.montoExcelConciliadoUsd > 0.005 ? 'Usa la cuota en Movimientos de Cuentas Bancarias para no duplicar el ingreso.' : 'Conciliar manualmente'}
                                 onClick={() => {
                                   setCasheaReconcileTarget({
                                     saleId: item.saleId,
@@ -558,7 +586,7 @@ export const BankReconciliationView: React.FC = () => {
                                 }}
                                 className="px-3 py-1 bg-amber-500 hover:bg-amber-600 disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-lg text-[11px] font-bold shadow-2xs transition cursor-pointer"
                               >
-                                {item.montoExcelConciliadoUsd > 0.005 ? 'Continuar por Excel' : 'Conciliar en Banco'}
+                                {item.tieneFilaImportada || item.montoExcelConciliadoUsd > 0.005 ? 'Revisar movimientos' : 'Conciliar en Banco'}
                               </button>
                             </td>
                           </tr>
@@ -795,7 +823,14 @@ export const BankReconciliationView: React.FC = () => {
                             </span>
                           </td>
                           <td className="py-3 px-4 text-center whitespace-nowrap">
-                            <button
+                            {mov.vinculado_tipo === CASHEA_QUOTA_LINK ? <span className="text-xs text-emerald-700">Cuota vinculada</span>
+                              : canLinkQuota && canLinkCasheaRow(mov) ? <button type="button"
+                                  onClick={() => { setQuotaNotice(''); setQuotaTarget(mov); }}
+                                  className="rounded bg-blue-50 px-2 py-1 text-xs font-semibold text-blue-800">
+                                  Vincular cuota existente
+                                </button>
+                              : quotaPilot && mov.notas?.startsWith(CASHEA_EXCEL_PREFIX) ? <span className="text-xs text-slate-500">{isConciliado ? 'Registrado' : 'Revisar orden'}</span>
+                              : <button
                               onClick={() => {
                                 const nextState = isConciliado ? 'pendiente' : 'conciliado';
                                 updateBankMovement(mov.id, {
@@ -810,7 +845,7 @@ export const BankReconciliationView: React.FC = () => {
                               }`}
                             >
                               {isConciliado ? 'Desmarcar' : 'Validar'}
-                            </button>
+                            </button>}
                           </td>
                         </tr>
                       );
@@ -1072,6 +1107,7 @@ export const BankReconciliationView: React.FC = () => {
         exchangeRate={exchangeRate}
         importBankMovements={importBankMovements}
         applyCasheaExcelAbonos={applyCasheaExcelAbonos}
+        quotaPilot={quotaPilot}
       />
 
       {/* Google Sheets Sync Modal */}
