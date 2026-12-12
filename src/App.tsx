@@ -183,7 +183,7 @@ function AppContent() {
                     {activeTab === 'reports' && <SalesReports />}
             {activeTab === 'cash' && <CashClosure />}
             {activeTab === 'expenses' && <ExpensesManager isManufacturingIndustry={isManufacturingIndustry} />}
-            {activeTab === 'conciliacion' && <BankReconciliationView />}
+            {activeTab === 'conciliacion' && <BankReconciliationView key={activeCompanyId} quotaPilot={isMakdCreditCompany} canLinkQuota={isMakdCreditCompany && isCompanyAdmin} />}
             {activeTab === 'contabilidad' && (companyIndustry === 'health' ? isCompanyAdmin : userRole === 'admin') && <AccountingManager />}
             {activeTab === 'admin' && isCompanyAdmin && <CompanyAdminPanel companyId={activeCompanyId} />}
             {activeTab === 'collections' && !isMakdCompany && <CollectionsPanel key={activeCompanyId} companyId={activeCompanyId} role={companyRole} />}

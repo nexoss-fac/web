@@ -1,4 +1,6 @@
 import type { Express } from 'express';
+import { hasMakdCreditWorkspace } from '../../src/domain/makdCreditCompany.ts';
+import { tenantStorageContext } from '../multiempresa/companyAccess.ts';
 import { logger } from '../logger.ts';
 import { validateSaleTotals } from '../sales/saleTotals.ts';
 import { applySaleToStore, pickUpdatableSaleFields, voidSaleInStore } from '../sales/localSales.ts';
@@ -279,6 +281,21 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
     const { id } = req.params;
     const rawUpdates = req.body || {};
     const updates = pickUpdatableSaleFields(rawUpdates);
+    // Confirm finance fields in the tenant database before mutating the
+    // fallback snapshot; linked bank quotas cannot be replaced by an old client.
+    const fields = ['pagos', 'total_positivo_inmediato_usd', 'total_cashea_pendiente_usd', 'estado_cashea', 'cashea_abonos'];
+    const tenant = tenantStorageContext.getStore();
+    const reconcileWrite = !!tenant && hasMakdCreditWorkspace(tenant.companyId, tenant.industryTemplate) && !!getNeonSql() && fields.some(key => Object.hasOwn(updates, key));
+    if (reconcileWrite) {
+      try {
+        const ok = await updateSale(id, updates);
+        if (!ok) return res.status(409).json({ success: false, error: 'La venta no existe o sus cuotas bancarias ya están vinculadas. Actualiza la conciliación.' });
+        return res.json({ success: true });
+      } catch (err) {
+        logger.error('Error actualizando abonos o pagos:', err);
+        return res.status(502).json({ success: false, error: 'No se confirmó el cambio en la base de datos.' });
+      }
+    }
     const store = await readServerStore();
     const saleIndex = store.sales.findIndex((item: any) => item.id === id);
     if (saleIndex < 0) {

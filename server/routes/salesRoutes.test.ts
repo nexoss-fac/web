@@ -1,3 +1,5 @@
+import { MAKD_CREDIT_COMPANY_ID } from '../../src/domain/makdCreditCompany.ts';
+import { tenantStorageContext } from '../multiempresa/companyAccess.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { registerSalesRoutes, type SalesRouteDeps } from './salesRoutes.ts';
@@ -133,6 +135,20 @@ test('PATCH avisa con 502 si Neon falla en lugar de responder success', async ()
   assert.equal(r.status, 502);
   assert.equal(r.body.success, false);
   assert.equal(r.body.localSaved, true);
+});
+
+test('PATCH de Cashea falla de forma segura si la base no confirma el cambio', async () => {
+  const sqlOk: any = async () => [];
+  sqlOk.transaction = async () => [];
+  const { routes } = setup({ getNeonSql: () => sqlOk });
+  await call(routes.get('POST /api/sales')!, { body: sale() });
+  const failing = setup({ getNeonSql: () => sqlOk, updateSale: async () => { throw new Error('Neon caído'); } });
+  await call(failing.routes.get('POST /api/sales')!, { body: sale() });
+  const r = await tenantStorageContext.run({companyId:MAKD_CREDIT_COMPANY_ID, uid:'qa', role:'owner', industryTemplate:'footwear'}, () => call(failing.routes.get('PATCH /api/sales/:id')!, { params: { id: 'v1' }, body: { estado_cashea: 'conciliado_total' } }));
+  assert.equal(r.status, 502);
+  assert.equal(r.body.success, false);
+  assert.equal(r.body.localSaved, undefined);
+  assert.notEqual(failing.getStore().sales[0].estado_cashea, 'conciliado_total');
 });
 
 test('avisa una sola vez por venta nueva y no al reenviarla', async () => {

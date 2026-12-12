@@ -1,3 +1,4 @@
+import { invoiceKey } from '../../domain/casheaExistingMovement';
 import React, { useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { AlertCircle, CheckCircle2, FileSpreadsheet, UploadCloud, X } from 'lucide-react';
@@ -12,6 +13,7 @@ type CasheaRow = {
 
 interface Props {
   isOpen: boolean;
+  quotaPilot?: boolean;
   onClose: () => void;
   sales: Sale[];
   bankMovements: BankMovement[];
@@ -42,7 +44,7 @@ const dateText = (value: unknown) => {
   return String(value ?? '').trim();
 };
 
-export const CasheaExcelImportModal: React.FC<Props> = ({ isOpen, onClose, sales, bankMovements, exchangeRate, importBankMovements, applyCasheaExcelAbonos }) => {
+export const CasheaExcelImportModal: React.FC<Props> = ({ isOpen, quotaPilot = false, onClose, sales, bankMovements, exchangeRate, importBankMovements, applyCasheaExcelAbonos }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState('');
   const [rows, setRows] = useState<CasheaRow[]>([]);
@@ -79,7 +81,9 @@ export const CasheaExcelImportModal: React.FC<Props> = ({ isOpen, onClose, sales
         const sucursal = String(valueByHeader(r, 'Sucursal') ?? '').trim();
         const montoAsignado = num(valueByHeader(r, 'Monto asignado', 'Monto Asignado', 'Monto asignado USD'));
         const cleanInvoice = norm(factura);
-        const sale = sales.find(s => norm(s.numero_factura) === cleanInvoice || (orden && norm(s.id) === norm(orden)));
+        const candidates = quotaPilot && invoiceKey(factura) ? sales.filter(s => invoiceKey(s.numero_factura) === invoiceKey(factura)) : [];
+        const sale = quotaPilot ? (candidates.length === 1 && candidates[0].estado !== 'anulada' ? candidates[0] : undefined)
+          : sales.find(s => norm(s.numero_factura) === cleanInvoice || (orden && norm(s.id) === norm(orden)));
         const hasCasheaPayment = !!sale?.pagos?.some(p => norm(p.cuenta).includes('cashea'));
         const effectiveReference = referencia || `CASHEA-${factura}-${cuota}`;
         const isDuplicate = bankMovements.some(m => m.notas?.startsWith('CASHEA_EXCEL_ROW:') && norm(m.referencia) === norm(effectiveReference) && (m.descripcion || '').toLowerCase().includes(`factura ${factura}`.toLowerCase()));
@@ -102,7 +106,7 @@ export const CasheaExcelImportModal: React.FC<Props> = ({ isOpen, onClose, sales
     const toImport = rows.filter(r => r.matchStatus !== 'duplicate');
     if (!toImport.length) { setError('No hay filas nuevas para importar.'); return; }
     const movements: Omit<BankMovement, 'id' | 'created_at'>[] = toImport.map(r => {
-      const matched = r.matchStatus === 'matched';
+      const matched = !quotaPilot && r.matchStatus === 'matched';
       const usd = r.montoUSD || r.montoAsignado || (r.montoVES && r.tasaCambio ? r.montoVES / r.tasaCambio : 0);
       const bs = r.montoVES || (usd * (r.tasaCambio || exchangeRate));
       const details = { fechaTransaccion: r.fechaTransaccion, moneda: r.moneda, metodoPago: r.metodoPago, cuenta: r.cuenta, montoVES: r.montoVES, montoUSD: r.montoUSD, fechaTasa: r.fechaTasa, tasaCambio: r.tasaCambio, cuota: r.cuota, orden: r.orden, factura: r.factura, sucursal: r.sucursal, montoAsignado: r.montoAsignado };
@@ -121,7 +125,7 @@ export const CasheaExcelImportModal: React.FC<Props> = ({ isOpen, onClose, sales
       } as Omit<BankMovement, 'id' | 'created_at'>;
     });
     const count = importBankMovements(movements);
-    const abonos = toImport.filter((r) => r.matchStatus === 'matched' && !!r.matchedSaleId).map((r) => ({
+    const abonos = (quotaPilot ? [] : toImport).filter((r) => r.matchStatus === 'matched' && !!r.matchedSaleId).map((r) => ({
       saleId: r.matchedSaleId!, fecha: r.fechaTransaccion, referencia: r.referencia || `CASHEA-${r.factura}-${r.cuota}`,
       factura: r.factura, cuota: r.cuota, orden: r.orden, montoUsd: r.montoAsignado,
       montoVes: r.montoVES, tasaCambio: r.tasaCambio, metodoPago: r.metodoPago, cuenta: r.cuenta, sucursal: r.sucursal,
@@ -146,7 +150,7 @@ export const CasheaExcelImportModal: React.FC<Props> = ({ isOpen, onClose, sales
             <button onClick={() => inputRef.current?.click()} disabled={busy} className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold disabled:opacity-50"><UploadCloud className="w-4 h-4" />{busy ? 'Leyendo archivo…' : 'Seleccionar Excel'}</button>
           </div>
           {error && <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800"><AlertCircle className="w-4 h-4 shrink-0" />{error}</div>}
-          {imported !== null && <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800"><CheckCircle2 className="w-4 h-4 shrink-0" /><div><p className="font-bold">Importación registrada</p><p>Se añadieron {imported} transacciones. Se aplicaron {appliedAbonos} abonos individuales a facturas Cashea y se redujo su saldo pendiente. Las filas sin coincidencia quedan para revisión.</p></div></div>}
+          {imported !== null && <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800"><CheckCircle2 className="w-4 h-4 shrink-0" /><div><p className="font-bold">Importación registrada</p><p>Se añadieron {imported} transacciones. {quotaPilot ? 'No se aplicaron abonos. Verifica el extracto y la orden antes de vincular cada cuota.' : `Se aplicaron ${appliedAbonos} abonos Cashea. Las filas sin coincidencia quedan para revisión.`}</p></div></div>}
           {rows.length > 0 && <>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <div className="rounded-xl border p-3"><p className="text-[10px] uppercase text-slate-500 font-bold">Filas leídas</p><p className="text-xl font-black">{rows.length}</p></div>
