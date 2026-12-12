@@ -78,8 +78,10 @@ export const SalesReports: React.FC = () => {
   const [weeklyRangeType, setWeeklyRangeType] = useState<'last_7_days' | 'current_week'>('last_7_days');
   const [isWeeklyTableExpanded, setIsWeeklyTableExpanded] = useState<boolean>(false);
 
+  const [showWeeklyCashea, setShowWeeklyCashea] = useState(false);
+
   // Procesamiento de datos de la última semana por día diferenciando Efectivo, Punto, Móvil y Cashea
-  const { weeklyPaymentData, weeklyTotals, hasOtrosPayments } = useMemo(() => {
+  const { weeklyPaymentData, weeklyTotals, hasOtrosPayments, weeklyCasheaInvoices } = useMemo(() => {
     const dates: Date[] = [];
     const now = new Date();
 
@@ -137,6 +139,7 @@ export const SalesReports: React.FC = () => {
 
     const dayMap = new Map(daysList.map((d) => [d.dateKey, d]));
 
+    const casheaInvoices: { sale: Sale; amount: number }[] = [];
     sales.forEach((s) => {
       if (s.estado === 'anulada') return;
       const sDate = new Date(s.fecha);
@@ -146,6 +149,7 @@ export const SalesReports: React.FC = () => {
 
       targetDay.transacciones += 1;
 
+      let casheaAmount = 0;
       if (Array.isArray(s.pagos)) {
         s.pagos.forEach((p) => {
           const cuentaLower = (p.cuenta || '').toLowerCase().trim();
@@ -160,6 +164,7 @@ export const SalesReports: React.FC = () => {
 
           if (cuentaLower.includes('cashea')) {
             targetDay.cashea += val;
+            casheaAmount += val;
           } else if (cuentaLower.includes('punto') || cuentaLower.includes('pos')) {
             targetDay.punto += val;
           } else if (
@@ -178,6 +183,7 @@ export const SalesReports: React.FC = () => {
           targetDay.total += val;
         });
       }
+      if (casheaAmount !== 0) casheaInvoices.push({ sale: s, amount: casheaAmount });
     });
 
     const roundedDays = daysList.map((d) => ({
@@ -215,6 +221,7 @@ export const SalesReports: React.FC = () => {
 
     return {
       weeklyPaymentData: roundedDays,
+      weeklyCasheaInvoices: casheaInvoices.sort((a, b) => new Date(b.sale.fecha).getTime() - new Date(a.sale.fecha).getTime()),
       hasOtrosPayments: sumOtros > 0,
       weeklyTotals: {
         efectivo: sumEfectivo,
@@ -978,7 +985,13 @@ export const SalesReports: React.FC = () => {
           </div>
 
           {/* Cashea Card */}
-          <div className="p-3.5 rounded-xl border border-amber-200/80 bg-amber-50/40 space-y-1">
+          <button
+            type="button"
+            aria-expanded={showWeeklyCashea}
+            aria-controls="reportes-cashea-facturas"
+            onClick={() => setShowWeeklyCashea((open) => !open)}
+            className="p-3.5 rounded-xl border border-amber-200/80 bg-amber-50/40 space-y-1 text-left hover:bg-amber-50 focus-visible:outline-2 focus-visible:outline-amber-600"
+          >
             <div className="flex items-center justify-between text-xs font-semibold text-amber-800">
               <span className="flex items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5 text-amber-600" />
@@ -996,10 +1009,39 @@ export const SalesReports: React.FC = () => {
                 : `${weeklyTotals.cashea.toLocaleString('es-VE', { maximumFractionDigits: 0 })} Bs`}
             </div>
             <p className="text-[10px] text-slate-500">
-              Cuotas y crédito financiado en app
+              {showWeeklyCashea ? 'Ocultar facturas' : 'Ver facturas'} · {weeklyCasheaInvoices.length}
             </p>
-          </div>
+          </button>
         </div>
+
+        <section id="reportes-cashea-facturas" hidden={!showWeeklyCashea} aria-labelledby="reportes-cashea-titulo" className="rounded-xl border border-amber-200 bg-white p-3.5">
+          <h4 id="reportes-cashea-titulo" className="text-sm font-bold text-slate-900">Facturas con Cashea</h4>
+          <p className="mb-2 text-xs text-slate-600">
+            {weeklyRangeType === 'last_7_days' ? 'Últimos 7 días' : 'Esta semana (lunes a domingo)'} · Solo el importe pagado o financiado con Cashea, no el total de la factura.
+          </p>
+          {weeklyCasheaInvoices.length === 0 ? (
+            <p className="text-sm text-slate-600">No hay facturas con importe Cashea en este período.</p>
+          ) : (
+            <ul className="divide-y divide-slate-100">
+              {weeklyCasheaInvoices.map(({ sale, amount }) => (
+                <li key={sale.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <div className="min-w-0 text-sm">
+                    <span className="break-words font-semibold text-slate-900">{sale.numero_factura}</span>
+                    <p className="break-words text-xs text-slate-600">
+                      {new Date(sale.fecha).toLocaleDateString('es-VE')} · {`${sale.cliente_nombre || ''} ${sale.cliente_apellido || ''}`.trim() || 'Consumidor final'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-amber-900">
+                      {weeklyCurrency === 'USD' ? `$${amount.toFixed(2)}` : `${amount.toLocaleString('es-VE', { maximumFractionDigits: 0 })} Bs`}
+                    </span>
+                    <button type="button" onClick={() => setSelectedSaleForReceipt(sale)} className="rounded-md border border-amber-200 px-2 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-50" aria-label={`Abrir comprobante ${sale.numero_factura}`}>Ver comprobante</button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
 
         {/* Weekly Summary Banner (Peak Day & Total) */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs">
