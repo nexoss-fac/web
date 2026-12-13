@@ -93,3 +93,13 @@ test('los avisos no salen accidentalmente desde invitaciones ni desde el usuario
   assert.equal(r.sent,false);
   assert.match(r.error || '',/MAIL_FROM_NOTICES/);
 });
+
+test('operational Resend does not affect existing SMTP invitations or invoice fallback', () => {
+  const env = { MAIL_PROVIDER: 'smtp', MAIL_OPERATIONAL_PROVIDER: 'resend', SMTP_HOST: 'smtp.example.com',
+    MAIL_FROM: 'invite@example.com', MAIL_FROM_INVOICES: 'invoice@example.com',
+    MAIL_FROM_NOTICES: 'notice@example.com', RESEND_API_KEY: 'test' };
+  assert.equal(readMailConfig(env).provider, 'smtp');
+  assert.equal(readMailConfig(env, 'invoices').provider, 'resend');
+  assert.equal(readMailConfig(env, 'notices').provider, 'resend');
+  assert.equal(readMailConfig({ ...env, MAIL_FROM_INVOICES: '' }, 'invoices').provider, 'smtp');
+});

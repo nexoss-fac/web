@@ -42,7 +42,10 @@ export function readMailConfig(env: Env = process.env, purpose: MailPurpose = 'i
   const from = purpose === 'invoices' ? (env.MAIL_FROM_INVOICES || '').trim() || defaultFrom
     : purpose === 'notices' ? (env.MAIL_FROM_NOTICES || '').trim() : defaultFrom;
   const requiredFromSetting = purpose === 'notices' ? 'MAIL_FROM_NOTICES' : undefined;
-  const requested = (env.MAIL_PROVIDER || '').trim().toLowerCase();
+  // Opt in only when this purpose has its own sender. Never switch invitations.
+  const dedicatedFrom = purpose === 'invoices' ? env.MAIL_FROM_INVOICES : purpose === 'notices' ? env.MAIL_FROM_NOTICES : '';
+  const operationalResend = Boolean(dedicatedFrom?.trim()) && (env.MAIL_OPERATIONAL_PROVIDER || '').trim().toLowerCase() === 'resend';
+  const requested = operationalResend ? 'resend' : (env.MAIL_PROVIDER || '').trim().toLowerCase();
   const smtpHost = (env.SMTP_HOST || '').trim();
   const resendKey = (env.RESEND_API_KEY || '').trim();
 
