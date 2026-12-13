@@ -1,3 +1,4 @@
+import { EXPENSE_DUPLICATE_CONSTRAINTS, UPSERT_EXPENSE_WITH_CHECK } from './server/expenses/uniqueExpense.ts';
 import { isExpenseTransferBank } from './src/domain/expenseTransfer.ts';
 import { registerDentalActaPublic } from './server/routes/dentalActaSigningRoutes.ts';
 import { registerMedicalAttachmentRoutes } from './server/routes/medicalAttachmentRoutes.ts';
@@ -2857,33 +2858,25 @@ async function startServer() {
       if (transfer && !isExpenseTransferBank(expenseAccount)) {
         return res.status(400).json({ saved: false, message: 'Indica el banco de origen de la transferencia.' });
       }
-      const written = await sql`
-        INSERT INTO expenses (
-          id, fecha, categoria, descripcion, beneficiario, beneficiario_rif,
-          cuenta_origen, moneda, monto, tasa_cambio, monto_usd, monto_bs,
-          comprobante_ref, registrado_por, notas, foto_factura, metodo_pago, cuenta_transferencia_id
-        ) VALUES (
-          ${exp.id}, ${exp.fecha}, ${exp.categoria}, ${exp.descripcion}, ${exp.beneficiario || ''}, ${exp.beneficiario_rif || null},
-          ${transfer ? expenseAccount : exp.cuenta_origen}, ${exp.moneda}, ${exp.monto}, ${exp.tasa_cambio}, ${exp.monto_usd}, ${exp.monto_bs},
-          ${exp.comprobante_ref || null}, ${exp.registrado_por || 'Admin'}, ${exp.notas || ''}, ${exp.foto_factura || null}, ${transfer ? 'transferencia_bancaria' : null},
-          ${transfer && typeof exp.cuenta_transferencia_id === 'string' ? exp.cuenta_transferencia_id.slice(0, 64) : null}
-        )
-        ON CONFLICT (id) DO UPDATE SET
-          fecha = EXCLUDED.fecha,
-          categoria = EXCLUDED.categoria,
-          descripcion = EXCLUDED.descripcion,
-          beneficiario = EXCLUDED.beneficiario,
-          beneficiario_rif = EXCLUDED.beneficiario_rif,
-          cuenta_origen = EXCLUDED.cuenta_origen,
-          moneda = EXCLUDED.moneda,
-          tasa_cambio = EXCLUDED.tasa_cambio,
-          monto = EXCLUDED.monto,
-          monto_usd = EXCLUDED.monto_usd,
-          monto_bs = EXCLUDED.monto_bs,
-          metodo_pago = COALESCE(EXCLUDED.metodo_pago, expenses.metodo_pago),
-          foto_factura = COALESCE(EXCLUDED.foto_factura, expenses.foto_factura)
-        RETURNING (xmax = 0) AS inserted;
-      `;
+      const reference = typeof exp.comprobante_ref === 'string' ? exp.comprobante_ref.trim() : '';
+      if (reference.length > 80) {
+        return res.status(400).json({ saved: false, error: 'La referencia del pago debe tener como máximo 80 caracteres.' });
+      }
+      if (transfer && !/[a-z0-9]/i.test(reference)) {
+        const historical = await sql`SELECT id FROM expenses WHERE id = ${exp.id} LIMIT 1`;
+        if (!historical.length) {
+          return res.status(400).json({ saved: false, error: 'Indica la referencia bancaria o número de orden de la transferencia.' });
+        }
+      }
+      const written = await sql.query(UPSERT_EXPENSE_WITH_CHECK, [
+        exp.id, exp.fecha, exp.categoria, exp.descripcion, exp.beneficiario || '', exp.beneficiario_rif || null,
+        transfer ? expenseAccount : exp.cuenta_origen, exp.moneda, exp.monto, exp.tasa_cambio, exp.monto_usd, exp.monto_bs,
+        reference || null, exp.registrado_por || 'Admin', exp.notas || '', exp.foto_factura || null, transfer ? 'transferencia_bancaria' : null,
+        transfer && typeof exp.cuenta_transferencia_id === 'string' ? exp.cuenta_transferencia_id.slice(0, 64) : null,
+      ]);
+      if (written.length === 0) {
+        return res.status(409).json({ saved: false, code: 'EXPENSE_DUPLICATE', error: 'Este comprobante ya está registrado en Gastos. No se creó otro gasto.' });
+      }
       // xmax = 0 solo ocurre cuando la fila es nueva: reenviar o editar un gasto no vuelve a avisar.
       const inserted = Boolean((written as any[])[0]?.inserted);
       if (inserted) notifyInBackground((company) => buildExpenseNotice(exp, company));
@@ -2937,6 +2930,10 @@ async function startServer() {
       }
       res.json({ saved: true, id: exp.id, ...(accounting ? { accounting } : {}) });
     } catch (err: unknown) {
+      const dbError = err as { code?: string; constraint?: string };
+      if (dbError?.code === '23505' && EXPENSE_DUPLICATE_CONSTRAINTS.has(dbError.constraint || '')) {
+        return res.status(409).json({ saved: false, code: 'EXPENSE_DUPLICATE', error: 'Este comprobante ya está registrado en Gastos. No se creó otro gasto.' });
+      }
       logger.error('Error guardando gasto en Neon:', err);
       res.status(500).json({ saved: false, error: String(err) });
     }

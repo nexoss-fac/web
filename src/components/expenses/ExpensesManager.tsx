@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useRef, useState, useMemo } from 'react';
 import { useStore } from '../../context/StoreContext';
 import { Expense, ExpenseCategory, Currency } from '../../types';
 import { EXPENSE_CUENTA, EXPENSE_PARTIDA, EXPENSE_SUBACCOUNTS, UNCLASSIFIED_EXPENSE, expenseSubaccountsAlphabetical, normalizeExpenseCategory } from '../../domain/expenseChart';
@@ -92,6 +92,8 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
   const [centroCosto, setCentroCosto] = useState<NonNullable<Expense['centro_costo']>>('administracion');
   const [naturalezaCosto, setNaturalezaCosto] = useState<NonNullable<Expense['naturaleza_costo']>>('otro');
   const [formError, setFormError] = useState('');
+  const [isSavingExpense, setIsSavingExpense] = useState(false);
+  const expenseSaveInFlight = useRef(false);
 
   // Month date range helpers
   const now = new Date();
@@ -278,8 +280,9 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
   };
 
   // Handle Form Submit
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (expenseSaveInFlight.current) return;
     setFormError('');
 
     const numMonto = parseFloat(montoInput);
@@ -306,7 +309,9 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
       montoUsd = effectiveTasa > 0 ? numMonto / effectiveTasa : 0;
     }
 
-    addExpense({
+    expenseSaveInFlight.current = true;
+    setIsSavingExpense(true);
+    const saved = await addExpense({
       fecha,
       categoria,
       descripcion: descripcion.trim(),
@@ -323,7 +328,14 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
       notas: notas.trim() || undefined,
       centro_costo: centroCosto,
       naturaleza_costo: naturalezaCosto,
+    }).finally(() => {
+      expenseSaveInFlight.current = false;
+      setIsSavingExpense(false);
     });
+    if (saved.saved === false) {
+      setFormError(saved.error);
+      return;
+    }
 
     // Guarda el proveedor por RIF o nombre para reutilizarlo en próximos gastos.
     if (beneficiario.trim()) {
@@ -1242,12 +1254,13 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    N° Comprobante / Factura / Ref
+                    N° Factura, orden o referencia del pago
                   </label>
                   <input
                     type="text"
                     placeholder="Ej: FAC-9901 / 481920"
                     value={comprobanteRef}
+                    maxLength={80}
                     onChange={(e) => setComprobanteRef(e.target.value)}
                     className="w-full text-xs p-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500 focus:bg-white"
                   />
@@ -1277,9 +1290,10 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
                 </button>
                 <button
                   type="submit"
+                  disabled={isSavingExpense}
                   className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold shadow-xs transition-colors cursor-pointer"
                 >
-                  Guardar Gasto
+                  {isSavingExpense ? 'Comprobando referencia…' : 'Guardar Gasto'}
                 </button>
               </div>
             </form>

@@ -174,18 +174,25 @@ export async function fetchExpensesApi(): Promise<Expense[]> {
   }
 }
 
-export async function saveExpenseApi(expense: Expense): Promise<boolean> {
+export type ExpenseSaveResult = { saved: true } | { saved: false; error: string; code?: string };
+
+export async function saveExpenseApi(expense: Expense): Promise<ExpenseSaveResult> {
   try {
     const res = await fetch('/api/expenses', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(expense),
     });
-    const json = await safeJson(res, { saved: false });
-    return Boolean(json.saved);
+    const json = await safeJson(res, { saved: false }) as {saved?: boolean; code?: string; error?: string};
+    if (res.ok && json.saved) return { saved: true };
+    return {
+      saved: false, code: json.code,
+      error: res.status < 500 && json.error
+        ? json.error : 'No se confirmó el gasto. Revisa Gastos antes de volver a intentarlo.',
+    };
   } catch (err) {
     console.error('Error saving expense to API:', err);
-    return false;
+    return { saved: false, error: 'No se pudo confirmar el gasto. Revisa Gastos antes de reintentar.' };
   }
 }
 

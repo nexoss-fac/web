@@ -1,3 +1,4 @@
+import { EXPENSE_DEDUP_SCHEMA } from './expenses/uniqueExpense.ts';
 import { initializeDentalActaSigning } from './routes/dentalActaSigningStore.ts';
 import { initializeDentalPlan } from './routes/dentalPlanStore.ts';
 import { initializeClinicBilling } from './routes/clinicBillingRoutes.ts';
@@ -490,6 +491,7 @@ export async function initDatabaseSchema() {
     await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS metodo_pago VARCHAR(32)`;
 
     await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS cuenta_transferencia_id VARCHAR(64)`;
+    for (const statement of EXPENSE_DEDUP_SCHEMA) await sql.query(statement);
 
     // 5A. Directorio persistente de clientes y proveedores para autocompletar por cédula/RIF.
     await sql`
