@@ -1,3 +1,4 @@
+import { registerCompanyNoticeSchedules } from './server/routes/companyNoticeSchedules.ts';
 import { EXPENSE_DUPLICATE_CONSTRAINTS, UPSERT_EXPENSE_WITH_CHECK } from './server/expenses/uniqueExpense.ts';
 import { isExpenseTransferBank } from './src/domain/expenseTransfer.ts';
 import { registerDentalActaPublic } from './server/routes/dentalActaSigningRoutes.ts';
@@ -1113,6 +1114,7 @@ async function startServer() {
     : createCompanyAccessMiddleware(PLATFORM_STORE));
 
   const adminOnly = requireTenantRole('owner', 'admin');
+  registerCompanyNoticeSchedules(app, adminOnly, getNeonSql);
   const pushDeviceAccess = requireTenantRole('owner', 'admin', 'collector');
   registerSharedContactsRoutes(app);
   registerMultiPresentationRoutes(app);
