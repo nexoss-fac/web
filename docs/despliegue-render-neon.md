@@ -47,6 +47,6 @@ Cada empresa nueva consume un proyecto y recursos Neon independientes. Confirma 
 
 - Build: `npm ci && npm run build`
 - Start: `npm run start`
-- Node: versión 22 o superior
+- Node: versión 24.24.0 (fijada en `.node-version`; Firebase 13 requiere al menos 24.12.0). Verifica que una variable `NODE_VERSION` de Render no la sobrescriba. Comprueba el acceso con Google y correo en un entorno aislado antes de promover esta actualización.
 
 No quites los bloqueos de producción si faltan las variables obligatorias. El servicio debe iniciar con PostgreSQL central y credenciales Firebase reales.

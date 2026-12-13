@@ -30,7 +30,7 @@ This migration prepares only the central identity/company/plan schema and its in
 
 ## Local development
 
-Requires Node.js 22+ and the dependencies in `package.json`. For the isolated Auth Emulator flow, use the temporary PowerShell variables in [`docs/implementation-multiempresa-local.md`](docs/implementation-multiempresa-local.md); they do not require editing `.env`. The `VITE_FIREBASE_*` values are public browser configuration; never put service-account private keys in `VITE_*` variables. Firebase Admin uses `FIREBASE_AUTH_EMULATOR_HOST` in local mode. Do not set production credentials or any database URL.
+Requires Node.js 24 (minimum 24.12.0; see `.node-version`) and the dependencies in `package.json`. For the isolated Auth Emulator flow, use the temporary PowerShell variables in [`docs/implementation-multiempresa-local.md`](docs/implementation-multiempresa-local.md); they do not require editing `.env`. The `VITE_FIREBASE_*` values are public browser configuration; never put service-account private keys in `VITE_*` variables. Firebase Admin uses `FIREBASE_AUTH_EMULATOR_HOST` in local mode. Do not set production credentials or any database URL.
 
 The browser can sign in with Google or email/password through Firebase Authentication and attaches its ID token and selected company ID to same-origin API requests. Express verifies the token, then checks membership, company status, role and subscription before operational routes. Missing/invalid identity receives HTTP 401; missing membership or an unavailable subscription is denied. `/api/health` remains public. Invitations require individual acceptance by the matching verified email, expire after seven days and can be revoked by a company owner/admin; this project does not send invitation mail.
 
