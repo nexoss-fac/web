@@ -1,8 +1,10 @@
+import { hasOrderPickers } from '../../src/domain/orderProducts.ts';
 import type { Express, Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { tenantStorageContext } from '../multiempresa/companyAccess.ts';
 import { logger } from '../logger.ts';
+import { queryOrderCustomerDetails, queryOrderCustomerSuggestions } from './orderCustomerLookup.ts';
 
 type ContactType = 'cliente' | 'proveedor';
 
@@ -70,10 +72,38 @@ async function audit(client: any, uid: string, companyId: string, action: string
   );
 }
 
-export interface SharedContactsRouteDependencies { controlPlane?: () => Pick<Pool, 'connect'>; }
+export interface SharedContactsRouteDependencies { controlPlane?: () => Pick<Pool, 'connect'>; orderPickersEnabled?: (companyId: string) => boolean; }
 
 export function registerSharedContactsRoutes(app: Express, dependencies: SharedContactsRouteDependencies = {}): void {
   const getControlPlane = dependencies.controlPlane ?? controlPlane;
+  const orderCustomerRead = (detail: boolean) => async (req: Request, res: Response) => {
+    const scope = tenantStorageContext.getStore();
+    if (!scope?.companyId || !scope.uid || !['owner', 'admin'].includes(scope.role)) {
+      return res.status(403).json({ error: 'No tienes permisos para buscar clientes de pedidos.' });
+    }
+    if (!(dependencies.orderPickersEnabled ?? hasOrderPickers)(scope.companyId)) return res.status(404).json({error:'Búsqueda no habilitada para esta empresa.'});
+    res.set('Cache-Control', 'no-store');
+    try {
+      const client = await getControlPlane().connect();
+      try {
+        if (!await assertMembership(client, scope.uid, scope.companyId)) {
+          return res.status(403).json({ error: 'La membresía de esta empresa ya no está activa.' });
+        }
+        const read = async (sql: string, values: unknown[]) => (await client.query(sql, values)).rows;
+        if (detail) {
+          const customer = await queryOrderCustomerDetails(read, scope.companyId, req.params.contactId);
+          return customer ? res.json({ customer }) : res.status(404).json({ error: 'Cliente no disponible para esta empresa.' });
+        }
+        const customers = await queryOrderCustomerSuggestions(read, scope.companyId, req.query.q);
+        return res.json({ customers });
+      } finally { client.release(); }
+    } catch {
+      return res.status(503).json({ error: 'No se pudo consultar el directorio de clientes.' });
+    }
+  };
+  app.get('/api/customer-orders/customer-suggestions', orderCustomerRead(false));
+  app.get('/api/customer-orders/customer-suggestions/:contactId', orderCustomerRead(true));
+
   app.get('/api/contacts', async (req: Request, res: Response) => {
     const tenant = tenantStorageContext.getStore();
     const actor = identity(req);

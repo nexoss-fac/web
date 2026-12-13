@@ -179,7 +179,7 @@ function AppContent() {
             {activeTab === 'credit' && isCompanyAdmin && companyIndustry !== 'health' &&
               <MakdCreditPanel key={activeCompanyId} companyId={activeCompanyId} canCollect={isMakdCreditCompany}
                 onOpenCollections={isMakdCompany ? undefined : () => setActiveTab('collections')} />}
-            {activeTab === 'layaways' && (selectedCompanyName.toLowerCase().includes('macizo') ? <CustomerOrdersManager /> : <LayawaysManager />)}
+            {activeTab === 'layaways' && (selectedCompanyName.toLowerCase().includes('macizo') ? <CustomerOrdersManager key={activeCompanyId} companyId={activeCompanyId} /> : <LayawaysManager />)}
                     {activeTab === 'reports' && <SalesReports />}
             {activeTab === 'cash' && <CashClosure />}
             {activeTab === 'expenses' && <ExpensesManager isManufacturingIndustry={isManufacturingIndustry} />}

@@ -1,5 +1,7 @@
+import { hasOrderPickers } from '../../src/domain/orderProducts.ts';
 import type { Express, RequestHandler } from 'express';
 import { randomUUID } from 'node:crypto';
+import { resolveCatalogOrderLines, searchOrderProducts } from './orderProductsCatalog.ts';
 import { tenantStorageContext, type TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
 
 type Sql = any;
@@ -49,8 +51,17 @@ async function ensureOrdersSchema(sql: Sql) {
   await sql`CREATE INDEX IF NOT EXISTS nexoss_customer_orders_status_idx ON nexoss_customer_orders(status, requested_delivery_date)`;
   await sql`CREATE INDEX IF NOT EXISTS nexoss_customer_orders_customer_idx ON nexoss_customer_orders(customer_document)`;
 }
-export function registerCustomerOrderRoutes(app: Express, deps: { getNeonSql: () => Sql; adminOnly: RequestHandler }) {
+export function registerCustomerOrderRoutes(app: Express, deps: { getNeonSql: () => Sql; adminOnly: RequestHandler; orderPickersEnabled?: (companyId: string) => boolean }) {
   const { getNeonSql, adminOnly } = deps;
+  const orderPickersEnabled = deps.orderPickersEnabled ?? hasOrderPickers;
+  app.get('/api/customer-orders/products', adminOnly, async (req, res) => {
+    const context=tenant(req),sql=getNeonSql();
+    if(!context?.companyId||!sql) return res.status(503).json({error:'Base de datos de empresa no disponible.'});
+    if(!orderPickersEnabled(context.companyId)) return res.status(404).json({error:'Catálogo no habilitado para esta empresa.'});
+    res.set('Cache-Control','no-store');
+    try { return res.json({products:await searchOrderProducts(sql,req.query.q)}); }
+    catch { return res.status(503).json({error:'No se pudo consultar el catálogo de la empresa.'}); }
+  });
   app.get('/api/customer-orders/invoices', adminOnly, async (_req, res) => {
     const sql = getNeonSql();
     if (!sql) return res.status(503).json({ error: 'Base de datos de empresa no disponible.' });
@@ -69,15 +80,20 @@ export function registerCustomerOrderRoutes(app: Express, deps: { getNeonSql: ()
   app.post('/api/customer-orders', adminOnly, async (req, res) => {
     const context = tenant(req); const sql = getNeonSql(); const body = req.body || {};
     const customerName = clean(body.customerName);
+    if (context && orderPickersEnabled(context.companyId) && Array.isArray(body.items) && body.items.length > 100)
+      return res.status(400).json({error:'El pedido admite hasta 100 líneas de productos.'});
     const items = normalizeItems(body.items);
     if (!context || !sql || !customerName || !items.length) return res.status(400).json({ error: 'Indica el cliente y al menos un producto.' });
     try {
+      if(!orderPickersEnabled(context.companyId) && items.some(item=>item.productId)) return res.status(400).json({error:'Catálogo no habilitado para esta empresa.'});
+      const catalogItems=await resolveCatalogOrderLines(sql,items);
+      if(!catalogItems) return res.status(400).json({error:'Algún producto seleccionado ya no está disponible en el catálogo. Vuelve a elegirlo.'});
       await ensureOrdersSchema(sql);
       const orderNumber = `PED-${new Date().getFullYear()}-${randomUUID().slice(0, 8).toUpperCase()}`;
       const id = randomUUID();
       const rows = await sql`INSERT INTO nexoss_customer_orders
         (id, order_number, customer_document, customer_name, customer_phone, customer_address, branch_name, branch_address, requested_delivery_date, items, notes, created_by_uid)
-        VALUES (${id}, ${orderNumber}, ${clean(body.customerDocument, 60)}, ${customerName}, ${clean(body.customerPhone, 60)}, ${clean(body.customerAddress, 500)}, ${clean(body.branchName, 180)}, ${clean(body.branchAddress, 500)}, ${body.requestedDeliveryDate || null}, ${JSON.stringify(items)}, ${clean(body.notes, 2000)}, ${context.uid})
+        VALUES (${id}, ${orderNumber}, ${clean(body.customerDocument, 60)}, ${customerName}, ${clean(body.customerPhone, 60)}, ${clean(body.customerAddress, 500)}, ${clean(body.branchName, 180)}, ${clean(body.branchAddress, 500)}, ${body.requestedDeliveryDate || null}, ${JSON.stringify(catalogItems)}, ${clean(body.notes, 2000)}, ${context.uid})
         RETURNING *`;
       return res.status(201).json({ order: rows[0] });
     } catch { return res.status(503).json({ error: 'No se pudo registrar el pedido.' }); }
