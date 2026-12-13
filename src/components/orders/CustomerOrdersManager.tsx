@@ -1,7 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ClipboardList, Plus, RefreshCw, Truck, CheckCircle2 } from 'lucide-react';
+import { OrderCustomerPicker } from './OrderCustomerPicker';
+import { OrderProductsPicker } from './OrderProductsPicker';
+import { addOrderProduct, MAX_ORDER_LINES, parseManualOrderLines, type OrderProductLine } from '../../domain/orderProducts';
+import { editOrderCustomerIdentity, emptyOrderCustomer, selectOrderCustomer } from '../../domain/orderCustomerDraft';
 
-type OrderItem = { name: string; sku?: string; quantity: number; approvedQuantity?: number; deliveredQuantity?: number; unitPrice?: number };
+type OrderItem = { productId?: string; name: string; sku?: string; quantity: number; approvedQuantity?: number; deliveredQuantity?: number; unitPrice?: number };
 type InvoiceOption = { id: string; numero_factura: string; cliente_nombre: string; cliente_apellido: string; cliente_rif: string; total_usd: number; condicion_pago: string };
 type CustomerOrder = {
   id: string; order_number: string; customer_document: string; customer_name: string;
@@ -9,8 +13,11 @@ type CustomerOrder = {
   requested_delivery_date: string | null; status: string; items: OrderItem[] | string;
   notes: string; invoice_sale_id: string | null; created_at: string;
 };
-async function api<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, { ...init, headers: { ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers } });
+async function api<T>(companyId: string, url: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (init?.body) headers.set('Content-Type', 'application/json');
+  headers.set('X-Company-Id', companyId);
+  const response = await fetch(url, { ...init, headers });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || `Error HTTP ${response.status}`);
   return data as T;
@@ -26,49 +33,55 @@ const parseOrderItems = (value: OrderItem[] | string): OrderItem[] => {
 };
 const statusLabel: Record<string,string> = { pending:'Pendiente', approved:'Aprobado', preparing:'En preparación', dispatched:'Despachado', partial:'Despacho parcial', cancelled:'Cancelado' };
 
-export const CustomerOrdersManager: React.FC = () => {
+export const CustomerOrdersManager: React.FC<{ companyId: string; companyName: string; canPick: boolean }> = ({ companyId, companyName, canPick }) => {
   const [orders,setOrders] = useState<CustomerOrder[]>([]);
   const [invoices,setInvoices] = useState<InvoiceOption[]>([]);
-  const [customerName,setCustomerName] = useState('');
-  const [document,setDocument] = useState('');
-  const [phone,setPhone] = useState('');
-  const [address,setAddress] = useState('');
-  const [branch,setBranch] = useState('');
-  const [branchAddress,setBranchAddress] = useState('');
+  const [customer,setCustomer] = useState(emptyOrderCustomer);
   const [deliveryDate,setDeliveryDate] = useState('');
   const [itemsText,setItemsText] = useState('');
+  const [catalogLines,setCatalogLines] = useState<OrderProductLine[]>([]);
   const [notes,setNotes] = useState('');
   const [invoiceIds,setInvoiceIds] = useState<Record<string,string>>({});
   const [quantityEdits,setQuantityEdits] = useState<Record<string,string>>({});
   const [priceEdits,setPriceEdits] = useState<Record<string,string>>({});
   const [busy,setBusy] = useState(false);
+  const [customerPending,setCustomerPending] = useState(false);
   const [error,setError] = useState('');
   const [notice,setNotice] = useState('');
-  const load = useCallback(async()=>{ try { const [result, invoiceResult]=await Promise.all([api<{orders:CustomerOrder[]}>('/api/customer-orders'),api<{invoices:InvoiceOption[]}>('/api/customer-orders/invoices')]); setOrders(result.orders||[]); setInvoices(invoiceResult.invoices||[]); setError(''); } catch(e){setError(e instanceof Error?e.message:'No se pudieron cargar los pedidos.');} },[]);
-  useEffect(()=>{void load();},[load]);
+  const load = useCallback(async(signal?:AbortSignal)=>{
+    try {
+      const [result, invoiceResult]=await Promise.all([api<{orders:CustomerOrder[]}>(companyId,'/api/customer-orders',{signal}),api<{invoices:InvoiceOption[]}>(companyId,'/api/customer-orders/invoices',{signal})]);
+      if(!signal?.aborted){setOrders(result.orders||[]);setInvoices(invoiceResult.invoices||[]);setError('');}
+    }catch(e){if(!signal?.aborted)setError(e instanceof Error?e.message:'No se pudieron cargar los pedidos.');}
+  },[companyId]);
+  useEffect(()=>{const abort=new AbortController();void load(abort.signal);return()=>abort.abort();},[load]);
   const create = async () => {
-    const items = itemsText.split('\n').map(line=>line.trim()).filter(Boolean).map(line=>{
-      const match = /^(.*?)(?:\s*[xX*]\s*(\d+))?$/.exec(line);
-      return { name: (match?.[1]||line).trim(), quantity: Math.max(1,Number(match?.[2]||1)) };
-    });
-    if(!customerName.trim()||!items.length){setError('Indica el nombre del supermercado y los productos con cantidades.');return;}
+    if(busy||customerPending)return;
+    const manualLines=parseManualOrderLines(itemsText);
+    if(manualLines.some(line=>!line)){setError('Corrige las cantidades de las líneas manuales.');return;}
+    const items=[
+      ...catalogLines.map(line=>({productId:line.id, name:line.name, sku:line.sku, quantity:line.quantity})),
+      ...manualLines.filter((line):line is NonNullable<typeof line>=>line!==null),
+    ];
+    if(items.length>MAX_ORDER_LINES){setError('El pedido admite hasta 100 líneas de productos.');return;}
+    if(!customer.name.trim()||!items.length){setError('Indica el nombre del supermercado y los productos con cantidades.');return;}
     setBusy(true);setError('');setNotice('');
     try{
-      await api('/api/customer-orders',{method:'POST',body:JSON.stringify({customerName,customerDocument:document,customerPhone:phone,customerAddress:address,branchName:branch,branchAddress,requestedDeliveryDate:deliveryDate||null,items,notes})});
-      setCustomerName('');setDocument('');setPhone('');setAddress('');setBranch('');setBranchAddress('');setDeliveryDate('');setItemsText('');setNotes('');
+      await api(companyId,'/api/customer-orders',{method:'POST',body:JSON.stringify({customerName:customer.name,customerDocument:customer.document,customerPhone:customer.phone,customerAddress:customer.address,branchName:customer.branch,branchAddress:customer.branchAddress,requestedDeliveryDate:deliveryDate||null,items,notes})});
+      setCustomer(emptyOrderCustomer);setDeliveryDate('');setItemsText('');setCatalogLines([]);setNotes('');
       setNotice('Pedido registrado. Todavía no genera deuda ni descuenta inventario.');await load();
     }catch(e){setError(e instanceof Error?e.message:'No se pudo registrar el pedido.');}finally{setBusy(false);}
   };
   const transition = async(order:CustomerOrder,status:string)=>{
     setBusy(true);setError('');setNotice('');
     try{
-      await api(`/api/customer-orders/${encodeURIComponent(order.id)}`,{method:'PATCH',body:JSON.stringify({status,invoiceSaleId:invoiceIds[order.id]||order.invoice_sale_id||undefined,items:parseOrderItems(order.items).map((item:OrderItem,index:number)=>({...item,approvedQuantity:Number(quantityEdits[`${order.id}-${index}-approved`]??item.approvedQuantity??item.quantity),deliveredQuantity:Number(quantityEdits[`${order.id}-${index}-delivered`]??item.deliveredQuantity??0),unitPrice:Number(priceEdits[`${order.id}-${index}`]??item.unitPrice??0)}))})});
+      await api(companyId,`/api/customer-orders/${encodeURIComponent(order.id)}`,{method:'PATCH',body:JSON.stringify({status,invoiceSaleId:invoiceIds[order.id]||order.invoice_sale_id||undefined,items:parseOrderItems(order.items).map((item:OrderItem,index:number)=>({...item,approvedQuantity:Number(quantityEdits[`${order.id}-${index}-approved`]??item.approvedQuantity??item.quantity),deliveredQuantity:Number(quantityEdits[`${order.id}-${index}-delivered`]??item.deliveredQuantity??0),unitPrice:Number(priceEdits[`${order.id}-${index}`]??item.unitPrice??0)}))})});
       setNotice(`Pedido ${order.order_number}: ${statusLabel[status]||status}.`);await load();
     }catch(e){setError(e instanceof Error?e.message:'No se pudo actualizar el pedido.');}finally{setBusy(false);}
   };
   return <div className="mx-auto max-w-6xl space-y-5">
     <header className="rounded-2xl bg-gradient-to-r from-slate-900 to-indigo-900 p-6 text-white">
-      <div className="flex items-center gap-3"><ClipboardList className="h-7 w-7"/><div><p className="text-xs font-bold uppercase tracking-widest text-indigo-200">Macizo Natural · Operación comercial</p><h1 className="text-2xl font-black">Créditos y Pedidos</h1></div></div>
+      <div className="flex items-center gap-3"><ClipboardList className="h-7 w-7"/><div><p className="text-xs font-bold uppercase tracking-widest text-indigo-200">{companyName} · Operación comercial</p><h1 className="text-2xl font-black">Créditos y Pedidos</h1></div></div>
       <p className="mt-2 text-sm text-indigo-100">Solicitudes de supermercados y sucursales, aprobación, preparación, despacho y vínculo con la factura.</p>
     </header>
     {error&&<div role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{error}</div>}
@@ -76,17 +89,34 @@ export const CustomerOrdersManager: React.FC = () => {
     <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <h2 className="mb-4 flex items-center gap-2 font-bold"><Plus className="h-5 w-5 text-indigo-600"/> Registrar solicitud de pedido</h2>
       <div className="grid gap-3 sm:grid-cols-2">
-        <input value={customerName} onChange={e=>setCustomerName(e.target.value)} placeholder="Supermercado / cliente *" className="rounded-lg border p-3 text-sm"/>
-        <input value={document} onChange={e=>setDocument(e.target.value)} placeholder="RIF / documento" className="rounded-lg border p-3 text-sm"/>
-        <input value={phone} onChange={e=>setPhone(e.target.value)} placeholder="Teléfono" className="rounded-lg border p-3 text-sm"/>
-        <input value={address} onChange={e=>setAddress(e.target.value)} placeholder="Dirección principal del cliente" className="rounded-lg border p-3 text-sm"/>
-        <input value={branch} onChange={e=>setBranch(e.target.value)} placeholder="Nombre de sucursal / anaquel" className="rounded-lg border p-3 text-sm"/>
-        <input value={branchAddress} onChange={e=>setBranchAddress(e.target.value)} placeholder="Dirección de la sucursal" className="rounded-lg border p-3 text-sm"/>
+        {canPick ? <OrderCustomerPicker companyId={companyId} name={customer.name} document={customer.document} selectedId={customer.selectedId} disabled={busy}
+          onEdit={(field,value)=>setCustomer(old=>editOrderCustomerIdentity(old,field,value))}
+          onSelect={detail=>setCustomer(old=>selectOrderCustomer(old,detail))} onSelectionPending={setCustomerPending}/> : <>
+          <input value={customer.name} onChange={e=>setCustomer(old=>({...old,name:e.target.value}))} placeholder="Nombre del cliente" className="rounded-lg border p-3 text-sm"/>
+          <input value={customer.document} onChange={e=>setCustomer(old=>({...old,document:e.target.value}))} placeholder="RIF / cédula" className="rounded-lg border p-3 text-sm"/>
+        </>}
+        <input value={customer.phone} onChange={e=>setCustomer(old=>({...old,phone:e.target.value}))} placeholder="Teléfono" className="rounded-lg border p-3 text-sm"/>
+        <input value={customer.address} onChange={e=>setCustomer(old=>({...old,address:e.target.value}))} placeholder="Dirección principal del cliente" className="rounded-lg border p-3 text-sm"/>
+        <input value={customer.branch} onChange={e=>setCustomer(old=>({...old,branch:e.target.value}))} placeholder="Nombre de sucursal / anaquel" className="rounded-lg border p-3 text-sm"/>
+        <input value={customer.branchAddress} onChange={e=>setCustomer(old=>({...old,branchAddress:e.target.value}))} placeholder="Dirección de la sucursal" className="rounded-lg border p-3 text-sm"/>
         <label className="text-xs text-slate-600">Fecha solicitada de entrega<input type="date" value={deliveryDate} onChange={e=>setDeliveryDate(e.target.value)} className="mt-1 w-full rounded-lg border p-3 text-sm"/></label>
         <textarea value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Observaciones del pedido" className="rounded-lg border p-3 text-sm"/>
       </div>
-      <label className="mt-3 block text-xs text-slate-600">Productos y cantidades (un producto por línea; ejemplo: Yogurt natural 1kg x 12)<textarea value={itemsText} onChange={e=>setItemsText(e.target.value)} rows={4} placeholder={'Yogurt natural 1kg x 12\nYogurt fresa 250g x 24'} className="mt-1 w-full rounded-lg border p-3 text-sm"/></label>
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-slate-500">Crear pedido no reserva ni descuenta mercancía y no genera deuda.</p><button disabled={busy} onClick={()=>void create()} className="rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50">Registrar pedido</button></div>
+      {canPick && <OrderProductsPicker companyId={companyId} lines={catalogLines} disabled={busy}
+        onAdd={(product,quantity)=>{
+          const next=addOrderProduct(catalogLines,product,quantity);
+          if(!next)return false;
+          setCatalogLines(next);return true;
+        }}
+        onQuantity={(id, quantity)=>setCatalogLines(old=>old.map(line=>line.id===id?{...line,quantity}:line))}
+        onRemove={id=>setCatalogLines(old=>old.filter(line=>line.id!==id))}/>}
+      <details open={canPick?undefined:true} className="mt-3 text-sm text-slate-600">
+        <summary className="cursor-pointer">Agregar líneas manuales (opcional)</summary>
+        <label className="mt-2 block text-xs">Un producto por línea, por ejemplo: Yogurt natural 1 kg x 12
+          <textarea value={itemsText} disabled={busy} onChange={e=>setItemsText(e.target.value)} rows={3} className="mt-1 w-full rounded-lg border p-3 text-sm"/>
+        </label>
+      </details>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-slate-500">Crear pedido no reserva ni descuenta mercancía y no genera deuda.</p><button disabled={busy||customerPending} onClick={()=>void create()} className="rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50">Registrar pedido</button></div>
     </section>
     <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="mb-4 flex items-center justify-between"><h2 className="font-bold">Seguimiento de pedidos</h2><button onClick={()=>void load()} className="rounded-lg border p-2" aria-label="Actualizar"><RefreshCw className="h-4 w-4"/></button></div>

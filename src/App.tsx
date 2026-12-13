@@ -1,3 +1,4 @@
+import { hasOrderPickers, isOrderManufacturing } from './domain/orderProducts';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -71,6 +72,16 @@ function AppContent() {
   const isClinicStaff = isCompanyAdmin || companyRole === 'doctor';
   // Producción y trazabilidad solo corresponden a empresas que transforman/fabrican productos.
   const isManufacturingIndustry = companyIndustry === 'manufacturing' || companyIndustry === 'food_manufacturing';
+  const [orderAvailability,setOrderAvailability]=useState('');
+  const canPickOrders=hasOrderPickers(activeCompanyId,companyIndustry,orderAvailability===activeCompanyId);
+  const showCustomerOrders=canPickOrders || selectedCompanyName.toLowerCase().includes('macizo');
+  useEffect(()=>{
+    if(!activeCompanyId||!isCompanyAdmin||hasOrderPickers(activeCompanyId)||!isOrderManufacturing(companyIndustry))return;
+    const abort=new AbortController();
+    void fetch('/api/customer-orders/availability',{signal:abort.signal,headers:{'X-Company-Id':activeCompanyId}})
+      .then(async r=>r.ok?await r.json():null).then(body=>{if(!abort.signal.aborted)setOrderAvailability(body?.enabled===true?activeCompanyId:'');}).catch(()=>{if(!abort.signal.aborted)setOrderAvailability('');});
+    return()=>abort.abort();
+  },[activeCompanyId,isCompanyAdmin,companyIndustry]);
 
   // Al entrar a una empresa, el servidor arma el ciclo de recordatorios aunque
   // el usuario no abra manualmente el módulo de cobranza.
@@ -149,6 +160,7 @@ function AppContent() {
         isManufacturingIndustry={isManufacturingIndustry}
         companyName={selectedCompanyName}
         isMakdCompany={isMakdCompany}
+        customerOrders={showCustomerOrders}
       />
 
       {/* Main Content Area */}
@@ -167,6 +179,7 @@ function AppContent() {
           onSelectCompany={handleCompanySelect}
           isCompanyAdmin={isCompanyAdmin}
           commercialCredit={companyIndustry !== 'health'}
+          customerOrders={showCustomerOrders}
         />
 
         {/* Dynamic Page Views with Suspense */}
@@ -179,7 +192,7 @@ function AppContent() {
             {activeTab === 'credit' && isCompanyAdmin && companyIndustry !== 'health' &&
               <MakdCreditPanel key={activeCompanyId} companyId={activeCompanyId} canCollect={isMakdCreditCompany}
                 onOpenCollections={isMakdCompany ? undefined : () => setActiveTab('collections')} />}
-            {activeTab === 'layaways' && (selectedCompanyName.toLowerCase().includes('macizo') ? <CustomerOrdersManager /> : <LayawaysManager />)}
+            {activeTab === 'layaways' && (showCustomerOrders ? <CustomerOrdersManager key={activeCompanyId} companyId={activeCompanyId} companyName={selectedCompanyName} canPick={canPickOrders} /> : <LayawaysManager />)}
                     {activeTab === 'reports' && <SalesReports />}
             {activeTab === 'cash' && <CashClosure />}
             {activeTab === 'expenses' && <ExpensesManager isManufacturingIndustry={isManufacturingIndustry} />}

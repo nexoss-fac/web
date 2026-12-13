@@ -60,7 +60,8 @@ export const Sidebar: React.FC<{
   isManufacturingIndustry?: boolean;
   companyName?: string;
   isMakdCompany?: boolean;
-}> = ({ activeTab, setActiveTab, mobileOpen, setMobileOpen, isCompanyAdmin = false, isHealthIndustry = false, companyRole = '', isManufacturingIndustry = false, companyName = '', isMakdCompany = false }) => {
+  customerOrders?: boolean;
+}> = ({ activeTab, setActiveTab, mobileOpen, setMobileOpen, isCompanyAdmin = false, isHealthIndustry = false, companyRole = '', isManufacturingIndustry = false, companyName = '', isMakdCompany = false, customerOrders = false }) => {
   const { criticalStockProducts, userRole, layaways, logoutSession } = useStore();
   const roleDisplay = companyRoleDisplay(companyRole);
   const activeLayawaysCount = layaways ? layaways.filter((l) => l.estado === 'activo').length : 0;
@@ -72,7 +73,7 @@ export const Sidebar: React.FC<{
       items: [
         { id: 'pos' as const, label: 'Ventas', subtitle: 'Inventario / Salida', icon: ShoppingCart, count: null },
         ...(!isHealthIndustry && isCompanyAdmin ? [{id:'credit' as const,label:'Crédito',icon:BookmarkCheck,count:null}] : []),
-        ...(!isMakdCompany ? [{ id: 'layaways' as const, label: companyName.toLowerCase().includes('macizo') ? 'Pedidos' : 'Apartados', icon: BookmarkCheck, count: activeLayawaysCount || null }] : []),
+        ...(!isMakdCompany ? [{ id: 'layaways' as const, label: customerOrders || companyName.toLowerCase().includes('macizo') ? 'Pedidos' : 'Apartados', icon: BookmarkCheck, count: activeLayawaysCount || null }] : []),
         ...(!isMakdCompany ? [{ id: 'collections' as const, label: 'Cobranza y anaqueles', icon: ClipboardList, count: null }] : []),
         { id: 'cash' as const, label: 'Caja & Arqueo', icon: Wallet, count: null },
       ],
@@ -320,11 +321,12 @@ export const Header: React.FC<{
   onToggleMobile: () => void;
   activeCompanyId: CompanyProfileId;
   activeCompanyName?: string;
+  customerOrders?: boolean;
   companyRole?: string;
   onSelectCompany: (companyId: CompanyProfileId) => void;
   isCompanyAdmin?: boolean;
   commercialCredit?: boolean;
-}> = ({ activeTab, setActiveTab, onToggleMobile, activeCompanyId, activeCompanyName, companyRole, onSelectCompany, isCompanyAdmin = false, commercialCredit = false }) => {
+}> = ({ activeTab, setActiveTab, onToggleMobile, activeCompanyId, activeCompanyName, companyRole, onSelectCompany, isCompanyAdmin = false, commercialCredit = false, customerOrders = false }) => {
   const roleDisplay = companyRoleDisplay(companyRole);
   const {
     exchangeRate,
@@ -384,7 +386,7 @@ export const Header: React.FC<{
       case 'credit':
         return 'Crédito';
       case 'layaways':
-        return activeCompanyName?.toLowerCase().includes('macizo') ? 'Pedidos' : 'Apartados';
+        return customerOrders || activeCompanyName?.toLowerCase().includes('macizo') ? 'Pedidos' : 'Apartados';
       case 'collections':
         return 'Cobranza y supervisión de anaqueles';
       case 'reports':
