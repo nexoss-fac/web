@@ -1,10 +1,15 @@
 import type { Express, RequestHandler } from 'express';
 import pg from 'pg';
-import { previewTemporaryCasheaOrder, readTemporaryPreviewConfig } from '../banking/casheaTemporaryPreview.ts';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { applyTemporaryCasheaOrder, previewTemporaryCasheaOrder, readTemporaryPreviewConfig } from '../banking/casheaTemporaryPreview.ts';
 import { tenantStorageContext, type TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
 import { hasMakdCreditWorkspace } from '../../src/domain/makdCreditCompany.ts';
 import { cents } from '../../src/domain/casheaExistingMovement.ts';
 import { CasheaReviewRequired, linkExistingCasheaQuota, parseQuotaEvidence, type CasheaQuery } from '../banking/casheaQuotaLink.ts';
+
+const temporaryKey = randomBytes(32);
+const signTemporary = (actor:string,id:string,config:unknown,expires:number) =>
+  createHmac('sha256',temporaryKey).update(JSON.stringify([actor,id,config,expires])).digest();
 
 type Transaction = <T>(connectionString: string, write: boolean, run: (query: CasheaQuery) => Promise<T>) => Promise<T>;
 const transaction: Transaction = async (connectionString, write, run) => {
@@ -55,12 +60,31 @@ export function registerCasheaQuotaRoutes(app: Express, adminOnly: RequestHandle
     if (!config || !tenant?.uid || !context?.connectionString || context.companyId !== tenant.companyId
       || req.body?.companyId !== tenant.companyId || !hasMakdCreditWorkspace(tenant.companyId,tenant.industryTemplate)
       || typeof req.params.id !== 'string' || req.params.id.length > 64) return res.sendStatus(404);
-    if (!['available','preview'].includes(req.body?.mode)) return res.sendStatus(405);
+    const mode = req.body?.mode;
+    const mayApply = process.env.NEXOSS_CASHEA_TEMPORARY_APPLY === config.order;
+    if (!['available','preview','apply'].includes(mode) || (mode === 'apply' && !mayApply)) return res.sendStatus(405);
+    if (mode === 'apply') {
+      const { token, expires } = req.body;
+      if (!Number.isSafeInteger(expires) || expires <= Date.now() || expires > Date.now()+300000
+        || typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)
+        || !timingSafeEqual(Buffer.from(token,'hex'),signTemporary(tenant.uid,req.params.id,config,expires)))
+        return res.status(409).json({error:'Verifica de nuevo el saldo antes de confirmar.'});
+    }
     try {
       const today = new Intl.DateTimeFormat('sv-SE', {timeZone:'America/Caracas',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+      const id = req.params.id;
+      if (mode === 'apply') {
+        const applied = await runTransaction(context.connectionString,true,query => applyTemporaryCasheaOrder(query,id,config,tenant.uid,today));
+        return res.json(applied);
+      }
       const result = await runTransaction(context.connectionString,false,query =>
-        previewTemporaryCasheaOrder(query,req.params.id,config,tenant.uid,today,req.body.mode === 'available'));
-      return result ? res.json(result) : res.sendStatus(404);
+        previewTemporaryCasheaOrder(query,id,config,tenant.uid,today,mode === 'available'));
+      if (!result) return res.sendStatus(404);
+      if (mode === 'preview' && mayApply) {
+        const expires = Date.now()+300000;
+        return res.json({...result, expires, token:signTemporary(tenant.uid,id,config,expires).toString('hex')});
+      }
+      return res.json(result);
     } catch (error) {
       return res.status(409).json({error:error instanceof CasheaReviewRequired ? error.message : 'No se pudo verificar el saldo en modo de solo lectura.'});
     }

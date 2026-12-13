@@ -1,5 +1,5 @@
 import { casheaDetails, cents, invoiceKey } from '../../src/domain/casheaExistingMovement.ts';
-import { CasheaReviewRequired, parseQuotaEvidence, planCasheaQuota, type CasheaQuery } from './casheaQuotaLink.ts';
+import { CasheaReviewRequired, parseQuotaEvidence, planCasheaQuota, linkExistingCasheaQuota, type CasheaQuery } from './casheaQuotaLink.ts';
 
 export function readTemporaryPreviewConfig(value: string | undefined, now = Date.now()) {
   try {
@@ -55,4 +55,20 @@ export async function previewTemporaryCasheaOrder(query: CasheaQuery, id: string
     sale={ ...sale, pagos:plan.payments, cashea_abonos:plan.history, total_cashea_pendiente_usd:plan.remaining, estado_cashea:plan.status };
   }
   return { available:true, readOnly:true, order:config.order, source:config.source, target:config.target, balances };
+}
+
+// Caller must commit or roll back the whole operation in a SINGLE write transaction.
+export async function applyTemporaryCasheaOrder(query: CasheaQuery, id: string, config: Config, actor: string, today: string) {
+  await query('LOCK TABLE sales_transactions, bank_reconciliations IN SHARE ROW EXCLUSIVE MODE');
+  const preview=await previewTemporaryCasheaOrder(query,id,config,actor,today,false);
+  if (!preview || !('balances' in preview)) return stop('Ya no hay una vista previa válida. No se aplicó nada.');
+  const sale=(await query("SELECT id, numero_factura, fecha FROM sales_transactions WHERE regexp_replace(upper(numero_factura),'[^A-Z0-9]','','g')=$1 LIMIT 2",[invoiceKey(config.target)])).rows;
+  if(sale.length!==1) return stop('La factura ya no es única.');
+  for (const [i,q] of config.quota.entries()) {
+    const rows=(await query("SELECT id FROM bank_reconciliations WHERE upper(trim(referencia))=$1 AND tipo='credito_ingreso' LIMIT 2",[q.reference.toUpperCase()])).rows;
+    if(rows.length!==1) return stop('La referencia dejó de ser única.');
+    const result=await linkExistingCasheaQuota(query,rows[0].id,{...q,saleId:sale[0].id},actor,(3-i)*config.instalment,today,config);
+    if(result.alreadyApplied || result.remaining!==preview.balances![i+1]) return stop('El resultado no coincide con la vista previa.');
+  }
+  return {order:config.order,target:config.target,balances:preview.balances,applied:true,quotaCount:config.quota.length};
 }

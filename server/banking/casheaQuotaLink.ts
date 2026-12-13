@@ -83,7 +83,7 @@ export function planCasheaQuota(mov: Row, sale: Row, evidence: QuotaEvidence, ac
 
 // Caller opens a transaction: all eligibility checks and both updates use its connection.
 export async function linkExistingCasheaQuota(query: CasheaQuery, movementId: string, evidence: QuotaEvidence,
-  actor: string, expectedRemaining: number | null, today: string) {
+  actor: string, expectedRemaining: number | null, today: string, equivalence?: Readonly<{order:string; source:string; target:string}>) {
   if (evidence.date > today) return reject('La fecha del extracto no puede estar en el futuro.');
   const apply = expectedRemaining !== null;
   if (apply) {
@@ -96,8 +96,10 @@ export async function linkExistingCasheaQuota(query: CasheaQuery, movementId: st
   if (!mov) return reject('El movimiento no existe en esta empresa.');
   const detail = casheaDetails(mov.notas);
   if (!detail || !invoiceKey(detail.factura)) return reject('El movimiento no identifica una factura de Cashea.');
+  if (equivalence && (equivalence.order !== detail.orden || invoiceKey(equivalence.source) !== invoiceKey(detail.factura)))
+    return reject('La equivalencia no corresponde a esta orden.');
   const saleResult = await query(`SELECT id, numero_factura, fecha, estado, pagos, estado_cashea, total_cashea_pendiente_usd, cashea_abonos
-    FROM sales_transactions WHERE regexp_replace(upper(numero_factura), '[^A-Z0-9]', '', 'g') = $1 LIMIT 2`, [invoiceKey(detail.factura)]);
+    FROM sales_transactions WHERE regexp_replace(upper(numero_factura), '[^A-Z0-9]', '', 'g') = $1 LIMIT 2`, [invoiceKey(equivalence?.target ?? detail.factura)]);
   if (saleResult.rows.length !== 1 || saleResult.rows[0].id !== evidence.saleId)
     return reject('La factura no tiene una coincidencia única. Déjala pendiente y verifica la orden de Cashea.');
   const sale = saleResult.rows[0];
@@ -118,7 +120,7 @@ export async function linkExistingCasheaQuota(query: CasheaQuery, movementId: st
     WHERE upper(trim(a->>'referencia')) = $1 OR a->>'movimiento_bancario_id' = $2
       OR (a->>'orden' = $3 AND s.id <> $4) LIMIT 1`, [refKey(mov.referencia), mov.id, detail.orden, sale.id]);
   if (used.rows.length) return reject('La referencia o la orden ya se aplicó a otra operación.');
-  const plan = planCasheaQuota(mov, sale, evidence, actor);
+  const plan = planCasheaQuota(mov, sale, evidence, actor, equivalence);
   if (apply) {
     if (expectedRemaining !== cents(plan.previous)) return reject('El saldo cambió. Revisa la vista previa otra vez.');
     const updated = await query(`UPDATE sales_transactions SET pagos=$2::jsonb, cashea_abonos=$3::jsonb,
