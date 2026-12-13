@@ -112,6 +112,7 @@ export interface SalePayment {
   id: string;
   cuenta: string;         // 'Efectivo USD' | 'Efectivo Bs' | 'Pago Móvil' | 'Punto de Venta' | 'Zelle' | 'Binance' | 'Cashea'
   moneda: Currency;
+  banco_receptor?: string; // banco informado para una transferencia; no acredita ni concilia el movimiento
   monto: number;          // Monto en la moneda seleccionada
   tasa: number;           // Tasa de cambio aplicada
   monto_equivalente_usd: number;

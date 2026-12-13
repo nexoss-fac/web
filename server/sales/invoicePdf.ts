@@ -1,3 +1,4 @@
+import { salePaymentLabel } from '../../src/domain/saleBankTransfer.ts';
 import type { Sale } from '../../src/types.ts';
 
 export interface InvoicePdfCompany {
@@ -81,7 +82,7 @@ export function buildSaleInvoicePdf(sale: Sale, company: InvoicePdfCompany = {})
     `Tasa de cambio: Bs ${Number(sale.tasa_cambio || 0).toFixed(4)} / USD`,
     '',
     'FORMAS DE PAGO',
-    ...((sale.pagos || []).map((payment) => `- ${payment.cuenta}: ${money(payment.monto, payment.moneda === 'Bs' ? 'Bs ' : '$')}`)),
+    ...((sale.pagos || []).map((payment) => `- ${salePaymentLabel(payment)}: ${money(payment.monto, payment.moneda === 'Bs' ? 'Bs ' : '$')}`)),
     sale.condicion_pago === 'credito' ? 'Condicion: CREDITO' : 'Condicion: CONTADO',
     sale.notas ? `Notas: ${sale.notas}` : '',
     '',

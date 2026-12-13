@@ -1,3 +1,4 @@
+import { validateSaleTransfers } from '../../src/domain/saleBankTransfer.ts';
 import type { Express } from 'express';
 import { hasMakdCreditWorkspace } from '../../src/domain/makdCreditCompany.ts';
 import { tenantStorageContext } from '../multiempresa/companyAccess.ts';
@@ -138,6 +139,8 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
     // NEXOSS_SALE_TOTALS=warn solo se registra el aviso (útil al migrar datos viejos).
     const alreadyStored = store.sales.some((item: any) => String(item.id) === String(s.id));
     if (!alreadyStored && (s.estado || 'completada') === 'completada') {
+      const transferError = validateSaleTransfers(s.pagos, s.total_usd, s.tasa_cambio, s.condicion_pago);
+      if (transferError) return res.status(400).json({ saved: false, error: transferError });
       const totals = validateSaleTotals(s);
       if (!totals.ok) {
         logger.warn('[Venta] Totales inconsistentes:', s.id, totals.problems);

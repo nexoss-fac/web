@@ -189,3 +189,20 @@ test('un error al preparar el aviso no impide guardar la venta', async () => {
   assert.equal(r.body.saved, true);
   assert.equal(getStore().sales.length, 1);
 });
+
+test('una transferencia válida queda en factura, sin sumar saldo a caja ni simular conciliación', async () => {
+  const { routes, getStore } = setup();
+  const post = routes.get('POST /api/sales')!;
+  const transfer = { cuenta:'Transferencia bancaria', banco_receptor:'BNC', referencia:'1234',
+    moneda:'Bs', monto:4000, monto_equivalente_usd:100, tasa:40 };
+  getStore().accounts.push({id:'bank-label',nombre:'Transferencia bancaria',moneda:'Bs',saldo:0});
+  const invalid = await call(post, { body: sale({ pagos:[{...transfer, referencia:''}] }) });
+  assert.equal(invalid.status, 400);
+  assert.equal(getStore().sales.length, 0);
+  assert.equal(getStore().products[0].stock, 5);
+  const valid = await call(post, { body: sale({ pagos:[transfer] }) });
+  assert.equal(valid.body.saved, true);
+  assert.equal(getStore().sales[0].pagos[0].banco_receptor, 'BNC');
+  assert.equal(getStore().accounts[1].saldo, 0);
+  assert.equal(getStore().products[0].stock, 3);
+});
