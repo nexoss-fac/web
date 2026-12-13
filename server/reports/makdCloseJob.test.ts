@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { approvedCloseEvent, createMakdCloseJob } from './makdCloseJob.ts';
+import { approvedCloseEvent, createMakdCloseJob, makdClosePaused } from './makdCloseJob.ts';
 const fixture = {
   repository_id:'1423753757',repository:'nexoss-fac/web',ref:'refs/heads/main',
   workflow_ref:'nexoss-fac/web/.github/workflows/makd-cierre-20-caracas.yml@refs/heads/main',
@@ -30,4 +30,17 @@ test('disabled, unverified and preview requests do not send',async()=>{
   assert.deepEqual(await run(env,fixture),[200,{result:'preview-ok'}]);
   assert.deepEqual(await run({...env,MAKD_CLOSE_JOB_SEND:'1'},{...fixture,event_name:'workflow_dispatch'}),[200,{result:'preview-ok'}]);
   assert.equal(count,2);
+});
+
+test('the existing schedule stays enabled until a scoped owner preference explicitly pauses it',async()=>{
+  assert.equal(await makdClosePaused(async()=>[{present:null}]),false);
+  assert.equal(await makdClosePaused(async(sql)=>sql.includes('to_regclass')?[{present:'table'}]:[]),false);
+  const config={kind:'cash_close',time:'20:00',cadence:'daily',enabled:false,audience:'owner'};
+  const read=async(sql:string,params:unknown[])=>{
+    if(sql.includes('to_regclass')) return [{present:'table'}];
+    assert.equal(params[0],'2fcf8bfc-4bdb-4356-ad7b-2c6665f5542d');assert.equal(params[1],'cash_close');
+    return [{settings:config}];
+  };
+  assert.equal(await makdClosePaused(read),true);
+  await assert.rejects(()=>makdClosePaused(async sql=>sql.includes('to_regclass')?[{present:'table'}]:[{settings:{...config,audience:'admin'}}]),/Invalid/);
 });

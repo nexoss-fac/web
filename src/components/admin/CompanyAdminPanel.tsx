@@ -5,6 +5,7 @@ import {
   ImagePlus, Save, Scale, ShieldCheck, ShoppingBag, Trash2, Users, Wheat, X,
 } from 'lucide-react';
 import { COMPANY_INDUSTRIES, INDUSTRY_WORKFLOWS, resolveIndustryTemplate, type IndustryTemplate } from '../../domain/companyIndustries';
+import { CompanyNoticeScheduleSettings } from './CompanyNoticeScheduleSettings';
 import { PushNotificationSettings } from '../common/PushNotificationSettings';
 
 type AdminTab = 'company' | 'team' | 'categories' | 'notifications' | 'collections';
@@ -536,6 +537,7 @@ export const CompanyAdminPanel: React.FC<{ companyId: string }> = ({ companyId }
         <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div><h3 className="text-lg font-bold text-slate-900">Notificaciones de esta empresa</h3><p className="mt-1 text-sm text-slate-500">Activa cada dispositivo, envía una prueba y desactívalo desde aquí cuando quieras.</p></div>
           <PushNotificationSettings key={companyId} mode="settings" />
+          <CompanyNoticeScheduleSettings key={`scheduled-${companyId}`} />
         </div>
       )}
     </section>

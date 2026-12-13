@@ -1,6 +1,7 @@
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
 import type { RequestHandler } from 'express';
 import { previewMakdCashClose, dueCashCloseDay } from './makdDailyClose.ts';
+import { parseNoticeSchedule } from '../../src/domain/companyNoticeSchedules.ts';
 import { readMailConfig, sendMail } from '../mail/mailer.ts';
 import { MAKD_CREDIT_COMPANY_ID as companyId } from '../../src/domain/makdCreditCompany.ts';
 
@@ -16,6 +17,15 @@ export function approvedCloseEvent(c: JWTPayload) {
 }
 
 type Query = (statement: string, params: unknown[]) => Promise<Record<string, unknown>[]>;
+export async function makdClosePaused(query:Query) {
+  const [t]=await query("SELECT to_regclass('public.nexoss_internal_notice_preferences') AS present",[]);
+  if(!t?.present) return false;
+  const [row]=await query('SELECT settings FROM nexoss_internal_notice_preferences WHERE company_id=$1 AND notice_kind=$2',[companyId,'cash_close']);
+  if(!row) return false;
+  const prefs=parseNoticeSchedule(row.settings);
+  if(!prefs || prefs.kind!=='cash_close' || prefs.audience!=='owner' || prefs.time!=='20:00') throw Error('Invalid cash close preferences');
+  return !prefs.enabled;
+}
 type Dependencies = {
   loadAuthorizedReader: () => Promise<Query | null>;
   verify?: (token: string) => Promise<JWTPayload>;
@@ -57,6 +67,7 @@ export function createMakdCloseJob(deps: Dependencies): RequestHandler {
       if (!notice || env.MAKD_CLOSE_JOB_SEND !== '1') {
         res.status(200).json({result:'preview-ok'});return;
       }
+      if(await makdClosePaused(query)) {res.status(200).json({result:'paused'}); return;}
       const config = readMailConfig(env,'notices');
       if (config.provider !== 'resend' || !config.resendApiKey || !config.from) {res.sendStatus(503);return;}
       await query(`CREATE TABLE IF NOT EXISTS nexoss_makd_close_delivery (
