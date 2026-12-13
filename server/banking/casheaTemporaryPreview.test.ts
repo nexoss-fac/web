@@ -245,7 +245,8 @@ test('replaces only three wrong links and applies only two confirmed deposits, a
     saved=draft;
     return result;
   };
-  const v=await run(false) as {balances:number[],previousActual:number,released:number};
+  const v=await run(false) as {balances?:number[],previousActual?:number,released?:number}|null;
+  assert.ok(v?.balances);
   assert.deepEqual([v.previousActual,v.released,...v.balances],[3,3,30,20,10]);
   await assert.rejects(run(true,true),/No se aplicó nada/);
   assert.deepEqual(saved,{bank,sale});
