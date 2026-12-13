@@ -271,6 +271,8 @@ export interface Expense {
   descripcion: string;
   beneficiario?: string;
   beneficiario_rif?: string;
+  metodo_pago?: 'transferencia_bancaria' | null;
+  cuenta_transferencia_id?: string | null;
   cuenta_origen: string; // 'Efectivo USD', 'Efectivo Bs', 'Pago Móvil BDV', etc.
   moneda: Currency;
   monto: number;

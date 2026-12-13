@@ -1,3 +1,4 @@
+import { expenseTransferBankOptions, findExpenseTransferAccount, isExpenseTransferBank } from '../../domain/expenseTransfer';
 import React, { useState, useRef, useEffect } from 'react';
 import { useStore } from '../../context/StoreContext';
 import { ExpenseCategory, Currency } from '../../types';
@@ -39,6 +40,7 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
   const {
     addExpense,
     accounts,
+    bankMovements,
     exchangeRate,
     historicalRates,
     getExchangeRateForDate,
@@ -53,7 +55,7 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
   const [cameraError, setCameraError] = useState<string | null>(null);
 
   // Auto-upload toggle
-  const [autoUpload, setAutoUpload] = useState<boolean>(true);
+  const [autoUpload, setAutoUpload] = useState<boolean>(false);
 
   // Scanning state
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
@@ -69,7 +71,12 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
   const [descripcion, setDescripcion] = useState('');
   const [beneficiario, setBeneficiario] = useState('');
   const [cuentaOrigen, setCuentaOrigen] = useState(accounts[0]?.nombre || 'Efectivo USD');
+  const [paymentMethod, setPaymentMethod] = useState<'cuenta' | 'transferencia_bancaria'>('cuenta');
+  const [transferBank, setTransferBank] = useState('');
+  const transferBankListId = React.useId();
   const [moneda, setMoneda] = useState<Currency>('USD');
+  const banks = expenseTransferBankOptions(accounts, bankMovements.map(row => row.banco), moneda);
+  const linkedTransferAccount = findExpenseTransferAccount(accounts, transferBank, moneda);
   const [montoInput, setMontoInput] = useState('');
   const [comprobanteRef, setComprobanteRef] = useState('');
   const [notas, setNotas] = useState('');
@@ -365,13 +372,16 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
       setBeneficiario(detectedBenef);
       setFecha(detectedFecha);
       setComprobanteRef(detectedRef);
+      const detectedTransfer = data.tipo_documento === 'comprobante_transferencia';
       setCuentaOrigen(bestAccount);
+      setPaymentMethod(detectedTransfer ? 'transferencia_bancaria' : 'cuenta');
+      setTransferBank('');
       setDetallesDetectados(data.detalles_detectados || '');
       setConfidenceLevel(data.confianza || 'alta');
 
       // 5. AUTO-UPLOAD LOGIC:
       // If auto-upload is checked and we got a valid monto, automatically register!
-      if (autoUpload && data.monto > 0 && detectedCat !== UNCLASSIFIED_EXPENSE) {
+      if (autoUpload && !detectedTransfer && data.monto > 0 && detectedCat !== UNCLASSIFIED_EXPENSE) {
         await executeDirectUpload({
           montoNum: data.monto,
           monedaVal: detectedMoneda,
@@ -410,6 +420,7 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
     tasaCambio?: number;
     comprobanteVal: string;
     cuentaVal: string;
+    metodoPago?: 'transferencia_bancaria';
     fotoFactura?: string;
     detallesVal?: string;
   }) => {
@@ -423,6 +434,7 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
       tasaCambio,
       comprobanteVal,
       cuentaVal,
+      metodoPago,
       fotoFactura,
       detallesVal,
     } = params;
@@ -448,6 +460,7 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
       descripcion: descripcionVal,
       beneficiario: beneficiarioVal,
       cuenta_origen: cuentaVal,
+      metodo_pago: metodoPago,
       moneda: monedaVal,
       monto: montoNum,
       tasa_cambio: effectiveRate,
@@ -491,6 +504,8 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
       setBeneficiario('');
       setComprobanteRef('');
       setDetallesDetectados('');
+      setPaymentMethod('cuenta');
+      setTransferBank('');
       if (activeTab === 'camera') {
         startCamera(cameraFacing);
       }
@@ -512,6 +527,12 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
 
     const effectiveTasa = parseFloat(tasaInput) > 0 ? parseFloat(tasaInput) : getExchangeRateForDate(fecha);
 
+    const isTransfer = paymentMethod === 'transferencia_bancaria';
+    if (isTransfer && !isExpenseTransferBank(transferBank)) {
+      setAnalysisError('Indica el banco de la cuenta desde la que salió la transferencia.');
+      return;
+    }
+
     executeDirectUpload({
       montoNum: parsedMonto,
       monedaVal: moneda,
@@ -521,7 +542,8 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
       fechaVal: fecha,
       tasaCambio: effectiveTasa,
       comprobanteVal: comprobanteRef,
-      cuentaVal: cuentaOrigen,
+      cuentaVal: isTransfer ? transferBank.trim() : cuentaOrigen,
+      metodoPago: isTransfer ? 'transferencia_bancaria' : undefined,
       fotoFactura: capturedImage || undefined,
       detallesVal: notas || detallesDetectados,
     });
@@ -537,6 +559,8 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
     setBeneficiario('');
     setComprobanteRef('');
     setDetallesDetectados('');
+    setPaymentMethod('cuenta');
+    setTransferBank('');
     if (activeTab === 'camera') {
       startCamera(cameraFacing);
     }
@@ -1071,8 +1095,46 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
 
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">
-                      Cuenta de Pago (Salida de Dinero) *
+                      Método de pago
+                      <select
+                        value={paymentMethod}
+                        onChange={(e) => {
+                          setPaymentMethod(e.target.value === 'transferencia_bancaria' ? 'transferencia_bancaria' : 'cuenta');
+                          setAnalysisError(null);
+                        }}
+                        className="mt-1 w-full p-2 bg-slate-50 border border-slate-200 rounded-lg"
+                      >
+                        <option value="cuenta">Otros métodos</option>
+                        <option value="transferencia_bancaria">Transferencia bancaria</option>
+                      </select>
                     </label>
+                    {paymentMethod === 'transferencia_bancaria' ? (
+                      <>
+                        <label className="block font-semibold text-slate-700 mt-2">
+                          Banco de origen *
+                          <input
+                            list={transferBankListId}
+                            value={transferBank}
+                            onChange={(e) => { setTransferBank(e.target.value); setAnalysisError(null); }}
+                            placeholder="Selecciona o escribe el nombre del banco"
+                            maxLength={100}
+                            required
+                            autoComplete="off"
+                            className="mt-1 w-full p-2 bg-slate-50 border border-slate-200 rounded-lg"
+                          />
+                        </label>
+                        <datalist id={transferBankListId}>
+                          {banks.map((bank) => <option key={bank} value={bank} />)}
+                        </datalist>
+                        <p className="mt-1 text-xs text-slate-500">
+                          {linkedTransferAccount
+                            ? 'Se registrará contra esta cuenta. El registro no concilia el extracto bancario.'
+                            : 'Si el banco no tiene una cuenta configurada, se guardará como origen del gasto sin mover el saldo de otra cuenta ni conciliar el extracto.'}
+                        </p>
+                      </>
+                    ) : (
+                    <label className="block font-semibold text-slate-700 mt-2">
+                      Cuenta de pago (salida de dinero) *
                     <select
                       value={cuentaOrigen}
                       onChange={(e) => setCuentaOrigen(e.target.value)}
@@ -1084,6 +1146,8 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
                         </option>
                       ))}
                     </select>
+                    </label>
+                    )}
                   </div>
                 </div>
 
@@ -1168,7 +1232,7 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
         {/* Footer */}
         <div className="p-3 bg-slate-100/80 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
           <span>
-            {autoUpload ? '⚡ Modo activo: cada foto se analiza y sube automáticamente' : 'Modo manual: revisas antes de subir'}
+            {autoUpload ? 'Modo automático activo. Las transferencias detectadas se revisan antes de guardar.' : 'Modo manual: revisas antes de subir'}
           </span>
           <button
             type="button"

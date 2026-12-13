@@ -487,6 +487,10 @@ export async function initDatabaseSchema() {
     await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS foto_factura TEXT`;
     await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS beneficiario_rif VARCHAR(50)`;
 
+    await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS metodo_pago VARCHAR(32)`;
+
+    await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS cuenta_transferencia_id VARCHAR(64)`;
+
     // 5A. Directorio persistente de clientes y proveedores para autocompletar por cédula/RIF.
     await sql`
       CREATE TABLE IF NOT EXISTS business_contacts (

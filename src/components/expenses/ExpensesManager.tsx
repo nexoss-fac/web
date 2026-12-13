@@ -919,6 +919,7 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         <span className="text-slate-700 font-medium">{exp.cuenta_origen}</span>
+                        {exp.metodo_pago === 'transferencia_bancaria' && <div className="text-xs text-slate-500">Transferencia bancaria</div>}
                       </td>
                       <td className="py-3 px-3 text-right whitespace-nowrap">
                         <div className="font-bold text-slate-900">

@@ -141,7 +141,8 @@ INSTRUCCIONES DE EXTRACCIÓN:
 7. CUENTA SUGERIDA:
    - Si en el recibo se indica pago en efectivo divisas -> "Efectivo USD"
    - Si se indica efectivo bolívares -> "Efectivo Bs"
-   - Si se indica pago móvil o transferencia BDV -> "Pago Móvil (BDV)"
+   - Si se indica pago móvil -> "Pago Móvil (BDV)"; usa tipo comprobante_pago, no comprobante_transferencia.
+   - Si es un comprobante explícito de transferencia bancaria (no pago móvil), usa tipo comprobante_transferencia y no supongas la cuenta de origen. Una factura con datos para transferir no es un comprobante de transferencia.
    - Si se indica punto de venta / POS / tarjeta -> "Punto de Venta"
    - Si no se especifica, sugiere "Efectivo USD" o "Pago Móvil (BDV)" según la moneda detectada.
 
@@ -280,7 +281,7 @@ IMPORTANTE: Responde ÚNICAMENTE con un JSON válido sin bloques markdown, con e
           beneficiario: parsed.beneficiario || (esTransferencia ? destino : '') || 'Proveedor no especificado',
           fecha,
           comprobante_ref: operacionRef || parsed.comprobante_ref || '',
-          cuenta_sugerida: parsed.cuenta_sugerida || (moneda === 'USD' ? 'Efectivo USD' : 'Pago Móvil (BDV)'),
+          cuenta_sugerida: esTransferencia ? '' : parsed.cuenta_sugerida || (moneda === 'USD' ? 'Efectivo USD' : 'Pago Móvil (BDV)'),
           detalles_detectados: [detallesBase, detallesTransferencia].filter(Boolean).join(' · '),
           confianza: ['alta', 'media', 'baja'].includes(parsed.confianza) ? parsed.confianza : 'media',
           items: Array.isArray(parsed.items) ? parsed.items : [],

@@ -1,3 +1,4 @@
+import { isExpenseTransferBank } from './src/domain/expenseTransfer.ts';
 import { registerDentalActaPublic } from './server/routes/dentalActaSigningRoutes.ts';
 import { registerMedicalAttachmentRoutes } from './server/routes/medicalAttachmentRoutes.ts';
 import { adjustNeonStock, mergeManualStockMovements, parseStockAdjustment } from './server/inventory/manualStockAdjustment.ts';
@@ -2851,15 +2852,21 @@ async function startServer() {
     }
     try {
       await initDatabaseSchema();
+      const transfer = exp.metodo_pago === 'transferencia_bancaria';
+      const expenseAccount = typeof exp.cuenta_origen === 'string' ? exp.cuenta_origen.trim() : '';
+      if (transfer && !isExpenseTransferBank(expenseAccount)) {
+        return res.status(400).json({ saved: false, message: 'Indica el banco de origen de la transferencia.' });
+      }
       const written = await sql`
         INSERT INTO expenses (
           id, fecha, categoria, descripcion, beneficiario, beneficiario_rif,
           cuenta_origen, moneda, monto, tasa_cambio, monto_usd, monto_bs,
-          comprobante_ref, registrado_por, notas, foto_factura
+          comprobante_ref, registrado_por, notas, foto_factura, metodo_pago, cuenta_transferencia_id
         ) VALUES (
           ${exp.id}, ${exp.fecha}, ${exp.categoria}, ${exp.descripcion}, ${exp.beneficiario || ''}, ${exp.beneficiario_rif || null},
-          ${exp.cuenta_origen}, ${exp.moneda}, ${exp.monto}, ${exp.tasa_cambio}, ${exp.monto_usd}, ${exp.monto_bs},
-          ${exp.comprobante_ref || null}, ${exp.registrado_por || 'Admin'}, ${exp.notas || ''}, ${exp.foto_factura || null}
+          ${transfer ? expenseAccount : exp.cuenta_origen}, ${exp.moneda}, ${exp.monto}, ${exp.tasa_cambio}, ${exp.monto_usd}, ${exp.monto_bs},
+          ${exp.comprobante_ref || null}, ${exp.registrado_por || 'Admin'}, ${exp.notas || ''}, ${exp.foto_factura || null}, ${transfer ? 'transferencia_bancaria' : null},
+          ${transfer && typeof exp.cuenta_transferencia_id === 'string' ? exp.cuenta_transferencia_id.slice(0, 64) : null}
         )
         ON CONFLICT (id) DO UPDATE SET
           fecha = EXCLUDED.fecha,
@@ -2873,6 +2880,7 @@ async function startServer() {
           monto = EXCLUDED.monto,
           monto_usd = EXCLUDED.monto_usd,
           monto_bs = EXCLUDED.monto_bs,
+          metodo_pago = COALESCE(EXCLUDED.metodo_pago, expenses.metodo_pago),
           foto_factura = COALESCE(EXCLUDED.foto_factura, expenses.foto_factura)
         RETURNING (xmax = 0) AS inserted;
       `;
