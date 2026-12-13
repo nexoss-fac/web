@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { BankMovement, Sale } from '../../types';
 import { casheaDetails, invoiceKey } from '../../domain/casheaExistingMovement';
 
@@ -18,6 +18,35 @@ export function CasheaQuotaLinkModal({ movement, companyId, sales, onClose, onSa
   const [preview, setPreview] = useState<Preview | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const [repairAvailable, setRepairAvailable] = useState(false);
+  const [temporary, setTemporary] = useState<{order:string; source:string; target:string; balances:number[]} | null>(null);
+  const temporaryUrl = '/api/bank-reconciliations/' + encodeURIComponent(movement.id) + '/cashea-temporary-preview';
+  useEffect(() => {
+    if (sale || !detail?.orden) return;
+    const controller = new AbortController();
+    setRepairAvailable(false);
+    setTemporary(null);
+    void fetch(temporaryUrl,{
+      method:'POST', headers:{'Content-Type':'application/json','X-Company-Id':companyId},
+      body:JSON.stringify({companyId,mode:'available'}), signal:controller.signal,
+    }).then(async r=>{ if(r.ok && (await r.json()).available && !controller.signal.aborted) setRepairAvailable(true); }).catch(()=>{});
+    return () => controller.abort();
+  },[sale,detail?.orden,companyId,temporaryUrl]);
+  const viewTemporary = async () => {
+    setBusy(true);
+    setError('');
+    setTemporary(null);
+    try {
+      if (localStorage.getItem('nexoss_active_company_id') !== companyId) throw new Error('Cambió la empresa activa. Abre el movimiento nuevamente.');
+      const r = await fetch(temporaryUrl,{method:'POST',headers:{'Content-Type':'application/json','X-Company-Id':companyId},
+        body:JSON.stringify({companyId,mode:'preview'})});
+      const result = await r.json().catch(()=>({}));
+      if (!r.ok || !result.readOnly || !Array.isArray(result.balances)) throw new Error(result.error || 'La vista previa no está disponible.');
+      setTemporary(result);
+    } catch (e) {setError(e instanceof Error ? e.message : 'No se pudo comprobar el saldo.');}
+    finally {setBusy(false);}
+  };
 
   const run = async () => {
     if (!sale || busy) return;
@@ -50,7 +79,17 @@ export function CasheaQuotaLinkModal({ movement, companyId, sales, onClose, onSa
       <h2 className="text-lg font-bold text-slate-900">Vincular cuota existente</h2>
       <p className="text-sm text-slate-600">Se usa el ingreso que ya está en NEXOSS. No se crea otro movimiento.</p>
       <p className="rounded-lg bg-slate-100 p-2 text-sm">Factura del reporte: <strong>{detail?.factura}</strong> · Cuota: {detail?.cuota}</p>
-      {!sale ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">No hay una coincidencia única. Revisa la orden en Cashea. Este movimiento queda pendiente.</p>
+      {!sale && repairAvailable ? <div className="space-y-3">
+        <p className="text-sm">Vista previa temporal de tres cuotas existentes. No guarda cambios.</p>
+        {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
+        {temporary && <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm">
+          Orden {temporary.order} · {temporary.source} en Cashea · <strong>{temporary.target}</strong> en NEXOSS<br />
+          Saldo proyectado: {temporary.balances.map(usd).join(' → ')}
+        </p>}
+        <button type="button" disabled={busy} onClick={() => void viewTemporary()} className="rounded bg-slate-900 px-3 py-2 text-sm font-bold text-white">
+          {busy ? 'Verificando…' : 'Ver saldo de la corrección puntual'}
+        </button>
+      </div> : !sale ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">No hay una coincidencia única. Revisa la orden en Cashea. Este movimiento queda pendiente.</p>
         : <form className="space-y-3" onSubmit={e => { e.preventDefault(); void run(); }}>
           <p className="text-sm">Factura en NEXOSS: <strong>{sale.numero_factura}</strong> ({String(sale.fecha || '').slice(0,10)}) · {sale.cliente_nombre}</p>
           <fieldset disabled={busy || !!preview} className="space-y-2 text-sm">

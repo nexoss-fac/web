@@ -24,11 +24,13 @@ export function parseQuotaEvidence(body: Row) {
 
 export type QuotaEvidence = NonNullable<ReturnType<typeof parseQuotaEvidence>>;
 
-export function planCasheaQuota(mov: Row, sale: Row, evidence: QuotaEvidence, actor: string) {
+export function planCasheaQuota(mov: Row, sale: Row, evidence: QuotaEvidence, actor: string, equivalence?: Readonly<{order:string; source:string; target:string}>) {
   const detail = casheaDetails(mov.notas);
   if (!detail || !canLinkCasheaRow(mov))
     return reject('Este movimiento no es una cuota pendiente apta para vincular. Las iniciales y los registros ya conciliados no se vuelven a aplicar.');
-  if (detail.orden !== evidence.order || invoiceKey(detail.factura) !== invoiceKey(sale.numero_factura))
+  if (detail.orden !== evidence.order || (equivalence
+    ? equivalence.order !== evidence.order || invoiceKey(detail.factura) !== invoiceKey(equivalence.source) || invoiceKey(sale.numero_factura) !== invoiceKey(equivalence.target)
+    : invoiceKey(detail.factura) !== invoiceKey(sale.numero_factura)))
     return reject('La orden del portal o la factura no coincide con este movimiento.');
   if (refKey(mov.referencia) !== refKey(evidence.reference) || /^CASHEA-/i.test(mov.referencia)
     || day(mov.fecha) !== evidence.date || day(detail.fecha) !== evidence.date

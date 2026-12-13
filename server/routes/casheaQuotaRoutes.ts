@@ -1,5 +1,6 @@
 import type { Express, RequestHandler } from 'express';
 import pg from 'pg';
+import { previewTemporaryCasheaOrder, readTemporaryPreviewConfig } from '../banking/casheaTemporaryPreview.ts';
 import { tenantStorageContext, type TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
 import { hasMakdCreditWorkspace } from '../../src/domain/makdCreditCompany.ts';
 import { cents } from '../../src/domain/casheaExistingMovement.ts';
@@ -46,4 +47,23 @@ export function registerCasheaQuotaRoutes(app: Express, adminOnly: RequestHandle
       return res.status(503).json({ error: 'No se pudo confirmar la conciliación. Vuelve a consultar el movimiento antes de reintentar.' });
     }
   });
+  app.post('/api/bank-reconciliations/:id/cashea-temporary-preview', adminOnly, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const tenant = (req as TenantAuthenticatedRequest).tenant;
+    const context = tenantStorageContext.getStore();
+    const config = readTemporaryPreviewConfig(process.env.NEXOSS_CASHEA_TEMPORARY_PREVIEW);
+    if (!config || !tenant?.uid || !context?.connectionString || context.companyId !== tenant.companyId
+      || req.body?.companyId !== tenant.companyId || !hasMakdCreditWorkspace(tenant.companyId,tenant.industryTemplate)
+      || typeof req.params.id !== 'string' || req.params.id.length > 64) return res.sendStatus(404);
+    if (!['available','preview'].includes(req.body?.mode)) return res.sendStatus(405);
+    try {
+      const today = new Intl.DateTimeFormat('sv-SE', {timeZone:'America/Caracas',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+      const result = await runTransaction(context.connectionString,false,query =>
+        previewTemporaryCasheaOrder(query,req.params.id,config,tenant.uid,today,req.body.mode === 'available'));
+      return result ? res.json(result) : res.sendStatus(404);
+    } catch (error) {
+      return res.status(409).json({error:error instanceof CasheaReviewRequired ? error.message : 'No se pudo verificar el saldo en modo de solo lectura.'});
+    }
+  });
+
 }
