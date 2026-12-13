@@ -43,9 +43,9 @@ export function CasheaQuotaLinkModal({ movement, companyId, sales, onClose, onSa
         body:JSON.stringify({companyId,mode:apply ? 'apply' : 'preview',token:apply ? temporary?.token : undefined,expires:apply ? temporary?.expires : undefined})});
       const result = await r.json().catch(()=>({}));
       if (apply) {
-        if (!r.ok || result.applied!==true || result.quotaCount!==3 || !Array.isArray(result.balances)
-          || result.balances.at(-1)!==0 || result.target!==temporary?.target) throw new Error(result.error || 'No se confirmó el resultado. Revisa la factura antes de reintentar.');
-        onSaved('Tres cuotas conciliadas en los movimientos existentes. Factura '+result.target+' · Saldo Cashea US$0,00.');
+        if (!r.ok || result.applied!==true || result.quotaCount!==((temporary?.balances.length ?? 0)-1) || !Array.isArray(result.balances)
+          || result.balances.at(-1)!==temporary?.balances.at(-1) || result.target!==temporary?.target) throw new Error(result.error || 'No se confirmó el resultado. Revisa la factura antes de reintentar.');
+        onSaved('Abonos conciliados sin duplicar el ingreso. Factura '+result.target+' · Saldo Cashea '+usd(result.balances.at(-1))+'.');
         return;
       }
       if (!r.ok || !result.readOnly || !Array.isArray(result.balances)) throw new Error(result.error || 'La vista previa no está disponible.');
@@ -86,7 +86,7 @@ export function CasheaQuotaLinkModal({ movement, companyId, sales, onClose, onSa
       <p className="text-sm text-slate-600">Se usa el ingreso que ya está en NEXOSS. No se crea otro movimiento.</p>
       <p className="rounded-lg bg-slate-100 p-2 text-sm">Factura del reporte: <strong>{detail?.factura}</strong> · Cuota: {detail?.cuota}</p>
       {!sale && repairAvailable ? <div className="space-y-3">
-        <p className="text-sm">Vista previa de tres cuotas existentes. Consultar no guarda cambios.</p>
+        <p className="text-sm">Vista previa de los abonos existentes. Consultar no guarda cambios.</p>
         {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
         {temporary && <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm">
           Orden {temporary.order} · {temporary.source} en Cashea · <strong>{temporary.target}</strong> en NEXOSS<br />
@@ -96,7 +96,7 @@ export function CasheaQuotaLinkModal({ movement, companyId, sales, onClose, onSa
           {busy ? 'Verificando…' : 'Ver saldo de la corrección puntual'}
         </button>
         {temporary?.token && <button type="button" disabled={busy} onClick={() => void viewTemporary(true)}
-          className="ml-2 rounded bg-emerald-800 px-3 py-2 text-sm font-bold text-white">Confirmar los tres abonos existentes</button>}
+          className="ml-2 rounded bg-emerald-800 px-3 py-2 text-sm font-bold text-white">Confirmar abonos existentes</button>}
       </div> : !sale ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">No hay una coincidencia única. Revisa la orden en Cashea. Este movimiento queda pendiente.</p>
         : <form className="space-y-3" onSubmit={e => { e.preventDefault(); void run(); }}>
           <p className="text-sm">Factura en NEXOSS: <strong>{sale.numero_factura}</strong> ({String(sale.fecha || '').slice(0,10)}) · {sale.cliente_nombre}</p>
