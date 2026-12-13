@@ -73,3 +73,23 @@ test('el correo de invitación escapa el nombre de la empresa y trae el enlace d
   assert.ok(mail.text.includes('Cajero'));
   assert.ok(mail.subject.startsWith('Te invitaron a'));
 });
+
+test('cada clase de correo puede tener remitente propio sin romper invitaciones', async () => {
+  const env = {
+    RESEND_API_KEY: 're_fake',
+    MAIL_FROM: 'Invitaciones <invita@example.com>',
+    MAIL_FROM_INVOICES: 'Facturas <facturas@example.com>',
+    MAIL_FROM_NOTICES: 'Avisos <avisos@example.com>',
+  };
+  assert.equal(readMailConfig(env).from, env.MAIL_FROM);
+  assert.equal(readMailConfig(env, 'invoices').from, env.MAIL_FROM_INVOICES);
+  assert.equal(readMailConfig(env, 'notices').from, env.MAIL_FROM_NOTICES);
+  assert.equal(readMailConfig({...env,MAIL_FROM_INVOICES:''}, 'invoices').from, env.MAIL_FROM);
+});
+
+test('los avisos no salen accidentalmente desde invitaciones ni desde el usuario SMTP', async () => {
+  const config=readMailConfig({SMTP_HOST:'smtp.example.com', SMTP_USER:'invite@example.com',SMTP_PASS:'fake'},'notices');
+  const r=await sendMail(message,config,{createTransport:()=>{throw new Error('no se debe conectar');}});
+  assert.equal(r.sent,false);
+  assert.match(r.error || '',/MAIL_FROM_NOTICES/);
+});
