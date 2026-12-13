@@ -10,7 +10,7 @@ export function CasheaQuotaLinkModal({ movement, companyId, sales, onClose, onSa
 }) {
   const detail = casheaDetails(movement.notas);
   const matches = useMemo(() => sales.filter(s => !!invoiceKey(detail?.factura) && invoiceKey(s.numero_factura) === invoiceKey(detail?.factura)), [sales, detail?.factura]);
-  const sale = matches.length === 1 ? matches[0] : null;
+  const sale = matches.length === 1 && matches[0].estado !== 'anulada' ? matches[0] : null;
   const [order, setOrder] = useState('');
   const [date, setDate] = useState('');
   const [reference, setReference] = useState('');
