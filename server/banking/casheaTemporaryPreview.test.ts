@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyTemporaryCasheaOrder, previewTemporaryCasheaOrder, readTemporaryPreviewConfig } from './casheaTemporaryPreview.ts';
+import { applyTemporaryCasheaOrder, previewTemporaryCasheaOrder, readTemporaryBatchConfig, readTemporaryPreviewConfig } from './casheaTemporaryPreview.ts';
 import type { CasheaQuery } from './casheaQuotaLink.ts';
 const raw = { until: '2026-12-12T22:00:00Z', order:'000001', source:'A-01', target:'B-01', invoiceTotal:35, instalment:7,
   quota:['1','2','3'].map(n=>({ reference:'Q'+n,date:'2026-11-2'+n,amountBs:'7000.00' })) };
@@ -84,4 +84,81 @@ test('applies only the three rows under a lock, and no earlier update survives a
   assert.ok(persisted.bank.every(b=>b.estado_conciliacion==='conciliado'));
   assert.deepEqual(persisted.bank.map(b=>b.notas), f.bank.map(b=>b.notas));
   await assert.rejects(run(false),/vista previa válida/);
+});
+
+const syntheticBatch = () => ({
+  companyId: '11111111-1111-4111-8111-111111111111', until:raw.until, expectedTotalUsd:74.32,
+  orders:[[8,8],[15],[13.32],[6,6],[18]].map((values,i)=>({
+    order:'90000'+i, source:'OLD-'+i,target:'NEW-'+i, saleDate:'2026-11-17',
+    invoiceTotal:40, opening:i===4?18:30,
+    quota:values.map((assignedUsd,j)=>({reference:'BANK'+i+j,date:'2026-11-2'+j,
+      amountBs:10000+i+j, assignedUsd,quota:i===2?'1,2':i===4?'1,2,3':String(j+1)}))
+  }))
+});
+
+test('accepts only the bounded temporary batch and rejects duplicates, overlapping installments, and changed amounts',()=>{
+  const good=syntheticBatch();
+  const read=(b:unknown)=>readTemporaryBatchConfig(JSON.stringify(b),now);
+  assert.equal(read(good).length,5);
+  assert.deepEqual(read(good).flatMap(c=>c.quota.map(q=>q.assigned)),[800,800,1500,1332,600,600,1800]);
+  assert.deepEqual(read({...good,until:new Date(now).toISOString()}),[]);
+  assert.deepEqual(read({...good,orders:good.orders.slice(1)}),[]);
+  const duplicate = syntheticBatch();
+  duplicate.orders[0].quota[0].reference=duplicate.orders[1].quota[0].reference;
+  assert.deepEqual(read(duplicate),[]);
+  const overlap = syntheticBatch();
+  overlap.orders[0].quota[0].quota='1,2';
+  assert.deepEqual(read(overlap),[]);
+  const changed = syntheticBatch();
+  changed.orders[1].quota[0].assignedUsd=5;
+  assert.deepEqual(read(changed),[]);
+  const reused = syntheticBatch();
+  reused.orders[1].source=reused.orders[0].target;
+  assert.deepEqual(read(reused),[]);
+});
+
+test('a grouped deposit reduces only its actual amount and leaves a partial balance; blocks a competing invoice or changed evidence',async()=>{
+  const cfg=readTemporaryBatchConfig(JSON.stringify(syntheticBatch()),now)[2];
+  const q=cfg.quota[0];
+  const sale={id:'target',numero_factura:cfg.target,fecha:'2026-11-17T18:00:00Z',estado:'completada',
+    total_usd:40,pagos:[{id:'p',cuenta:'Cashea',monto_equivalente_usd:30}],total_cashea_pendiente_usd:30,cashea_abonos:[]};
+  const mov={id:'move',fecha:q.date,referencia:q.reference,banco:'BNC',tipo:'credito_ingreso',monto_bs:q.amountBs/100,
+    estado_conciliacion:'pendiente',notas:'CASHEA_EXCEL_ROW:'+JSON.stringify({factura:cfg.source,orden:cfg.order,cuota:'1, 2',
+      fechaTransaccion:q.date,montoVES:q.amountBs/100,montoAsignado:13.32,tasaCambio:1000})};
+  let competing=false;
+  const ledger:Array<string>=[];
+  const query:CasheaQuery=async(sql,p=[])=>{
+    if (sql.startsWith('LOCK TABLE')) return {rows:[]};
+    if (sql.startsWith('SELECT referencia, notas')) return {rows:p[0]===mov.id&&mov.estado_conciliacion==='pendiente'?[mov]:[]};
+    if (sql.startsWith('SELECT id, numero_factura,')) return {rows:[sale]};
+    if (sql.startsWith('SELECT id, fecha,')) return {rows:[mov]};
+    if (sql.includes("estado IS DISTINCT FROM 'anulada'")) return {rows:competing?[{id:'other'}]:[]};
+    if (sql.startsWith('SELECT id FROM bank_reconciliations')) return {rows:p.length===1?[mov]:[]};
+    if (sql.startsWith('SELECT 1 FROM') || sql.startsWith('SELECT s.id FROM')) return {rows:[]};
+    if (sql.startsWith('UPDATE sales_transactions')) {
+      Object.assign(sale,{pagos:JSON.parse(p[1]),cashea_abonos:JSON.parse(p[2]),total_cashea_pendiente_usd:p[3],estado_cashea:p[4]});
+      ledger.push(sql.split(' ')[1]);return {rows:[sale]};
+    }
+    if (sql.startsWith('UPDATE bank_reconciliations')) {
+      mov.estado_conciliacion='conciliado';
+      ledger.push(sql.split(' ')[1]);return {rows:[mov]};
+    }
+    assert.fail(sql);
+  };
+  const args=[query,mov.id,cfg,'reviewer','2026-12-12'] as const;
+  assert.deepEqual((await previewTemporaryCasheaOrder(...args,false) as {balances:number[]}).balances,[30,16.68]);
+  assert.deepEqual(ledger,[]);
+  competing=true;
+  await assert.rejects(applyTemporaryCasheaOrder(...args),/competidora/);
+  competing=false;
+  mov.monto_bs+=1;
+  await assert.rejects(applyTemporaryCasheaOrder(...args),/monto/);
+  assert.deepEqual(ledger,[]);
+  mov.monto_bs-=1;
+  assert.deepEqual((await applyTemporaryCasheaOrder(...args)).balances,[30,16.68]);
+  assert.equal(sale.total_cashea_pendiente_usd,16.68);
+  assert.equal(Object.getOwnPropertyDescriptor(sale,'estado_cashea')?.value,'conciliado_parcial');
+  assert.deepEqual(ledger,['sales_transactions','bank_reconciliations']);
+  await assert.rejects(applyTemporaryCasheaOrder(...args),/vista previa válida/);
+  assert.equal(ledger.length,2);
 });

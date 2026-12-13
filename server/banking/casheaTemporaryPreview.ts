@@ -1,7 +1,11 @@
 import { casheaDetails, cents, invoiceKey } from '../../src/domain/casheaExistingMovement.ts';
 import { CasheaReviewRequired, parseQuotaEvidence, planCasheaQuota, linkExistingCasheaQuota, type CasheaQuery } from './casheaQuotaLink.ts';
 
-export function readTemporaryPreviewConfig(value: string | undefined, now = Date.now()) {
+type Quota = NonNullable<ReturnType<typeof parseQuotaEvidence>> & {quota:string; assigned:number};
+type Config = {order:string;source:string;target:string;invoiceTotal:number;opening:number;quota:Quota[];
+  saleDate?:string; companyId?:string};
+
+export function readTemporaryPreviewConfig(value: string | undefined, now = Date.now()): Config | null {
   try {
     const c = JSON.parse(value || 'null');
     if (!c || typeof c.order !== 'string' || !/^\d{6,15}$/.test(c.order)
@@ -12,15 +16,53 @@ export function readTemporaryPreviewConfig(value: string | undefined, now = Date
       || !Array.isArray(c.quota) || c.quota.length !== 3) return null;
     const quota = c.quota.map((q: any, i: number) => {
       const e = parseQuotaEvidence({saleId:'preview', order:c.order, reference:q.reference, date:q.date, amountBs:q.amountBs});
-      return e && e.amountBs > 0 ? { ...e, quota:String(i + 1), rawAmount:q.amountBs } : null;
+      return e && e.amountBs > 0 ? { ...e, quota:String(i + 1), assigned:cents(c.instalment)! } : null;
     });
     if (quota.some((q:any) => !q) || new Set(quota.map((q:any) => q.reference)).size !== 3
       || quota.some((q:any, i:number) => i && q.date < quota[i - 1].date)) return null;
     return { order:c.order as string, source:c.source as string, target:c.target as string, invoiceTotal:cents(c.invoiceTotal)!,
-      instalment:cents(c.instalment)!, quota:quota as Array<NonNullable<ReturnType<typeof parseQuotaEvidence>> & {quota:string}> };
+      opening:3*cents(c.instalment)!, quota:quota as Quota[] };
   } catch { return null; }
 }
-type Config = NonNullable<ReturnType<typeof readTemporaryPreviewConfig>>;
+// Separate, expiring, private allowlist for this one batch. No configuration is published in source.
+export function readTemporaryBatchConfig(value: string | undefined, now=Date.now()): Config[] {
+  try {
+    const b = JSON.parse(value || 'null');
+    const expiry = Date.parse(b?.until);
+    if (!Number.isFinite(expiry) || expiry <= now || expiry > now+86_400_000
+      || typeof b.companyId !== 'string' || !/^[a-f0-9-]{36}$/.test(b.companyId)
+      || !Array.isArray(b.orders) || b.orders.length !== 5) return [];
+    const result:Config[] = [];
+    for (const c of b.orders) {
+      if (!c || typeof c.order !== 'string' || !/^\d{6,15}$/.test(c.order)
+        || !invoiceKey(c.source) || !invoiceKey(c.target) || c.source.length>30 || c.target.length>30
+        || invoiceKey(c.source)===invoiceKey(c.target)
+        || typeof c.saleDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(c.saleDate)
+        || !Array.isArray(c.quota) || !c.quota.length || c.quota.length>2) return [];
+      const invoiceTotal=cents(c.invoiceTotal), opening=cents(c.opening);
+      if (!invoiceTotal || !opening || opening>invoiceTotal) return [];
+      const quota:Quota[]=[];
+      const numbers=new Set<string>();
+      for (const q of c.quota) {
+        const e=parseQuotaEvidence({saleId:'preview',order:c.order,reference:q?.reference,date:q?.date,amountBs:q?.amountBs});
+        const assigned=cents(q?.assignedUsd);
+        if (!e || !assigned || e.date<c.saleDate || typeof q.quota!=='string' || !/^[1-9]\d*(?:,[1-9]\d*)*$/.test(q.quota)) return [];
+        for (const num of q.quota.split(',')) {
+          if(numbers.has(num)) return [];
+          numbers.add(num);
+        }
+        quota.push({...e,quota:q.quota,assigned});
+      }
+      if(quota.reduce((a,q)=>a+q.assigned,0)>opening || quota.some((q,i)=>i>0 && q.date<quota[i-1].date)) return [];
+      result.push({order:c.order,source:c.source,target:c.target,invoiceTotal,opening,saleDate:c.saleDate,companyId:b.companyId,quota});
+    }
+    const allRef=result.flatMap(c=>c.quota.map(q=>q.reference.toUpperCase()));
+    if (allRef.length!==7 || new Set(allRef).size!==7 || result.flatMap(c=>c.quota).reduce((a,q)=>a+q.assigned,0)!==cents(b.expectedTotalUsd)
+      || new Set(result.map(c=>c.order)).size!==5 || new Set(result.flatMap(c=>[invoiceKey(c.source),invoiceKey(c.target)])).size!==10) return [];
+    return result;
+  } catch {return [];}
+}
+
 function stop(message: string): never { throw new CasheaReviewRequired(message); }
 
 export async function previewTemporaryCasheaOrder(query: CasheaQuery, id: string, config: Config, actor: string, today: string, availableOnly: boolean) {
@@ -28,21 +70,30 @@ export async function previewTemporaryCasheaOrder(query: CasheaQuery, id: string
     WHERE id=$1 AND estado_conciliacion='pendiente' AND tipo='credito_ingreso'`,[id])).rows[0];
   const detail=casheaDetails(chosen?.notas);
   if (!detail || detail.orden!==config.order || invoiceKey(detail.factura)!==invoiceKey(config.source)
-    || !config.quota.some(q=>q.reference===chosen.referencia && q.quota===detail.cuota)) return null;
+    || !config.quota.some(q=>q.reference===chosen.referencia && q.quota===detail.cuota.replace(/\s+/g,''))) return null;
   if (availableOnly) return {available:true};
   const found=await query(`SELECT id, numero_factura, fecha, estado, total_usd, pagos, estado_cashea, total_cashea_pendiente_usd, cashea_abonos
     FROM sales_transactions WHERE regexp_replace(upper(numero_factura),'[^A-Z0-9]','','g')=$1 LIMIT 2`,[invoiceKey(config.target)]);
   let sale=found.rows[0];
+  if (config.saleDate) {
+    const competing = await query(`SELECT id FROM sales_transactions
+      WHERE regexp_replace(upper(numero_factura),'[^A-Z0-9]','','g')=$1
+      AND estado IS DISTINCT FROM 'anulada' LIMIT 1`,[invoiceKey(config.source)]);
+    const day = (sale?.fecha instanceof Date ? sale.fecha.toISOString() : String(sale?.fecha ?? '')).slice(0,10);
+    if (competing.rows.length || day!==config.saleDate)
+      return stop('Hay una factura competidora o cambió la fecha de la factura. No se aplicó nada.');
+  }
   if (found.rows.length!==1 || sale.estado!=='completada' || cents(sale.total_usd)!==config.invoiceTotal
-    || cents(sale.total_cashea_pendiente_usd)!==3*config.instalment || !Array.isArray(sale.cashea_abonos) || sale.cashea_abonos.length)
+    || cents(sale.total_cashea_pendiente_usd)!==config.opening || !Array.isArray(sale.cashea_abonos) || sale.cashea_abonos.length)
     return stop('La factura vigente o su saldo inicial no coincide con la corrección puntual.');
-  const balances=[3*config.instalment/100];
-  for (const [i,q] of config.quota.entries()) {
+  const balances=[config.opening/100];
+  let expected=config.opening;
+  for (const q of config.quota) {
     if (q.date>today) return stop('La fecha de un depósito es futura.');
     const matches=await query(`SELECT id, fecha, banco, tipo, referencia, monto_bs, estado_conciliacion, vinculado_tipo, vinculado_id, notas
       FROM bank_reconciliations WHERE upper(trim(referencia))=$1 AND tipo='credito_ingreso' LIMIT 2`,[q.reference.toUpperCase()]);
     const m=matches.rows[0], d=casheaDetails(m?.notas);
-    if (matches.rows.length!==1 || d?.cuota!==q.quota || d.assignedCents!==config.instalment)
+    if (matches.rows.length!==1 || d?.cuota.replace(/\s+/g,'')!==q.quota || d.assignedCents!==q.assigned)
       return stop('La referencia no es única o no coincide con la cuota verificada.');
     const used=await query(`SELECT 1 FROM sales_transactions s
       CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.cashea_abonos)='array' THEN s.cashea_abonos ELSE '[]'::jsonb END) a
@@ -50,7 +101,8 @@ export async function previewTemporaryCasheaOrder(query: CasheaQuery, id: string
       OR (a->>'orden'=$3 AND s.id<>$4) LIMIT 1`,[q.reference.toUpperCase(),m.id,config.order,sale.id]);
     if (used.rows.length) return stop('La referencia o la orden ya se aplicó a otra operación.');
     const plan=planCasheaQuota(m,sale,{ ...q, saleId:sale.id },actor,config);
-    if (plan.remaining!==(2-i)*config.instalment/100) return stop('La proyección del saldo no coincide.');
+    expected-=q.assigned;
+    if (plan.remaining!==expected/100) return stop('La proyección del saldo no coincide.');
     balances.push(plan.remaining);
     sale={ ...sale, pagos:plan.payments, cashea_abonos:plan.history, total_cashea_pendiente_usd:plan.remaining, estado_cashea:plan.status };
   }
@@ -67,7 +119,7 @@ export async function applyTemporaryCasheaOrder(query: CasheaQuery, id: string, 
   for (const [i,q] of config.quota.entries()) {
     const rows=(await query("SELECT id FROM bank_reconciliations WHERE upper(trim(referencia))=$1 AND tipo='credito_ingreso' LIMIT 2",[q.reference.toUpperCase()])).rows;
     if(rows.length!==1) return stop('La referencia dejó de ser única.');
-    const result=await linkExistingCasheaQuota(query,rows[0].id,{...q,saleId:sale[0].id},actor,(3-i)*config.instalment,today,config);
+    const result=await linkExistingCasheaQuota(query,rows[0].id,{...q,saleId:sale[0].id},actor,cents(preview.balances![i])!,today,config);
     if(result.alreadyApplied || result.remaining!==preview.balances![i+1]) return stop('El resultado no coincide con la vista previa.');
   }
   return {order:config.order,target:config.target,balances:preview.balances,applied:true,quotaCount:config.quota.length};
