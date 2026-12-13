@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=24.12.0 <25"
   },
   "scripts": {
     "dev": "node --experimental-strip-types server.ts",
@@ -19,7 +19,7 @@
     "test:multiempresa:postgres": "node --experimental-strip-types --test server/multiempresa/postgresControlPlaneRepository.integration.test.ts server/collections/makdCredit.integration.test.ts server/routes/accountingFirmRoutes.integration.test.ts server/routes/dentalPlan.integration.test.ts server/routes/dentalActaSigning.integration.test.ts server/multiempresa/tenantDatabaseIsolation.integration.test.ts && node --experimental-strip-types --test server/purchases/commitPurchaseInvoice.integration.test.ts",
     "test:release-regressions": "node --experimental-strip-types --test server/banking/casheaTemporaryPreview.test.ts src/domain/fiscalInspection.test.ts tests/domain.test.mjs",
     "audit:release": "npm audit --omit=dev --audit-level=high",
-    "test:auth": "node --experimental-strip-types --test server/auth/firebaseAuth.test.ts",
+    "test:auth": "node --experimental-strip-types --test server/auth/firebaseAuth.test.ts tests/firebase-client.test.mjs",
     "prebuild": "node scripts/install-ghostscript.mjs"
   },
   "dependencies": {
@@ -35,7 +35,7 @@
     "dotenv": "^17.2.3",
     "esbuild": "^0.25.0",
     "express": "^4.21.2",
-    "firebase": "^12.18.0",
+    "firebase": "13.5.0",
     "firebase-admin": "^14.5.0",
     "jsbarcode": "^3.12.1",
     "lucide-react": "^0.546.0",

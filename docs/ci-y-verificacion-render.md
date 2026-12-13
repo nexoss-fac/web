@@ -20,7 +20,7 @@ El test PostgreSQL de integración omite su ejecución cuando no existe `CONTROL
 
 ## Condición para publicar
 
-Exigir `Verify (Node.js 22)` y `Dependency audit` en la protección de la rama de producción, sin permitir integraciones directas que omitan dichos controles. La configuración de GitHub y Render es independiente de este workflow; mientras la protección no esté confirmada, un despliegue automático por commit no queda protegido por este cambio. En Render, usar despliegue tras controles aprobados o revisar manualmente el commit y los dos resultados antes de liberar. No aplicar estos cambios operativos desde una rama de trabajo.
+Exigir `Verify (Node.js 24)` y `Dependency audit` en la protección de la rama de producción, sin permitir integraciones directas que omitan dichos controles. La configuración de GitHub y Render es independiente de este workflow; mientras la protección no esté confirmada, un despliegue automático por commit no queda protegido por este cambio. En Render, usar despliegue tras controles aprobados o revisar manualmente el commit y los dos resultados antes de liberar. No aplicar estos cambios operativos desde una rama de trabajo. Al preparar el cambio a Node 24, actualizar el nombre de la comprobación requerida solo después de confirmar ambos resultados en el candidato.
 
 ## Verificación requerida en Render
 
