@@ -20,7 +20,7 @@ export function CasheaQuotaLinkModal({ movement, companyId, sales, onClose, onSa
   const [busy, setBusy] = useState(false);
 
   const [repairAvailable, setRepairAvailable] = useState(false);
-  const [temporary, setTemporary] = useState<{order:string; source:string; target:string; balances:number[]} | null>(null);
+  const [temporary, setTemporary] = useState<{order:string; source:string; target:string; balances:number[]; token?:string; expires?:number} | null>(null);
   const temporaryUrl = '/api/bank-reconciliations/' + encodeURIComponent(movement.id) + '/cashea-temporary-preview';
   useEffect(() => {
     if (sale || !detail?.orden) return;
@@ -33,15 +33,21 @@ export function CasheaQuotaLinkModal({ movement, companyId, sales, onClose, onSa
     }).then(async r=>{ if(r.ok && (await r.json()).available && !controller.signal.aborted) setRepairAvailable(true); }).catch(()=>{});
     return () => controller.abort();
   },[sale,detail?.orden,companyId,temporaryUrl]);
-  const viewTemporary = async () => {
+  const viewTemporary = async (apply = false) => {
     setBusy(true);
     setError('');
     setTemporary(null);
     try {
       if (localStorage.getItem('nexoss_active_company_id') !== companyId) throw new Error('Cambió la empresa activa. Abre el movimiento nuevamente.');
       const r = await fetch(temporaryUrl,{method:'POST',headers:{'Content-Type':'application/json','X-Company-Id':companyId},
-        body:JSON.stringify({companyId,mode:'preview'})});
+        body:JSON.stringify({companyId,mode:apply ? 'apply' : 'preview',token:apply ? temporary?.token : undefined,expires:apply ? temporary?.expires : undefined})});
       const result = await r.json().catch(()=>({}));
+      if (apply) {
+        if (!r.ok || result.applied!==true || result.quotaCount!==3 || !Array.isArray(result.balances)
+          || result.balances.at(-1)!==0 || result.target!==temporary?.target) throw new Error(result.error || 'No se confirmó el resultado. Revisa la factura antes de reintentar.');
+        onSaved('Tres cuotas conciliadas en los movimientos existentes. Factura '+result.target+' · Saldo Cashea US$0,00.');
+        return;
+      }
       if (!r.ok || !result.readOnly || !Array.isArray(result.balances)) throw new Error(result.error || 'La vista previa no está disponible.');
       setTemporary(result);
     } catch (e) {setError(e instanceof Error ? e.message : 'No se pudo comprobar el saldo.');}
@@ -80,7 +86,7 @@ export function CasheaQuotaLinkModal({ movement, companyId, sales, onClose, onSa
       <p className="text-sm text-slate-600">Se usa el ingreso que ya está en NEXOSS. No se crea otro movimiento.</p>
       <p className="rounded-lg bg-slate-100 p-2 text-sm">Factura del reporte: <strong>{detail?.factura}</strong> · Cuota: {detail?.cuota}</p>
       {!sale && repairAvailable ? <div className="space-y-3">
-        <p className="text-sm">Vista previa temporal de tres cuotas existentes. No guarda cambios.</p>
+        <p className="text-sm">Vista previa de tres cuotas existentes. Consultar no guarda cambios.</p>
         {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
         {temporary && <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm">
           Orden {temporary.order} · {temporary.source} en Cashea · <strong>{temporary.target}</strong> en NEXOSS<br />
@@ -89,6 +95,8 @@ export function CasheaQuotaLinkModal({ movement, companyId, sales, onClose, onSa
         <button type="button" disabled={busy} onClick={() => void viewTemporary()} className="rounded bg-slate-900 px-3 py-2 text-sm font-bold text-white">
           {busy ? 'Verificando…' : 'Ver saldo de la corrección puntual'}
         </button>
+        {temporary?.token && <button type="button" disabled={busy} onClick={() => void viewTemporary(true)}
+          className="ml-2 rounded bg-emerald-800 px-3 py-2 text-sm font-bold text-white">Confirmar los tres abonos existentes</button>}
       </div> : !sale ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">No hay una coincidencia única. Revisa la orden en Cashea. Este movimiento queda pendiente.</p>
         : <form className="space-y-3" onSubmit={e => { e.preventDefault(); void run(); }}>
           <p className="text-sm">Factura en NEXOSS: <strong>{sale.numero_factura}</strong> ({String(sale.fecha || '').slice(0,10)}) · {sale.cliente_nombre}</p>
