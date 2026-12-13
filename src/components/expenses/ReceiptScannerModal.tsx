@@ -59,6 +59,8 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
 
   // Scanning state
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
+  const [isSavingExpense, setIsSavingExpense] = useState(false);
+  const expenseSaveInFlight = useRef(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
 
@@ -454,7 +456,10 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
       monto_usd = effectiveRate > 0 ? Number((montoNum / effectiveRate).toFixed(2)) : 0;
     }
 
-    addExpense({
+    if (expenseSaveInFlight.current) return;
+    expenseSaveInFlight.current = true;
+    setIsSavingExpense(true);
+    const saved = await addExpense({
       fecha: fechaVal,
       categoria: categoriaVal,
       descripcion: descripcionVal,
@@ -470,7 +475,14 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
       registrado_por: userRole === 'admin' ? 'Administrador' : 'Cajera Turno',
       notas: detallesVal ? `[Escaneado IA]: ${detallesVal}` : 'Escaneado automáticamente con foto',
       foto_factura: fotoFactura,
+    }).finally(() => {
+      expenseSaveInFlight.current = false;
+      setIsSavingExpense(false);
     });
+    if (saved.saved === false) {
+      setAnalysisError(saved.error);
+      return;
+    }
 
     setExchangeRateForDate(fechaVal, effectiveRate);
 
@@ -1155,12 +1167,14 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">
-                      N° Factura / Control / Ref
+                      N° Factura, orden o referencia del pago
                     </label>
                     <input
                       type="text"
                       placeholder="Ej: FAC-9041 / 592819"
                       value={comprobanteRef}
+                      maxLength={80}
+                      required={paymentMethod === 'transferencia_bancaria'}
                       onChange={(e) => setComprobanteRef(e.target.value)}
                       className="w-full p-2 bg-slate-50 border border-slate-200 rounded-lg focus:bg-white"
                     />
@@ -1191,10 +1205,11 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
                   </button>
                   <button
                     type="submit"
+                    disabled={isSavingExpense || !!justUploadedMessage}
                     className="flex items-center gap-1.5 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-xs transition cursor-pointer"
                   >
                     <Check className="w-4 h-4" />
-                    <span>Confirmar y Subir Gasto</span>
+                    <span>{isSavingExpense ? 'Comprobando referencia…' : 'Confirmar y Subir Gasto'}</span>
                   </button>
                 </div>
               </form>

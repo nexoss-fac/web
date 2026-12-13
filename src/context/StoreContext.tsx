@@ -34,7 +34,7 @@ import {
 } from '../utils/dateUtils';
 import { 
   fetchExpensesApi, 
-  saveExpenseApi, 
+  saveExpenseApi, type ExpenseSaveResult,
   deleteExpenseApi,
   fetchBankReconciliationsApi,
   saveBankReconciliationApi,
@@ -112,7 +112,7 @@ interface StoreContextType {
   expenses: Expense[];
   bankMovements: BankMovement[];
   currencyPurchases: CurrencyPurchase[];
-  addExpense: (expense: Omit<Expense, 'id' | 'created_at'>) => void;
+  addExpense: (expense: Omit<Expense, 'id' | 'created_at'>) => Promise<ExpenseSaveResult>;
   deleteExpense: (id: string) => void;
   updateExpense: (id: string, updates: Partial<Expense>) => void;
   addBankMovement: (movement: Omit<BankMovement, 'id' | 'created_at'>) => void;
@@ -2136,7 +2136,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   // Add Expense
-  const addExpense = (expenseData: Omit<Expense, 'id' | 'created_at'>) => {
+  const addExpense = async (expenseData: Omit<Expense, 'id' | 'created_at'>): Promise<ExpenseSaveResult> => {
+    const companyId = activeCompanyId;
     const transferAccount = expenseData.metodo_pago === 'transferencia_bancaria'
       ? findExpenseTransferAccount(accounts, expenseData.cuenta_origen, expenseData.moneda)
       : undefined;
@@ -2147,8 +2148,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       created_at: new Date().toISOString(),
     };
 
-    // Update expenses list
-    setExpenses((prev) => [newExpense, ...prev]);
+    const saved = await saveExpenseApi(newExpense);
+    if (!saved.saved) return saved;
+    // La solicitud pudo terminar después de un cambio de empresa.
+    if (previousTenantIdRef.current !== companyId) return saved;
+    setExpenses((prev) => prev.some(e => e.id === newExpense.id) ? prev : [newExpense, ...prev]);
 
     // Deduct from account balance if account matches
     setAccounts((prevAccounts) => {
@@ -2167,14 +2171,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       });
     });
 
-    // Save to Neon API in background
-    saveExpenseApi(newExpense).catch((e) => console.warn('Could not sync expense to Neon:', e));
-
     addNotification(
       'Gasto Registrado',
       `${expenseData.categoria}: $${expenseData.monto_usd.toFixed(2)} (${expenseData.descripcion})`,
       'info'
     );
+    return saved;
   };
 
   const deleteExpense = (id: string) => {
