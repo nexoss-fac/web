@@ -76,7 +76,9 @@ export function registerCasheaQuotaRoutes(app: Express, adminOnly: RequestHandle
       if (!config) return res.sendStatus(404);
       if (mode==='available') return res.json({available:true});
       // The one-time batch release is read-only, independently of environment configuration.
-      const mayApply = !config.companyId && process.env.NEXOSS_CASHEA_TEMPORARY_APPLY === config.order;
+      const mayApply = config.companyId
+    ? process.env.NEXOSS_CASHEA_PUNCTUAL_APPLY === batch.map(c => c.order).sort().join(',')
+    : process.env.NEXOSS_CASHEA_TEMPORARY_APPLY === config.order;
       if (mode === 'apply' && !mayApply) return res.sendStatus(405);
       if (mode === 'apply') {
         const { token, expires } = req.body;
