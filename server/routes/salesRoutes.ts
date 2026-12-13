@@ -6,7 +6,7 @@ import { logger } from '../logger.ts';
 import { validateSaleTotals } from '../sales/saleTotals.ts';
 import { applySaleToStore, pickUpdatableSaleFields, voidSaleInStore } from '../sales/localSales.ts';
 import type { ServerStoreState } from '../../server.ts';
-import { sendMail } from '../mail/mailer.ts';
+import { readMailConfig, sendMail } from '../mail/mailer.ts';
 import { buildSaleInvoicePdf, type InvoicePdfCompany } from '../sales/invoicePdf.ts';
 
 /** Lo que las rutas de ventas necesitan del servidor; se inyecta para poder probarlas sin disco ni Neon. */
@@ -80,7 +80,7 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
         text: `Adjuntamos la factura ${invoiceNumber} emitida por ${companyName}. Gracias por su preferencia.`,
         html: `<div style="font-family:Arial,sans-serif;color:#172033;line-height:1.5"><h2>Factura ${escapedInvoiceNumber}</h2><p>Adjuntamos el comprobante de venta emitido por <strong>${escapedCompanyName}</strong>.</p><p>Gracias por su preferencia.</p></div>`,
         attachments: [{ filename: `Factura-${invoiceNumber.replace(/[^a-zA-Z0-9_-]/g, '-')}.pdf`, content: pdf.toString('base64'), contentType: 'application/pdf' }],
-      });
+      }, readMailConfig(process.env, 'invoices'));
 
       if (sql) {
         try {

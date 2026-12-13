@@ -13,10 +13,12 @@ export interface MailMessage {
 }
 
 export type MailProvider = 'smtp' | 'resend' | 'none';
+export type MailPurpose = 'invitations' | 'invoices' | 'notices';
 
 export interface MailConfig {
   provider: MailProvider;
   from: string;
+  requiredFromSetting?: string;
   smtp?: { host: string; port: number; secure: boolean; user: string; pass: string };
   resendApiKey?: string;
 }
@@ -35,9 +37,15 @@ export interface MailDeps {
 
 type Env = Record<string, string | undefined>;
 
-export function readMailConfig(env: Env = process.env): MailConfig {
-  const from = (env.MAIL_FROM || '').trim();
-  const requested = (env.MAIL_PROVIDER || '').trim().toLowerCase();
+export function readMailConfig(env: Env = process.env, purpose: MailPurpose = 'invitations'): MailConfig {
+  const defaultFrom = (env.MAIL_FROM || '').trim();
+  const from = purpose === 'invoices' ? (env.MAIL_FROM_INVOICES || '').trim() || defaultFrom
+    : purpose === 'notices' ? (env.MAIL_FROM_NOTICES || '').trim() : defaultFrom;
+  const requiredFromSetting = purpose === 'notices' ? 'MAIL_FROM_NOTICES' : undefined;
+  // Opt in only when this purpose has its own sender. Never switch invitations.
+  const dedicatedFrom = purpose === 'invoices' ? env.MAIL_FROM_INVOICES : purpose === 'notices' ? env.MAIL_FROM_NOTICES : '';
+  const operationalResend = Boolean(dedicatedFrom?.trim()) && (env.MAIL_OPERATIONAL_PROVIDER || '').trim().toLowerCase() === 'resend';
+  const requested = operationalResend ? 'resend' : (env.MAIL_PROVIDER || '').trim().toLowerCase();
   const smtpHost = (env.SMTP_HOST || '').trim();
   const resendKey = (env.RESEND_API_KEY || '').trim();
 
@@ -48,7 +56,7 @@ export function readMailConfig(env: Env = process.env): MailConfig {
   if (provider === 'smtp') {
     const port = Number(env.SMTP_PORT) || 587;
     return {
-      provider, from: from || (env.SMTP_USER || '').trim(),
+      provider, requiredFromSetting, from: from || (purpose === 'notices' ? '' : (env.SMTP_USER || '').trim()),
       smtp: {
         host: smtpHost, port,
         // 465 usa TLS directo; 587 y 25 negocian STARTTLS.
@@ -57,14 +65,14 @@ export function readMailConfig(env: Env = process.env): MailConfig {
       },
     };
   }
-  if (provider === 'resend') return { provider, from, resendApiKey: resendKey };
-  return { provider: 'none', from };
+  if (provider === 'resend') return { provider, from, requiredFromSetting, resendApiKey: resendKey };
+  return { provider: 'none', from, requiredFromSetting };
 }
 
 /** Texto de ayuda para quien configura: qué falta, sin mostrar valores secretos. */
 export function mailConfigProblem(config: MailConfig): string | null {
   if (config.provider === 'none') return 'No hay correo configurado (define SMTP_HOST o RESEND_API_KEY en el archivo .env).';
-  if (!config.from) return 'Falta MAIL_FROM (el remitente) en el archivo .env.';
+  if (!config.from) return `Falta ${config.requiredFromSetting || 'MAIL_FROM'} (el remitente) en el archivo .env.`;
   if (config.provider === 'smtp' && (!config.smtp?.host || !config.smtp.user || !config.smtp.pass)) return 'Faltan SMTP_HOST, SMTP_USER o SMTP_PASS en el archivo .env.';
   if (config.provider === 'resend' && !config.resendApiKey) return 'Falta RESEND_API_KEY en el archivo .env.';
   return null;

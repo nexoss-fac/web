@@ -64,3 +64,14 @@ Instala la app "ntfy" y suscríbete a un tema con un nombre largo e imposible de
 Por defecto avisa ventas y gastos. Para solo ventas: `NOTIFY_EVENTS=sale`.
 
 Los avisos no incluyen RIF, teléfono ni correo del cliente. Un gasto solo avisa si se guarda por el servidor (con Neon conectado), y cada venta o gasto avisa una sola vez aunque se reenvíe.
+
+
+## Remitentes separados
+
+- `MAIL_FROM`: remitente actual; queda para invitaciones y correos de acceso.
+- `MAIL_FROM_INVOICES`: remitente para facturas. Si está vacío, conserva la configuración previa para no interrumpir el envío.
+- `MAIL_FROM_NOTICES`: remitente para avisos internos. Debe configurarse explícitamente; no se usa el de invitaciones como respaldo.
+
+Los tres pueden usar un solo proveedor de envío con direcciones autorizadas, sin contratar buzones separados si solo se necesita enviar. Si van a recibir respuestas, configura buzones o alias con destino aprobado. Valida el dominio y cada remitente antes de abrir envíos reales. Las variables no crean direcciones ni activan tareas programadas.
+
+Para reportes de ventas, proponer un envío por empresa y período: diario al cierre, semanal el lunes sobre la semana cerrada y mensual el día 1 sobre el mes cerrado. Separar ventas, cobros y saldo pendiente; excluir anuladas de ventas netas y mostrar anulaciones aparte. Resolver destinatarios con membresías activas y permisos, y no exportar datos identificables. Administración recibe el informe; Caja solo un corte operativo si se configura. No programar ni activar envíos hasta confirmar canales, destinatarios y horas por empresa.
