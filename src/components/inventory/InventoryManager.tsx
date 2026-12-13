@@ -26,9 +26,13 @@ import {
   UploadCloud,
   Barcode,
   Copy,
+  List,
+  LayoutGrid,
+  Images,
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { ShoeProduct, ShoeType, MovementType, ProductCategory } from '../../types';
+import { PurchaseProductPhoto } from './PurchaseProductPhoto';
 import { ProductFormModal } from './ProductFormModal';
 import { StockMovementModal } from './StockMovementModal';
 import { descendingFootwearTags, groupFootwearModels } from '../../domain/footwearDisplayOrder';
@@ -42,6 +46,13 @@ import { PurchaseInvoiceScanner } from './PurchaseInvoiceScanner';
 import { ShoeAiResult } from '../../services/aiShoeService';
 import { COMPANY_INDUSTRIES, resolveIndustryTemplate } from '../../domain/companyIndustries';
 import { AleInventoryAssistant } from './AleInventoryAssistant';
+
+const PURCHASE_CATALOG_VIEWS = [
+  { id: 'list', label: 'Lista', icon: List },
+  { id: 'cards', label: 'Tarjetas', icon: LayoutGrid },
+  { id: 'gallery', label: 'Galería', icon: Images },
+] as const;
+type PurchaseCatalogView = typeof PURCHASE_CATALOG_VIEWS[number]['id'];
 
 interface InventoryManagerProps {
   canPrintProductionLabels?: boolean;
@@ -71,6 +82,30 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
     userRole,
     forceSync,
   } = useStore();
+
+  const catalogViewKey = `nexoss_purchase_catalog_view:${activeCompanyId}`;
+  const [view, setView] = useState<PurchaseCatalogView>(() => {
+    try {
+      const saved = localStorage.getItem(catalogViewKey);
+      if (saved === 'list' || saved === 'gallery') return saved;
+    } catch { /* The preference is optional when storage is disabled. */ }
+    return 'cards';
+  });
+  const chooseView = (value: PurchaseCatalogView) => {
+    setView(value);
+    try { localStorage.setItem(catalogViewKey, value); } catch { /* Keep in-session choice. */ }
+  };
+  const compact = view === 'list';
+  const gallery = view === 'gallery';
+  const cardPhotoSize = gallery ? 'h-64 w-full sm:h-72 xl:h-80' : 'h-48 w-full sm:h-56';
+  const catalogColumns = gallery ? 'lg:grid-cols-2' : 'sm:grid-cols-2 2xl:grid-cols-3';
+  const footwearColumns = compact
+    ? ''
+    : gallery
+      ? 'xl:grid-cols-2'
+      : groupShoeModels ? 'lg:grid-cols-2' : 'sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4';
+  const tableCell = compact ? 'xl:px-3 xl:py-3' : '';
+  const rowLabelClass = `mb-1 block text-[10px] font-semibold text-slate-500 ${compact ? 'xl:hidden' : ''}`;
 
   const [activeSubTab, setActiveSubTab] = useState<'catalog' | 'kardex' | 'alerts'>('catalog');
 
@@ -364,10 +399,10 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
             type="button"
             onClick={() => setIsAleOpen(true)}
             className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-cyan-300 font-semibold rounded-xl text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer shrink-0 whitespace-nowrap border border-slate-700"
-            title="ALE: asistente de recepción y reconocimiento de productos"
+            title="Lexx: asistente de recepción y reconocimiento de productos"
           >
             <Sparkles className="w-4 h-4 text-cyan-400" />
-            <span>ALE · Asistente IA</span>
+            <span>Lexx · Asistente IA</span>
           </button>
 
           {isFootwear && (
@@ -664,15 +699,35 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
             )}
           </div>
 
+          <div role="group" aria-label="Vista de productos en Compras" className="flex flex-wrap items-center gap-1">
+            {PURCHASE_CATALOG_VIEWS.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={view === id}
+                onClick={() => chooseView(id)}
+                className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${view === id ? 'border-indigo-700 bg-indigo-600 text-white' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
+              >
+                <Icon className="h-4 w-4" aria-hidden="true" />
+                {label}
+              </button>
+            ))}
+          </div>
+
           {isFootwear && (
-            <div className={groupShoeModels ? "grid grid-cols-1 xl:grid-cols-2 gap-4" : "grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4"}>
+            <div className={`grid grid-cols-1 gap-4 ${footwearColumns}`}>
               {(groupShoeModels ? groupedModels : filteredProducts.map(p => ({ key: p.id, label: p.nombre, representative: p, variants: [p] }))).map(({ key, label, representative, variants }) => (
                 <article key={key} className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-                  {groupShoeModels && <header className="flex items-center gap-3 p-4 border-b border-slate-100">
-                    {variants.find(p => p.imagen)?.imagen && <img src={variants.find(p => p.imagen)?.imagen} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-16 w-16 shrink-0 rounded-lg bg-slate-50 object-contain" />}
+                  {groupShoeModels && <header className={`border-b border-slate-100 p-4 ${compact ? 'flex items-center gap-3' : 'space-y-3'}`}>
+                    <PurchaseProductPhoto
+                      src={representative.imagen || variants.find(p => p.imagen)?.imagen}
+                      alt={label}
+                      compact={compact}
+                      className={compact ? 'h-20 w-20 shrink-0' : cardPhotoSize}
+                    />
                     <div className="min-w-0">
-                      <div className="text-[10px] uppercase tracking-wider font-bold text-indigo-600">{representative.marca} {representative.modelo && `· ${representative.modelo}`}</div>
-                      <h3 className="text-sm break-words font-bold text-slate-900">{label}</h3>
+                      <div className="break-words text-[10px] font-bold uppercase tracking-wider text-indigo-600">{representative.marca} {representative.modelo && `· ${representative.modelo}`}</div>
+                      <h3 className="break-words text-base font-bold text-slate-900">{label}</h3>
                     </div>
                   </header>}
                   <div className="divide-y divide-slate-100">
@@ -684,18 +739,18 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
                     {groupShoeModels ? <div className="px-4 pt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
                       <span className="font-bold text-slate-900">{p.talla ? `Talla ${p.talla}` : 'Sin talla'}{p.color && ` · ${p.color}`}</span>
                       <span className={isOutOfStock ? 'text-rose-700' : isLowStock ? 'text-amber-700' : 'text-emerald-700'}>{p.stock > 0 ? `${p.stock} pares` : 'Agotado'}</span>
-                    </div> : <div className="relative p-3">
-                      <div className="h-52 sm:h-48 rounded-xl bg-slate-50 border border-slate-100 overflow-hidden flex items-center justify-center">
-                        {p.imagen ? <img src={p.imagen} alt={p.nombre} loading="lazy" referrerPolicy="no-referrer" className="w-full h-full object-contain p-2" /> : <div className="text-5xl">👟</div>}
+                    </div> : <div className={`relative p-3 ${compact ? 'flex items-center gap-2' : ''}`}>
+                      <PurchaseProductPhoto src={p.imagen} alt={p.nombre} compact={compact} className={compact ? 'h-20 w-20 shrink-0' : cardPhotoSize} />
+                      <div className={compact ? 'flex flex-wrap gap-2' : 'absolute inset-x-5 top-5 flex flex-wrap justify-between gap-2'}>
+                        <span className="rounded-md bg-slate-900 px-2.5 py-1 text-xs font-bold text-white shadow">Talla: {p.talla}</span>
+                        <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${isOutOfStock ? 'bg-rose-100 text-rose-700' : isLowStock ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                          {isOutOfStock ? 'AGOTADO' : isLowStock ? `Últimos ${p.stock}` : `${p.stock} pares`}
+                        </span>
                       </div>
-                      <span className="absolute top-5 left-5 px-2.5 py-1 rounded-md bg-slate-900 text-white text-xs font-bold shadow">Talla: {p.talla}</span>
-                      <span className={`absolute top-5 right-5 px-2 py-1 rounded-full text-[10px] font-bold ${isOutOfStock ? 'bg-rose-100 text-rose-700' : isLowStock ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>
-                        {isOutOfStock ? 'AGOTADO' : isLowStock ? `Últimos ${p.stock}` : `${p.stock} pares`}
-                      </span>
                     </div>}
                     <div className="px-4 pb-4 flex-1 flex flex-col">
                       {!groupShoeModels && <><div className="text-[10px] uppercase tracking-wider font-bold text-indigo-600">{p.marca} · {p.tipo}</div>
-                      <h3 className="mt-1 text-sm font-bold text-slate-900 leading-snug line-clamp-2">{p.nombre}</h3>
+                      <h3 className="mt-1 wrap-anywhere text-sm font-bold leading-snug text-slate-900">{p.nombre}</h3>
                       <div className="mt-1 text-xs text-slate-500">
                         <div className="font-medium text-slate-600">{p.color || 'Color no indicado'}</div>
                         {p.descripcion && (
@@ -745,26 +800,26 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
               ))}
             </div>
           )}
-          {!isFootwear && <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs min-w-[850px]">
-                <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider text-[10px] font-bold border-b border-slate-200">
-                  <tr>
-                    <th className="py-3 px-4 min-w-[220px]">{isFootwear ? 'Calzado / Modelo' : productLabel}</th>
-                    <th className="py-3 px-2.5 text-center min-w-[65px]">{industry.variantLabel}</th>
-                    <th className="py-3 px-3 min-w-[110px]">Marca / Categoría</th>
-                    <th className="py-3 px-3 text-right min-w-[75px]">Costo ($)</th>
-                    <th className="py-3 px-3 text-right min-w-[85px]">PVP ($)</th>
-                    <th className="py-3 px-3 text-right min-w-[80px]">Margen</th>
-                    <th className="py-3 px-3 text-center min-w-[110px]">Stock en Vivo</th>
-                    <th className="py-3 px-3 text-center min-w-[190px] whitespace-nowrap">Acciones</th>
+          {!isFootwear && <div className={compact ? 'xl:overflow-hidden xl:rounded-xl xl:border xl:border-slate-200 xl:bg-white xl:shadow-xs' : ''}>
+            <div className={compact ? 'xl:overflow-x-auto' : ''}>
+              <table role="table" className={`block w-full text-left text-xs ${compact ? 'xl:table xl:min-w-[850px]' : ''}`}>
+                <thead role="rowgroup" className={`sr-only border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500 ${compact ? 'xl:not-sr-only' : ''}`}>
+                  <tr role="row">
+                    <th role="columnheader" scope="col" className="py-3 px-4 min-w-[220px]">{isFootwear ? 'Calzado / Modelo' : productLabel}</th>
+                    <th role="columnheader" scope="col" className="py-3 px-2.5 text-center min-w-[65px]">{industry.variantLabel}</th>
+                    <th role="columnheader" scope="col" className="py-3 px-3 min-w-[110px]">Marca / Categoría</th>
+                    <th role="columnheader" scope="col" className="py-3 px-3 text-right min-w-[75px]">Costo ($)</th>
+                    <th role="columnheader" scope="col" className="py-3 px-3 text-right min-w-[85px]">PVP ($)</th>
+                    <th role="columnheader" scope="col" className="py-3 px-3 text-right min-w-[80px]">Margen</th>
+                    <th role="columnheader" scope="col" className="py-3 px-3 text-center min-w-[110px]">Stock en Vivo</th>
+                    <th role="columnheader" scope="col" className="py-3 px-3 text-center min-w-[190px] whitespace-nowrap">Acciones</th>
                   </tr>
                 </thead>
 
-                <tbody className="divide-y divide-slate-100">
+                <tbody role="rowgroup" className={`grid gap-4 ${compact ? 'xl:table-row-group xl:divide-y xl:divide-slate-100' : catalogColumns}`}>
                   {filteredProducts.length === 0 ? (
-                    <tr>
-                      <td colSpan={8} className="py-12 text-center text-slate-400">
+                    <tr role="row" className={`col-span-full block ${compact ? 'xl:table-row' : ''}`}>
+                      <td role="cell" colSpan={8} className={`block py-12 text-center text-slate-400 ${compact ? 'xl:table-cell' : ''}`}>
                         <div className="flex flex-col items-center justify-center gap-2">
                           <Boxes className="w-8 h-8 text-slate-300" />
                           <p className="text-xs font-semibold text-slate-600">
@@ -784,27 +839,17 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
 
                       return (
                         <tr
+                          role="row"
                           key={p.id}
-                          className="hover:bg-slate-50/80 transition-colors"
+                          className={`grid min-w-0 grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-xs transition-colors ${compact ? 'xl:table-row xl:rounded-none xl:border-0 xl:p-0 xl:shadow-none xl:hover:bg-slate-50/80' : ''}`}
                         >
-                          {/* Image & Name */}
-                          <td className="py-3 px-4">
-                            <div className="flex items-center gap-3">
-                              <div className="w-10 h-10 rounded-lg overflow-hidden bg-slate-100 shrink-0 border border-slate-200">
-                                {p.imagen ? (
-                                  <img
-                                    src={p.imagen}
-                                    alt={p.nombre}
-                                    className="w-full h-full object-cover"
-                                    referrerPolicy="no-referrer"
-                                  />
-                                ) : (
-                                  <div className="w-full h-full flex items-center justify-center text-xs">👟</div>
-                                )}
-                              </div>
-                              <div>
-                                <div className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
-                                  {p.nombre}
+                          {/* Large image and readable name at any viewport width. */}
+                          <td role="cell" className={`col-span-2 min-w-0 ${compact ? 'xl:px-4 xl:py-3' : ''}`}>
+                            <div className={`flex min-w-0 gap-3 ${compact ? 'items-center' : 'flex-col'}`}>
+                              <PurchaseProductPhoto src={p.imagen} alt={p.nombre} compact={compact} className={compact ? 'h-16 w-16 shrink-0' : cardPhotoSize} />
+                              <div className="min-w-0">
+                                <div className={`flex flex-wrap items-center gap-1.5 text-sm font-bold text-slate-900 ${compact ? 'xl:text-xs' : ''}`}>
+                                  <span className="min-w-0 wrap-anywhere">{p.nombre}</span>
                                   {p.es_original === false ? (
                                     <span
                                       className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 text-[9px] font-bold border border-amber-200"
@@ -821,10 +866,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
                                     </span>
                                   )}
                                 </div>
-                                <div className="text-[10px] text-slate-400 flex items-center gap-2">
-                                  <span>{p.color}</span>
-                                  <span>•</span>
-                                  <span className="font-mono text-slate-500">{p.sku}</span>
+                                <div className="flex flex-wrap items-center gap-x-2 break-all text-[10px] text-slate-500">
+                                  {p.color && <span>{p.color}</span>}
+                                  <span className="font-mono">{p.sku}</span>
                                 </div>
                                 <div className="text-[10px] text-indigo-600">{p.clasificacion_inventario || 'Mercancía'}</div>
                               </div>
@@ -832,14 +876,16 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
                           </td>
 
                           {/* Size */}
-                          <td className="py-3 px-3">
-                            <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-800 font-mono font-bold text-xs">
+                          <td role="cell" className={`min-w-0 ${tableCell}`}>
+                            <span aria-hidden="true" className={rowLabelClass}>{industry.variantLabel}</span>
+                            <span className="inline-block max-w-full break-words px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-800 font-mono font-bold text-xs">
                               {p.talla}
                             </span>
                           </td>
 
                           {/* The non-footwear table uses the catalog category, not the legacy shoe type. */}
-                          <td className="py-3 px-3">
+                          <td role="cell" className={`min-w-0 break-words ${tableCell}`}>
+                            <span aria-hidden="true" className={rowLabelClass}>Marca / Categoría</span>
                             <div className="font-semibold text-slate-800">{p.marca}</div>
                             <div className="text-[10px] text-slate-400">
                               {p.categoria && p.categoria !== 'Calzado'
@@ -849,18 +895,21 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
                           </td>
 
                           {/* Cost */}
-                          <td className="py-3 px-3 text-right font-mono text-slate-500">
+                          <td role="cell" className={`font-mono text-slate-500 ${compact ? `${tableCell} xl:text-right` : ''}`}>
+                            <span aria-hidden="true" className={`font-sans ${rowLabelClass}`}>Costo ($)</span>
                             ${(p.costo ?? 0).toFixed(2)}
                           </td>
 
                           {/* Sale Price */}
-                          <td className="py-3 px-3 text-right font-mono">
+                          <td role="cell" className={`font-mono ${compact ? `${tableCell} xl:text-right` : ''}`}>
+                            <span aria-hidden="true" className={`font-sans ${rowLabelClass}`}>PVP ($)</span>
                             <div className="font-bold text-slate-900">${(p.precio ?? 0).toFixed(2)}</div>
                             <div className="text-[10px] text-slate-400">{((p.precio ?? 0) * exchangeRate).toFixed(0)} Bs</div>
                           </td>
 
                           {/* Margin */}
-                          <td className="py-3 px-3 text-right font-mono">
+                          <td role="cell" className={`font-mono ${compact ? `${tableCell} xl:text-right` : ''}`}>
+                            <span aria-hidden="true" className={`font-sans ${rowLabelClass}`}>Margen</span>
                             <span className="text-emerald-600 font-semibold">
                               +${marginAmount.toFixed(2)}
                             </span>
@@ -868,8 +917,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
                           </td>
 
                           {/* Real-time Stock Badge (High Density Tag Pattern) */}
-                          <td className="py-3 px-3 text-center">
-                            <div className="inline-flex flex-col items-center">
+                          <td role="cell" className={compact ? `${tableCell} xl:text-center` : ''}>
+                            <span aria-hidden="true" className={rowLabelClass}>Stock en vivo</span>
+                            <div className={`inline-flex flex-col items-start ${compact ? 'xl:items-center' : ''}`}>
                               <span
                                 className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                                   isOutOfStock
@@ -888,8 +938,8 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
                           </td>
 
                           {/* Action Buttons */}
-                          <td className="py-2.5 px-3 text-center whitespace-nowrap">
-                            <div className="inline-flex items-center justify-center gap-1 shrink-0">
+                          <td role="cell" className={`col-span-2 border-t border-slate-100 pt-2 ${compact ? 'xl:border-0 xl:px-3 xl:py-2.5 xl:text-center' : ''}`}>
+                            <div className={`inline-flex flex-wrap items-center gap-1 ${compact ? 'xl:justify-center' : ''}`}>
                               {/* Quick -1 */}
                               <button
                                 onClick={() => adjustStock(p.id, -1, `Ajuste rápido manual (-1 ${inventoryMovementUnit(p.talla, 1, isFootwear)})`, 'salida_ajuste')}
@@ -1252,7 +1302,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
         }}
       />
 
-      {/* ALE: asistente universal de recepción de inventario */}
+      {/* Lexx: asistente universal de recepción de inventario */}
       <AleInventoryAssistant
         isOpen={isAleOpen}
         onClose={() => setIsAleOpen(false)}

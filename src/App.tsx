@@ -207,15 +207,15 @@ function AppContent() {
           </Suspense>
         </main>
 
-        {/* ALE · centro de herramientas inteligentes */}
+        {/* Lexx · centro de herramientas inteligentes */}
         {!(companyIndustry === 'health' && !isCompanyAdmin) && <div className="pointer-events-none fixed inset-x-0 bottom-24 z-[80] flex min-w-0 flex-col items-end gap-3 pl-[calc(1rem+env(safe-area-inset-left,0px))] pr-[calc(1rem+env(safe-area-inset-right,0px))] lg:inset-x-auto lg:right-5 lg:bottom-7 lg:w-[21rem] lg:p-0">
-          {isAleMenuOpen && <section role="menu" aria-label="Herramientas de ALE" className="pointer-events-auto w-full max-w-[21rem] rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl shadow-slate-900/20">
+          {isAleMenuOpen && <section role="menu" aria-label="Herramientas de Lexx" className="pointer-events-auto w-full max-w-[21rem] rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl shadow-slate-900/20">
             <div className="flex items-center justify-between px-1 pb-2">
               <div>
                 <p className="text-sm font-extrabold text-slate-900">¿Qué necesitas hacer?</p>
-                <p className="text-[11px] text-slate-500">Herramientas inteligentes de NEXOSS</p>
+                <p className="text-[11px] text-slate-500">Hola, soy Lexx, tu asistente de NEXOSS</p>
               </div>
-              <span className="rounded-full bg-cyan-50 px-2 py-1 text-[10px] font-bold text-cyan-800">ALE · IA</span>
+              <span className="rounded-full bg-cyan-50 px-2 py-1 text-[10px] font-bold text-cyan-800">Lexx · IA</span>
             </div>
             <div className="space-y-1">
               <button role="menuitem" type="button" onClick={() => { setIsAleMenuOpen(false); setIsScannerOpen(true); }} className="flex w-full items-center gap-3 rounded-xl p-3 text-left hover:bg-indigo-50 transition">
@@ -224,7 +224,7 @@ function AppContent() {
               </button>
               <button role="menuitem" type="button" onClick={() => { setIsAleMenuOpen(false); setIsGlobalAleOpen(true); }} className="flex w-full items-center gap-3 rounded-xl p-3 text-left hover:bg-indigo-50 transition">
                 <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700"><PackageSearch className="h-5 w-5" /></span>
-                <span className="min-w-0 flex-1"><span className="block text-sm font-bold text-slate-800">Analizar inventario con ALE</span><span className="block text-[11px] text-slate-500">Reconocer productos a partir de fotografías</span></span>
+                <span className="min-w-0 flex-1"><span className="block text-sm font-bold text-slate-800">Analizar inventario con Lexx</span><span className="block text-[11px] text-slate-500">Reconocer productos a partir de fotografías</span></span>
               </button>
               <button role="menuitem" type="button" onClick={() => { setIsAleMenuOpen(false); setInventoryAiAction('purchase'); setActiveTab('inventory'); }} className="flex w-full items-center gap-3 rounded-xl p-3 text-left hover:bg-indigo-50 transition">
                 <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-700"><ReceiptText className="h-5 w-5" /></span>
@@ -242,14 +242,14 @@ function AppContent() {
               if (companyIndustry === 'health' && !isCompanyAdmin) return;
               setIsAleMenuOpen((open) => !open);
             }}
-            aria-label={isAleMenuOpen ? 'Cerrar menú de ALE' : 'Abrir menú de ALE'}
+            aria-label={isAleMenuOpen ? 'Cerrar menú de Lexx' : 'Abrir menú de Lexx'}
             aria-expanded={isAleMenuOpen}
-            title="Elegir herramienta de ALE"
+            title="Elegir herramienta de Lexx"
             className="pointer-events-auto group relative flex flex-col items-center gap-1.5 rounded-full border-0 bg-transparent p-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-4"
           >
             <span className="absolute inset-0 rounded-full bg-cyan-400/15 blur-xl scale-125 group-hover:bg-cyan-300/25 transition-colors" />
             {isAleMenuOpen ? <span className="relative flex h-14 w-14 items-center justify-center rounded-full bg-slate-900 text-white shadow-lg ring-2 ring-cyan-300"><X className="h-6 w-6" /></span> : <AleAvatar size="md" className="transition-transform duration-300 motion-safe:lg:group-hover:scale-110 motion-safe:lg:group-hover:-translate-y-1" />}
-            <span className="relative text-[10px] font-extrabold tracking-[0.18em] text-slate-700 drop-shadow-sm">ALE</span>
+            <span className="relative text-[10px] font-extrabold tracking-[0.18em] text-slate-700 drop-shadow-sm">Lexx</span>
             {!isAleMenuOpen && <span className="absolute top-0 right-0 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-white" />}
           </button>
         </div>}

@@ -33,6 +33,8 @@ import {
   Columns,
   Receipt,
   LayoutGrid,
+  List,
+  Images,
   ShoppingBag,
   Clock,
   ArrowRight,
@@ -41,6 +43,8 @@ import {
 import confetti from 'canvas-confetti';
 import { useStore } from '../../context/StoreContext';
 import { VatAgentPreference } from './VatAgentPreference';
+import { POINT_OF_SALE_CATALOG_VIEWS, readPointOfSaleCatalogView, writePointOfSaleCatalogView } from './pointOfSaleCatalogView';
+import type { PointOfSaleCatalogView } from './pointOfSaleCatalogView';
 import { ShoeProduct, SaleItem, SalePayment, Sale, ProductCategory } from '../../types';
 import { ReceiptModal } from '../common/ReceiptModal';
 import { BdvVerificationModal } from '../common/BdvVerificationModal';
@@ -49,6 +53,20 @@ import { COMPANY_INDUSTRIES, resolveIndustryTemplate } from '../../domain/compan
 
 import { calculateCasheaSplit } from '../../domain/casheaSplit';
 import { availableScannedFootwearSizes, catalogVariantLabel, descendingFootwearTags, groupFootwearModels, isFootwearCatalogProduct, orderFootwearCatalog } from '../../domain/footwearDisplayOrder';
+
+const catalogViewChoice = {
+  lista: { label: 'Lista', icon: List },
+  tarjetas: { label: 'Tarjetas', icon: LayoutGrid },
+  galeria: { label: 'Galería', icon: Images },
+} as const;
+
+const CatalogPhoto = ({ src, alt, footwear, compact }: { src?: string; alt: string; footwear: boolean; compact: boolean }) => {
+  const [unavailableSrc, setUnavailableSrc] = useState<string>();
+  return src && src !== unavailableSrc
+    ? <img src={src} alt={alt} loading="lazy" decoding="async" referrerPolicy="no-referrer"
+        className="h-full w-full object-contain" onError={() => setUnavailableSrc(src)} />
+    : <span aria-label="Sin foto" role="img" className={compact ? 'text-xl' : 'text-3xl'}>{footwear ? '👟' : '📦'}</span>;
+};
 
 const normalizedType = (value: string) => value.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 const matchesType = (type: string, selected: string) => selected === 'Todos' || normalizedType(type || '') === normalizedType(selected);
@@ -102,6 +120,16 @@ export const PointOfSale: React.FC<{
   }, [isMakdCompany]);
 
   // Search & Filter State
+  const [catalogViews, setCatalogViews] = useState<ReadonlyMap<string, PointOfSaleCatalogView>>(() => new Map());
+  const savedCatalogView = useMemo(() => readPointOfSaleCatalogView(activeCompanyId), [activeCompanyId]);
+  const catalogView = catalogViews.get(activeCompanyId) ?? savedCatalogView;
+  const isListView = catalogView === 'lista';
+  const isGalleryView = catalogView === 'galeria';
+  const selectCatalogView = (view: PointOfSaleCatalogView) => {
+    setCatalogViews(current => new Map(current).set(activeCompanyId, view));
+    writePointOfSaleCatalogView(activeCompanyId, view);
+  };
+
   const [searchQuery, setSearchQuery] = useState('');
   const [barcodeNotice, setBarcodeNotice] = useState('');
   const [scannedProductId, setScannedProductId] = useState<string | null>(null);
@@ -983,12 +1011,40 @@ export const PointOfSale: React.FC<{
             </div>
           </div>}
 
-          {/* Product Cards Grid */}
-          <div className={chooseSizeAfterScan
-            ? 'grid min-w-0 grid-cols-1 content-start items-start gap-4 xl:grid-cols-2'
-            : 'grid min-w-0 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4 max-h-[min(72vh,900px)] overflow-y-auto overscroll-contain pr-1 pb-1'}>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h2 className="text-sm font-bold text-slate-900">Mercancía</h2>
+            <div role="group" aria-label="Vista de la mercancía" className="flex max-w-full flex-wrap gap-1">
+              {POINT_OF_SALE_CATALOG_VIEWS.map(view => {
+                const { label, icon: Icon } = catalogViewChoice[view];
+                return (
+                  <button
+                    key={view}
+                    type="button"
+                    aria-pressed={catalogView === view}
+                    onClick={() => selectCatalogView(view)}
+                    className={`inline-flex min-h-11 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+                      catalogView === view ? 'border-indigo-600 bg-indigo-50 text-indigo-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Icon aria-hidden="true" className="h-4 w-4" />
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div data-catalog-view={catalogView} className={`grid min-w-0 grid-cols-1 content-start items-start ${
+            isListView
+              ? 'gap-2'
+              : isGalleryView
+                ? 'gap-4 2xl:grid-cols-2'
+                : chooseSizeAfterScan
+                  ? 'gap-4 xl:grid-cols-2'
+                  : 'gap-4 sm:grid-cols-2 xl:grid-cols-3'
+          } ${chooseSizeAfterScan ? '' : 'max-h-[min(72vh,900px)] overflow-y-auto overscroll-contain pr-1 pb-1'}`}>
             {(scannedSizes ?? filteredProducts).length === 0 ? !scannedProduct && (
-              <div className="col-span-2 py-12 text-center bg-white rounded-xl border border-dashed border-slate-200 text-slate-500">
+              <div className="col-span-full py-12 text-center bg-white rounded-xl border border-dashed border-slate-200 text-slate-500">
                 <p className="text-sm font-semibold text-slate-700">No se encontraron {industry.productLabel.toLowerCase()}s con esos criterios.</p>
                 <p className="text-xs text-slate-400 mt-1">Prueba cambiando los filtros o limpiando la búsqueda.</p>
               </div>
@@ -996,13 +1052,13 @@ export const PointOfSale: React.FC<{
               const footwear = isFootwearCatalogProduct(representative);
               const image = variants.find(product => product.imagen)?.imagen;
               return (
-                <article key={key} className="min-w-0 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm only:col-span-full">
-                  <div className="mb-3 flex items-center gap-3">
-                    {image && (
-                      <div className="flex h-28 w-28 max-w-[48%] shrink-0 items-center justify-center rounded-xl border border-slate-100 bg-slate-50 p-1.5 sm:h-36 sm:w-40 xl:h-40 xl:w-44">
-                        <img src={image} alt={label} loading="lazy" referrerPolicy="no-referrer" className="h-full w-full object-contain" />
-                      </div>
-                    )}
+                <article key={key} className={`min-w-0 rounded-2xl border border-slate-200 bg-white shadow-sm only:col-span-full ${isListView ? 'p-2.5' : 'p-3.5'}`}>
+                  <div className={`flex gap-3 ${isGalleryView ? 'mb-3 flex-col' : 'mb-2 items-center'}`}>
+                    <div className={`flex shrink-0 items-center justify-center rounded-xl border border-slate-100 bg-slate-50 p-1.5 ${
+                      isListView ? 'h-12 w-12' : isGalleryView ? 'h-64 w-full sm:h-72' : 'h-28 w-28 max-w-[48%] sm:h-36 sm:w-40 xl:h-40 xl:w-44'
+                    }`}>
+                      <CatalogPhoto src={image} alt={label} footwear={footwear} compact={isListView} />
+                    </div>
                     <div className="min-w-0">
                       <div className="text-[10px] font-bold uppercase text-indigo-600">{representative.marca} {representative.modelo && `· ${representative.modelo}`}</div>
                       <h3 className="break-words text-sm font-bold text-slate-900">{label}</h3>
@@ -1038,76 +1094,48 @@ export const PointOfSale: React.FC<{
                 const isLowStock = prod.stock > 0 && prod.stock <= prod.stock_minimo;
 
                 return (
-                  <div
+                  <article
                     key={prod.id ? `pos-prod-${prod.id}-${idx}` : `pos-idx-${idx}`}
                     id={`pos-card-${prod.id || idx}`}
-                    className={`group min-w-0 p-3.5 sm:p-4 rounded-2xl border bg-white transition-all shadow-sm hover:shadow-md flex flex-col justify-between ${
-                      isOutOfStock
-                        ? 'border-slate-200 opacity-60'
-                        : 'border-slate-200 hover:border-indigo-400 hover:shadow-sm'
-                    }`}
+                    className={`group min-w-0 rounded-2xl border bg-white shadow-sm transition-all hover:shadow-md ${
+                      isListView ? 'p-2.5 sm:flex sm:items-center sm:justify-between sm:gap-4' : 'p-3.5 sm:p-4'
+                    } ${isOutOfStock ? 'border-slate-200' : 'border-slate-200 hover:border-indigo-400'}`}
                   >
-                    <div>
-                      {/* Card Image and Badges */}
-                      <div className="relative mb-3 rounded-xl overflow-hidden bg-gradient-to-br from-slate-50 to-slate-100 h-36 sm:h-40 flex items-center justify-center border border-slate-200/70">
-                        {prod.imagen ? (
-                          <img
-                            src={prod.imagen}
-                            alt={prod.nombre}
-                            className="w-full h-full object-cover"
-                            referrerPolicy="no-referrer"
-                          />
-                        ) : (
-                          <span className="text-3xl">{isFootwear ? '👟' : '📦'}</span>
-                        )}
-
-                        {/* Size Badge */}
-                        <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-slate-900/90 backdrop-blur-xs text-white text-[10px] font-mono font-bold">
-                          {industry.variantLabel}: {prod.talla}
-                        </div>
-
-                        {/* Stock Status Badge */}
-                        <div className="absolute top-2 right-2">
-                          {isOutOfStock ? (
-                            <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold uppercase">
-                              Agotado
-                            </span>
-                          ) : isLowStock ? (
-                            <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 text-[10px] font-bold">
-                              Últimos {prod.stock}
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold">
-                              {prod.stock} {industry.unitLabel}
-                            </span>
-                          )}
-                        </div>
+                    <div className={isListView ? 'flex min-w-0 items-center gap-3' : ''}>
+                      <div className={`flex shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200/70 bg-slate-50 ${
+                        isListView ? 'h-12 w-12 p-0.5' : isGalleryView ? 'mb-3 h-64 w-full p-1 sm:h-72' : 'mb-3 h-36 w-full p-1 sm:h-40'
+                      }`}>
+                        <CatalogPhoto src={prod.imagen} alt={prod.nombre} footwear={isFootwear} compact={isListView} />
                       </div>
 
-                      {/* Brand & Name */}
-                      <div className="text-[10px] uppercase tracking-wider font-bold text-indigo-600">
-                        {prod.marca} • {isFootwear
-                          ? prod.tipo
-                          : prod.categoria && prod.categoria !== 'Calzado'
-                            ? prod.categoria
-                            : prod.clasificacion_inventario || 'Sin categoría'}
-                      </div>
-                      <h3 className="text-sm font-bold text-slate-900 line-clamp-1 mt-0.5">
-                        {prod.nombre}
-                      </h3>
-                      <div className="text-xs text-slate-500 mt-0.5 flex items-center justify-between">
-                        <span>{prod.color}</span>
-                        <span className="font-mono text-[10px] text-slate-400">{prod.sku}</span>
+                      <div className="min-w-0 flex-1">
+                        <div className="break-words text-[10px] font-bold uppercase tracking-wider text-indigo-600">
+                          {prod.marca} • {isFootwear
+                            ? prod.tipo
+                            : prod.categoria && prod.categoria !== 'Calzado'
+                              ? prod.categoria
+                              : prod.clasificacion_inventario || 'Sin categoría'}
+                        </div>
+                        <h3 className="mt-0.5 break-words text-sm font-bold text-slate-900">{prod.nombre}</h3>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600">
+                          {catalogVariantLabel(prod.talla) && <span>{industry.variantLabel}: {catalogVariantLabel(prod.talla)}</span>}
+                          {prod.color && <span>{prod.color}</span>}
+                          {prod.sku && <span className="break-all font-mono text-[10px] text-slate-500">{prod.sku}</span>}
+                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            isOutOfStock ? 'bg-rose-100 text-rose-700' : isLowStock ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'
+                          }`}>
+                            {isOutOfStock ? 'Agotado' : isLowStock ? `Últimos ${prod.stock}` : `${prod.stock} ${industry.unitLabel}`}
+                          </span>
+                        </div>
                       </div>
                     </div>
 
-                    {/* Price & Add to Cart Button */}
-                    <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between">
-                      <div>
-                        <div className="text-base font-bold text-slate-900 font-mono">
+                    <div className={`flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 ${isListView ? 'mt-2 pt-1.5 sm:mt-0 sm:shrink-0 sm:border-t-0 sm:pt-0' : 'mt-3 pt-2.5'}`}>
+                      <div className="font-mono">
+                        <div className={`${isListView ? 'text-sm' : 'text-base'} font-bold text-slate-900`}>
                           ${prod.precio.toFixed(2)}
                         </div>
-                        <div className="text-[10px] text-slate-400 font-mono">
+                        <div className="text-[10px] text-slate-500">
                           {(prod.precio * exchangeRate).toFixed(0)} Bs
                         </div>
                       </div>
@@ -1115,7 +1143,7 @@ export const PointOfSale: React.FC<{
                       <button
                         type="button"
                         onClick={() => handleAddToCart(prod)}
-                        aria-label={scannedProduct ? `Agregar talla ${prod.talla} a la factura` : undefined}
+                        aria-label={`Agregar ${prod.nombre}${catalogVariantLabel(prod.talla) ? ` · ${catalogVariantLabel(prod.talla)}` : ''} a la factura`}
                         disabled={isOutOfStock || (inCart && inCart.quantity >= prod.stock)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
                           isOutOfStock
@@ -1129,8 +1157,7 @@ export const PointOfSale: React.FC<{
                         <span>{inCart ? `(${inCart.quantity}) +` : 'Agregar'}</span>
                       </button>
                     </div>
-
-                  </div>
+                  </article>
                 );
               })
             )}

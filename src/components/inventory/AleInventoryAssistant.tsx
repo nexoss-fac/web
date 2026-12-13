@@ -111,19 +111,19 @@ export const AleInventoryAssistant: React.FC<AleInventoryAssistantProps> = ({
           <div className="flex items-center gap-3 min-w-0">
             <AleAvatar status={busy ? 'thinking' : items.some(item => item.error) ? 'error' : items.some(item => item.result) ? 'success' : 'idle'} size="lg" />
             <div className="min-w-0">
-              <div className="flex items-center gap-2 text-cyan-300 font-bold text-xs uppercase tracking-wider"><Sparkles className="w-4 h-4" /> ALE · Asistente de inventario</div>
+              <div className="flex items-center gap-2 text-cyan-300 font-bold text-xs tracking-wider"><Sparkles className="w-4 h-4" /> Lexx · Asistente de inventario</div>
               <h2 className="text-xl font-bold mt-1">Describe tu entrada y agrega fotografías</h2>
               <p className="text-slate-300 text-xs mt-1">Reconoce productos de distintas categorías y prepara fichas para revisión.</p>
-              <p className="text-cyan-100/80 text-[11px] mt-2">{busy ? 'Estoy analizando tus fotografías. Te mostraré cada resultado para que lo revises.' : items.some(item => item.result) ? 'Ya tengo resultados listos para que completes y confirmes las fichas.' : '¡Hola! Soy ALE. Estoy lista para ayudarte con tu inventario.'}</p>
+              <p className="text-cyan-100/80 text-[11px] mt-2">{busy ? 'Estoy analizando tus fotografías. Te mostraré cada resultado para que lo revises.' : items.some(item => item.result) ? 'Ya tengo resultados listos para que completes y confirmes las fichas.' : 'Hola, soy Lexx, tu asistente de NEXOSS. Estoy lista para ayudarte con tu inventario.'}</p>
             </div>
           </div>
-          <button onClick={onClose} disabled={busy} className="p-2 rounded-lg hover:bg-white/10 disabled:opacity-40" aria-label="Cerrar ALE"><X className="w-5 h-5" /></button>
+          <button onClick={onClose} disabled={busy} className="p-2 rounded-lg hover:bg-white/10 disabled:opacity-40" aria-label="Cerrar Lexx"><X className="w-5 h-5" /></button>
         </header>
 
         <div className="p-5 overflow-y-auto space-y-5">
           {healthInventory && <p className="text-xs text-slate-600">Usa solo fotos de insumos, equipos o sus etiquetas. No subas imágenes de pacientes ni documentos clínicos aquí.</p>}
           <label className="block">
-            <span className="text-xs font-bold text-slate-700 flex items-center gap-2 mb-2"><MessageSquare className="w-4 h-4" /> Instrucción para ALE</span>
+            <span className="text-xs font-bold text-slate-700 flex items-center gap-2 mb-2"><MessageSquare className="w-4 h-4" /> Instrucción para Lexx</span>
             <textarea value={instruction} onChange={e => setInstruction(e.target.value)} rows={3}
               placeholder={healthInventory ? 'Ej.: Es una caja de guantes. Identifica lo que se lee en la etiqueta; no supongas cantidades ni precios.' : 'Ej.: Identifica estos artículos por su etiqueta; no supongas cantidades ni precios.'}
               className="w-full rounded-xl border border-slate-300 p-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
@@ -150,7 +150,7 @@ export const AleInventoryAssistant: React.FC<AleInventoryAssistantProps> = ({
 
           {busy && <div className="rounded-xl border border-cyan-100 bg-cyan-50 p-3 text-cyan-950 text-xs flex items-center gap-3">
             <AleAvatar status="thinking" size="sm" />
-            <div className="min-w-0 flex-1"><p className="font-bold">ALE está trabajando</p><p className="mt-0.5">{progress} · Estoy identificando marca, modelo y características visibles.</p></div>
+            <div className="min-w-0 flex-1"><p className="font-bold">Lexx está trabajando</p><p className="mt-0.5">{progress} · Estoy identificando marca, modelo y características visibles.</p></div>
             <Loader2 className="w-4 h-4 animate-spin shrink-0" />
           </div>}
 
@@ -168,15 +168,15 @@ export const AleInventoryAssistant: React.FC<AleInventoryAssistantProps> = ({
                 <p className="text-xs text-slate-500 mt-1">{item.result.descripcion_comercial}</p>
                 <button onClick={() => onReviewProduct(item.result!, item.image)} className="mt-3 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-2"><CheckCircle2 className="w-4 h-4" /> Revisar y completar ficha</button>
               </div>
-            </article> : <div key={item.id} className="rounded-lg bg-rose-50 text-rose-700 p-3 text-xs flex gap-2"><AleAvatar status="error" size="sm" /><div className="min-w-0"><p className="font-bold">No pude completar este análisis</p><p className="mt-1">{item.error}</p><p className="mt-1 text-rose-600">La fotografía original sigue disponible. Puedes volver a pulsar «Analizar con ALE» para reintentar.</p></div><AlertCircle className="w-4 h-4 shrink-0" /></div>)}
+            </article> : <div key={item.id} className="rounded-lg bg-rose-50 text-rose-700 p-3 text-xs flex gap-2"><AleAvatar status="error" size="sm" /><div className="min-w-0"><p className="font-bold">No pude completar este análisis</p><p className="mt-1">{item.error}</p><p className="mt-1 text-rose-600">La fotografía original sigue disponible. Puedes volver a pulsar «Analizar con Lexx» para reintentar.</p></div><AlertCircle className="w-4 h-4 shrink-0" /></div>)}
           </div>}
 
-          <p className="text-[11px] text-slate-500 bg-slate-50 rounded-lg p-3">ALE no registra productos ni modifica existencias. Los precios, costos, cantidades y demás datos no identificables quedan para que los completes y confirmes en la ficha habitual. La detección de duplicados es orientativa.</p>
+          <p className="text-[11px] text-slate-500 bg-slate-50 rounded-lg p-3">Lexx no registra productos ni modifica existencias. Los precios, costos, cantidades y demás datos no identificables quedan para que los completes y confirmes en la ficha habitual. La detección de duplicados es orientativa.</p>
         </div>
 
         <footer className="p-4 border-t border-slate-200 flex flex-wrap justify-between gap-2">
           <button onClick={reset} disabled={busy || !items.length} className="px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg disabled:opacity-40">Limpiar lote</button>
-          <button onClick={analyze} disabled={busy || !items.some(item => !item.result)} className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-bold flex items-center gap-2 disabled:opacity-40"><Sparkles className="w-4 h-4" /> {busy ? 'Analizando…' : 'Analizar con ALE'}</button>
+          <button onClick={analyze} disabled={busy || !items.some(item => !item.result)} className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-bold flex items-center gap-2 disabled:opacity-40"><Sparkles className="w-4 h-4" /> {busy ? 'Analizando…' : 'Analizar con Lexx'}</button>
         </footer>
       </section>
     </div>
