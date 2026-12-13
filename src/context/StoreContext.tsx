@@ -1,3 +1,4 @@
+import { findExpenseTransferAccount } from '../domain/expenseTransfer';
 import React, { createContext, useContext, useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
 import {
   ShoeProduct,
@@ -2135,8 +2136,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Add Expense
   const addExpense = (expenseData: Omit<Expense, 'id' | 'created_at'>) => {
+    const transferAccount = expenseData.metodo_pago === 'transferencia_bancaria'
+      ? findExpenseTransferAccount(accounts, expenseData.cuenta_origen, expenseData.moneda)
+      : undefined;
     const newExpense: Expense = {
       ...expenseData,
+      cuenta_transferencia_id: transferAccount?.id,
       id: `exp-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       created_at: new Date().toISOString(),
     };
@@ -2145,19 +2150,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setExpenses((prev) => [newExpense, ...prev]);
 
     // Deduct from account balance if account matches
-    setAccounts((prevAccounts) =>
-      prevAccounts.map((acc) => {
-        if ((acc.nombre || '').toLowerCase().includes(String(expenseData.cuenta_origen || '').toLowerCase()) ||
-            String(expenseData.cuenta_origen || '').toLowerCase().includes((acc.nombre || '').toLowerCase())) {
+    setAccounts((prevAccounts) => {
+      const transfer = expenseData.metodo_pago === 'transferencia_bancaria';
+      return prevAccounts.map((acc) => {
+        if (transfer ? acc.id === transferAccount?.id : (
+            (acc.nombre || '').toLowerCase().includes(String(expenseData.cuenta_origen || '').toLowerCase()) ||
+            String(expenseData.cuenta_origen || '').toLowerCase().includes((acc.nombre || '').toLowerCase()))) {
           const deduct = acc.moneda === 'USD' ? expenseData.monto_usd : expenseData.monto_bs;
           return {
             ...acc,
-            saldo: Math.max(0, acc.saldo - deduct),
+            saldo: transfer ? acc.saldo - deduct : Math.max(0, acc.saldo - deduct),
           };
         }
         return acc;
-      })
-    );
+      });
+    });
 
     // Save to Neon API in background
     saveExpenseApi(newExpense).catch((e) => console.warn('Could not sync expense to Neon:', e));
@@ -2176,10 +2183,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setExpenses((prev) => prev.filter((e) => e.id !== id));
 
     // Revert account balance
-    setAccounts((prevAccounts) =>
-      prevAccounts.map((acc) => {
-        if ((acc.nombre || '').toLowerCase().includes(String(target.cuenta_origen || '').toLowerCase()) ||
-            String(target.cuenta_origen || '').toLowerCase().includes((acc.nombre || '').toLowerCase())) {
+    setAccounts((prevAccounts) => {
+      const transfer = target.metodo_pago === 'transferencia_bancaria';
+      return prevAccounts.map((acc) => {
+        if (transfer ? acc.id === target.cuenta_transferencia_id : (
+            (acc.nombre || '').toLowerCase().includes(String(target.cuenta_origen || '').toLowerCase()) ||
+            String(target.cuenta_origen || '').toLowerCase().includes((acc.nombre || '').toLowerCase()))) {
           const refund = acc.moneda === 'USD' ? target.monto_usd : target.monto_bs;
           return {
             ...acc,
@@ -2187,8 +2196,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           };
         }
         return acc;
-      })
-    );
+      });
+    });
 
     deleteExpenseApi(id).catch((e) => console.warn('Could not delete expense on Neon:', e));
 
