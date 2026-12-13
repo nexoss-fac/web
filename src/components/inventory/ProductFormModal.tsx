@@ -32,6 +32,7 @@ import {
   CompressionResult,
 } from '../../utils/imageCompressor';
 import { removeBackgroundToWhite } from '../../utils/backgroundRemover';
+import { PurchaseProductPhoto } from './PurchaseProductPhoto';
 import { getCatalogFormProfile, parseCatalogQuantity } from '../../domain/catalogFormProfile';
 import { getProductionUnitCost } from '../../domain/productionUnitCost';
 import { COMPANY_INDUSTRIES, resolveIndustryTemplate } from '../../domain/companyIndustries';
@@ -1686,14 +1687,14 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
           {/* IMAGE & CAMERA SECTION (COMPLETELY FIXED - NO BLACK PHOTOS) */}
           <div ref={photoSection} className="space-y-2 pt-2 border-t border-slate-200">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-slate-700 font-bold flex items-center gap-1.5">
                 <Camera className="w-4 h-4 text-indigo-600" />
                 <span>Fotografía del Producto</span>
               </label>
 
               {/* Mode buttons */}
-              <div className="flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-[11px]">
+              <div className="flex flex-wrap rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-[11px]">
                 <button
                   type="button"
                   onClick={() => {
@@ -1960,20 +1961,24 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               </div>
             )}
 
-            {/* Image Preview Thumbnail */}
+            {/* Review the full product photo before saving. */}
             {imagen && (
               <div className="space-y-2">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between p-3 bg-slate-50 border border-slate-200 rounded-xl gap-3">
-                  <div className="flex items-center space-x-3 min-w-0">
-                    <img
-                      src={imagen}
-                      alt="Vista previa"
-                      className="w-14 h-14 object-cover rounded-lg border border-slate-200 bg-white shrink-0 shadow-xs"
-                    />
-                    <div className="flex-1 min-w-0">
-                      <span className="text-xs font-bold text-slate-800 block truncate">
-                        Foto lista para catálogo
+                <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-3">
+                  <PurchaseProductPhoto
+                    src={imagen}
+                    alt={nombre.trim() || 'Vista previa del producto'}
+                    className="h-48 w-full sm:h-60"
+                    lazy={false}
+                  />
+                  <div className="min-w-0">
+                    <div>
+                      <span className="block break-words text-sm font-bold text-slate-900">
+                        {nombre.trim() || 'Foto lista para catálogo'}
                       </span>
+                      {singleTalla.trim() && (editingProduct || !isFootwear) && (
+                        <span className="block break-words text-xs text-slate-600">{formProfile.variantLabel}: {singleTalla}</span>
+                      )}
                       <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
                         <span className="text-[10px] text-emerald-600 font-semibold">
                           ✓ Asignada
