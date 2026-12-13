@@ -1,0 +1,28 @@
+name: Cierre diario MAKD Shop
+on:
+  schedule:
+    - cron: '0 0 * * *' # 20:00 Caracas, 00:00 UTC the following calendar day
+  workflow_dispatch:
+permissions:
+  id-token: write
+concurrency:
+  group: makd-cierre-diario
+  cancel-in-progress: false
+jobs:
+  trigger:
+    if: github.repository == 'nexoss-fac/web' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Solicitar el cierre del día
+        shell: bash
+        run: |
+          set -euo pipefail
+          token="$(curl --silent --show-error --fail --max-time 20 \
+            --header "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https%3A%2F%2Fnexoss.site%2Fjobs%2Fmakd-cierre" |
+            jq --exit-status --raw-output '.value')"
+          echo "::add-mask::${token}"
+          curl --silent --show-error --fail --output /dev/null --max-time 115 \
+            --request POST --header "Authorization: Bearer ${token}" \
+            https://nexoss.site/jobs/makd-cierre
