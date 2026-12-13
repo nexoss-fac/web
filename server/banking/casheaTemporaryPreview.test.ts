@@ -162,3 +162,34 @@ test('a grouped deposit reduces only its actual amount and leaves a partial bala
   await assert.rejects(applyTemporaryCasheaOrder(...args),/vista previa válida/);
   assert.equal(ledger.length,2);
 });
+
+test('historical pair validates dates and client, and rejects any extra competing sale',async()=>{
+  const basis=syntheticBatch();
+  const spec={...basis,kind:'historical-pair',expectedTotalUsd:23,
+    orders:[basis.orders[0],basis.orders[1]].map((r,i)=>({...r,earlierDay:i===0?'2026-11-16':null,
+      buyerHash:'2bd806c97f0e00af1a1fc3328fa763a9269723c8db8fac4f93af71db186d6e90',quota:r.quota.slice(0,1)}))};
+  const pair=readTemporaryBatchConfig(JSON.stringify(spec),now);
+  assert.equal(pair.length,2);
+  assert.deepEqual(readTemporaryBatchConfig(JSON.stringify({...spec,orders:[{...spec.orders[0],earlierDay:'2026-11-17'},spec.orders[1]]}),now),[]);
+  const c=pair[0], q=c.quota[0];
+  const old=[{fecha:'2026-11-17',estado:'anulada',total_usd:40},{fecha:'2026-11-16',estado:'completada',total_usd:40}];
+  const sale={id:'s',numero_factura:c.target,fecha:'2026-11-17',estado:'completada',total_usd:40,cliente_nombre:'Alice',
+    pagos:[{id:'p',cuenta:'Cashea',monto_equivalente_usd:30}],total_cashea_pendiente_usd:30,cashea_abonos:[]};
+  const mov={id:'m',fecha:q.date,referencia:q.reference,banco:'BNC',tipo:'credito_ingreso',monto_bs:q.amountBs/100,estado_conciliacion:'pendiente',
+    notas:'CASHEA_EXCEL_ROW:'+JSON.stringify({factura:c.source,orden:c.order,cuota:'1',fechaTransaccion:q.date,
+      montoVES:q.amountBs/100,montoAsignado:q.assigned/100,tasaCambio:1000})};
+  const query:CasheaQuery=async(s)=> {
+    if(s.startsWith('SELECT fecha, estado')) return {rows:old};
+    if(s.startsWith('SELECT id, numero_factura')) return {rows:[sale]};
+    if(s.startsWith('SELECT referencia, notas') || s.startsWith('SELECT id, fecha'))return {rows:[mov]};
+    if(s.startsWith('SELECT 1 FROM'))return {rows:[]};
+    assert.fail(s);
+  };
+  const preview=()=>previewTemporaryCasheaOrder(query,'m',c,'operator','2026-12-12',false);
+  assert.deepEqual((await preview() as {balances:number[]}).balances,[30,22]);
+  old.push({fecha:'2026-11-17',estado:'completada',total_usd:40});
+  await assert.rejects(preview(),/historial/);
+  old.pop();
+  sale.cliente_nombre='Otro';
+  await assert.rejects(preview(),/cliente/);
+});
