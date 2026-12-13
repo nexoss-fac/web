@@ -69,6 +69,8 @@ import { analyzeReceiptImage, analyzeCurrencyOperation } from './server/receiptA
 import { scanFiscalDocument } from './server/fiscalDocumentAi.ts';
 import { compressFiscalPdfDataUrl } from './server/fiscalPdfCompression.ts';
 import { requireFirebaseAuth } from './server/auth/firebaseAuth.ts';
+import { createMakdCloseJob } from './server/reports/makdCloseJob.ts';
+import { MAKD_CREDIT_COMPANY_ID } from './src/domain/makdCreditCompany.ts';
 import { LocalPlatformStore, acceptCompanyInvitation, createCompanyForVerifiedUser, createCompanyInvitation, findCompanyEmailMatches, getCompanyOnboardingMembership, hasActiveSubscription, isInvitationPending, normalizeInventoryCategories, isPlatformAdmin, type MembershipRole, type Plan, canInviteRoleForIndustry, isInvitableMembershipRole,
 } from './server/multiempresa/platformStore.ts';
 import { createPostgresControlPlaneRepositoryFromEnvironment, type PostgresControlPlaneRepository } from './server/multiempresa/postgresControlPlaneRepository.ts';
@@ -575,6 +577,28 @@ async function startServer() {
 
   // Salud permanece pública. Todas las rutas API operativas declaradas debajo
   // requieren un token Firebase verificado por el servidor.
+  app.post('/jobs/makd-cierre', createMakdCloseJob({
+    loadAuthorizedReader: async () => {
+      if (!usePostgresControlPlane()) return null;
+      const id = MAKD_CREDIT_COMPANY_ID;
+      const repo = getPostgresControlPlane();
+      const identity = await repo.getCompanyIdentity(id);
+      const brand = [identity?.tradeName, identity?.legalName].some(
+        name => String(name || '').replace(/[^a-z]/gi,'').toLowerCase() === 'makdshop',
+      );
+      if (!brand || identity?.workspace?.industryTemplate !== 'footwear') return null;
+      const tenant = await repo.findPublicBoardTenant(id);
+      if (tenant?.companyId !== id) return null;
+      const connectionString = await new LocalEnvironmentTenantSecretProvider()
+        .getConnectionString(tenant.secretReference, tenant.encryptedConnectionSecret);
+      return tenantStorageContext.run({ companyId:id, uid:'makd-close-job', role:'auditor',
+        industryTemplate:'footwear', connectionString }, async () => {
+        const sql = getNeonSql();
+        return sql ? async (query, params) => await sql.query(query, params) as Record<string,unknown>[] : null;
+      });
+    },
+  }));
+
   app.use('/api', requireFirebaseAuth);
   registerAccountingFirmRoutes(app);
 
