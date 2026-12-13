@@ -58,7 +58,7 @@ test('order entry points search only this company and persist product IDs withou
       (req as TenantAuthenticatedRequest).tenant=scope;
       tenantStorageContext.run(scope,next);
     });
-    registerSharedContactsRoutes(app,{orderPickersEnabled:id=>id==='fixture-a'||id==='fixture-b',controlPlane:()=>({connect:async()=>({
+    registerSharedContactsRoutes(app,{orderPickersEnabled:id=>['fixture-a','fixture-b','fixture-c'].includes(id),controlPlane:()=>({connect:async()=>({
       query:(sql:string, params:unknown[])=>control.query(sql,params), release(){},
     })} as never)});
     registerCustomerOrderRoutes(app,{orderPickersEnabled:id=>id==='fixture-a'||id==='fixture-b',getNeonSql:()=>runSql(tenantStorageContext.getStore()?.companyId==='fixture-a'?storeA:storeB),
@@ -88,6 +88,8 @@ test('order entry points search only this company and persist product IDs withou
       assert.equal((await request('/customer-suggestions/supplier-a')).status,404);
       assert.equal((await request('/customer-suggestions?q=santo','fixture-a',{cashier:true})).status,403);
       assert.equal((await request('/customer-suggestions?q=santo','fixture-c')).status,403);
+      assert.equal((await request('/customer-suggestions?q=santo','fixture-d')).status,404);
+      assert.equal((await request('/products?q=yogur','fixture-d')).status,404);
       assert.deepEqual((await request('/customer-suggestions/client-a')).body.customer,{
         id:'client-a',name:'Central Santo Tomé Ficticio C.A.',document:'J-50012345-1',phone:'00000001',address:'Dirección de cliente A',
       });
