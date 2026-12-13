@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {useStore} from '../../context/StoreContext';
 import {getTodayVenezuela} from '../../utils/dateUtils';
 import {formatVatBs,vatAmountCents} from './vatReceiptDraft';
-import {exactPaymentRate,normalizePaymentRate,paymentUsdCents} from './paymentReceiptDraft';
+import {exactPaymentRate,looksLikeVatRetentionFile,normalizePaymentRate,paymentUsdCents} from './paymentReceiptDraft';
 
 const route='/api/collections/payment-receipts';
 type Stored={invoice?:string;id:string;reference:string;amountBs:string;amountUsd:string;rate:string;day:string;rateSource:string};
@@ -31,12 +31,18 @@ export function CollectionPaymentReceipt({companyId,saleId,invoice,remaining,onS
   const [file,setFile]=useState<File|null>(null);
   const [reviewed,setReviewed]=useState(false);
   const [busy,setBusy]=useState(false);
+  const [reading,setReading]=useState(false);
+  const [readNote,setReadNote]=useState('');
   const [history,setHistory]=useState<Stored[]>([]);
   const [serial,setSerial]=useState(0);
   const [notice,setNotice]=useState('');
   const [error,setError]=useState('');
   const form=useRef<HTMLFormElement>(null);
   const submitLock=useRef(false);
+  const scanId=useRef(0);
+  const methodEdited=useRef(false);
+  const suggested=useRef<Partial<Record<'day'|'amount'|'ref'|'rate'|'method',string>>>({});
+  useEffect(()=>()=>{scanId.current++;},[companyId,saleId]);
   const cents=paymentUsdCents(amount,rate),capacity=Math.max(0,Math.round(Number(remaining)*100));
   const tooMuch=cents!==null&&cents>capacity;
   const headers={'X-Company-Id':companyId};
@@ -48,13 +54,14 @@ export function CollectionPaymentReceipt({companyId,saleId,invoice,remaining,onS
     return ()=>controller.abort();
   },[companyId,saleId,serial]);
   const reset=()=>{
+    scanId.current++;suggested.current={};methodEdited.current=false;setReading(false);setReadNote('');
     form.current?.reset();setDay('');setAmount('');setRate('');setSource('manual');setRef('');setMethod('Transferencia');
     setFile(null);setReviewed(false);setError('');
   };
   const submit=async(e:React.FormEvent<HTMLFormElement>)=>{
     e.preventDefault();
     const bs=vatAmountCents(amount),actualRate=normalizePaymentRate(rate);
-    if(submitLock.current||!file||bs===null||!actualRate||!reviewed||tooMuch||cents===null||cents<=0) return;
+    if(reading||submitLock.current||!file||bs===null||!actualRate||!reviewed||tooMuch||cents===null||cents<=0) return;
     submitLock.current=true;setBusy(true);setError('');setNotice('');
     try{
       const data=await file64(file);
@@ -69,6 +76,55 @@ export function CollectionPaymentReceipt({companyId,saleId,invoice,remaining,onS
     }catch(e){setError(e instanceof Error?e.message:'No se pudo conciliar el abono.');}
     finally{submitLock.current=false;setBusy(false);}
   };
+  const selectReceipt=async(f:File|undefined)=>{
+    const request=++scanId.current;
+    setFile(null);setReviewed(false);setReading(false);setError('');setReadNote('');setNotice('');
+    const previous=suggested.current;
+    suggested.current={};
+    const keptDay=day===previous.day?'':day;
+    const keptAmount=amount===previous.amount?'':amount;
+    const keptRef=ref===previous.ref?'':ref;
+    const keptRate=rate===previous.rate||!keptDay?'':rate;
+    const keptMethod=!methodEdited.current&&method===previous.method?'Transferencia':method;
+    setDay(keptDay);setAmount(keptAmount);setRef(keptRef);
+    setRate(keptRate);if(!keptRate)setSource('manual');setMethod(keptMethod);
+    if(!f)return;
+    if(f.size<=0||f.size>5*1024*1024||!/[.](pdf|jpe?g|png)$/i.test(f.name)){
+      setError('Adjunta un PDF, JPG o PNG de hasta 5 MB.');return;
+    }
+    const wrongReceipt='Este archivo parece un comprobante de retención de IVA. Adjunta el recibo bancario del pago; el comprobante fiscal va en Retención de IVA.';
+    if(looksLikeVatRetentionFile(f.name)){setError(wrongReceipt);return;}
+    setReading(true);
+    try{
+      const {readPaymentReceipt}=await import('./readPaymentReceipt.ts');
+      const result=await readPaymentReceipt(f);
+      if(request!==scanId.current)return;
+      if(result.kind==='retention'){setError(wrongReceipt);return;}
+      if(result.kind==='notCompleted'){setError('El recibo indica que el pago no se completó. Adjunta un comprobante de pago efectivo.');return;}
+      setFile(f);
+      const {draft}=result;
+      const next:typeof suggested.current={};
+      if(draft.day&&!keptDay&&draft.day<=getTodayVenezuela()){
+        setDay(draft.day);next.day=draft.day;
+        const exact=exactPaymentRate(draft.day,bcvInfo,historicalRates);
+        if(exact){setRate(exact);setSource('recorded');next.rate=exact;}
+      }
+      if(draft.amountBs&&!keptAmount){setAmount(draft.amountBs);next.amount=draft.amountBs;}
+      if(draft.reference&&!keptRef){setRef(draft.reference);next.ref=draft.reference;}
+      if(!methodEdited.current&&draft.method&&draft.method!==keptMethod){setMethod(draft.method);next.method=draft.method;}
+      suggested.current=next;
+      const conflict=(keptDay&&draft.day&&keptDay!==draft.day)||(keptAmount&&draft.amountBs&&vatAmountCents(keptAmount)!==vatAmountCents(draft.amountBs))||
+        (keptRef&&draft.reference&&keptRef.trim().toUpperCase()!==draft.reference);
+      setReadNote(conflict?'El recibo no coincide con algún dato que ya escribiste. Revisa los campos antes de registrar.':
+        Object.keys(next).length?'Datos sugeridos. Revísalos y completa lo que falte. El abono todavía no está registrado.':
+        'No se reconocieron datos suficientes. Verifica que sea un pago efectivo y completa los campos manualmente.');
+    }catch(e){
+      if(request!==scanId.current)return;
+      setFile(f);
+      setReadNote(e instanceof Error&&e.message.startsWith('La lectura automática')?e.message:
+        'No se pudo leer automáticamente. Verifica el recibo y completa los campos manualmente.');
+    }finally{if(request===scanId.current)setReading(false);}
+  };
   const download=async(id:string)=>{
     try{await downloadReceipt(companyId,id);}
     catch{setError('No se pudo descargar el comprobante.');}
@@ -76,7 +132,7 @@ export function CollectionPaymentReceipt({companyId,saleId,invoice,remaining,onS
   return <section className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4">
     <h3 className="font-semibold">Recibo de pago y conciliación · {invoice}</h3>
     {capacity>0&&<form ref={form} onSubmit={submit} className="space-y-2">
-      <fieldset disabled={busy} className="grid gap-2 sm:grid-cols-2">
+      <fieldset disabled={busy||reading} className="grid gap-2 sm:grid-cols-2">
         <label className="text-sm font-semibold">Fecha del pago<input className={input} type="date" required max={getTodayVenezuela()} value={day} onChange={e=>{
           const date=e.currentTarget.value;const exact=exactPaymentRate(date,bcvInfo,historicalRates);
           setDay(date);setRate(exact);setSource(exact?'recorded':'manual');setReviewed(false);
@@ -90,27 +146,24 @@ export function CollectionPaymentReceipt({companyId,saleId,invoice,remaining,onS
         </label>
         <label className="text-sm font-semibold">Referencia del pago<input className={input} required minLength={3} maxLength={80} value={ref} onChange={e=>{setRef(e.currentTarget.value);setReviewed(false);}}/></label>
         <label className="text-sm font-semibold">Método del pago
-          <select className={input} value={method} onChange={e=>{setMethod(e.currentTarget.value);setReviewed(false);}}>
+          <select className={input} value={method} onChange={e=>{methodEdited.current=true;setMethod(e.currentTarget.value);setReviewed(false);}}>
             <option>Transferencia</option><option>Pago Móvil</option><option>Punto de Venta</option><option>Efectivo Bs</option>
           </select>
         </label>
         <label className="text-sm font-semibold">Recibo de pago (PDF, JPG o PNG)
-          <input className={input} type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" required onChange={e=>{
-            const f=e.currentTarget.files?.[0];setFile(null);setReviewed(false);setError('');
-            if(!f)return;
-            if(f.size>0&&f.size<=5*1024*1024&&/\.(pdf|jpe?g|png)$/i.test(f.name))setFile(f);
-            else setError('Adjunta un PDF, JPG o PNG de hasta 5 MB.');
-          }}/>
+          <input className={input} type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" required onChange={e=>void selectReceipt(e.currentTarget.files?.[0])}/>
         </label>
       </fieldset>
+      {reading&&<p role="status" className="text-sm text-slate-700">Leyendo comprobante…</p>}
+      {readNote&&<p role="status" className="text-sm text-slate-700">{readNote}</p>}
       {cents!==null&&cents>0&&<p className="text-sm">Equivalente: <strong>{usd(cents)}</strong> · {tooMuch?'Supera el saldo pendiente.':<>Saldo después del abono: <strong>{usd(capacity-cents)}</strong></>}</p>}
       <label className="flex items-start gap-2 text-sm">
-        <input type="checkbox" checked={reviewed} disabled={busy} onChange={e=>setReviewed(e.currentTarget.checked)}/>
+        <input type="checkbox" checked={reviewed} disabled={busy||reading||!file} onChange={e=>setReviewed(e.currentTarget.checked)}/>
         Verifiqué el recibo, la fecha, la tasa y el monto recibido.
       </label>
       <div className="flex flex-wrap gap-2">
         <button type="submit" className="rounded bg-emerald-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-50"
-          disabled={busy||!reviewed||!file||!day||!ref||cents===null||cents<=0||tooMuch}>{busy?'Registrando…':'Registrar y conciliar abono'}</button>
+          disabled={busy||reading||!reviewed||!file||!day||!ref||cents===null||cents<=0||tooMuch}>{busy?'Registrando…':'Registrar y conciliar abono'}</button>
         <button type="button" disabled={busy} className="rounded border bg-white px-3 py-2 text-sm" onClick={()=>{reset();setNotice('');}}>Limpiar borrador</button>
       </div>
     </form>}

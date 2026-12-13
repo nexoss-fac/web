@@ -58,15 +58,15 @@ async function imageCanvas(file:File) {
   } finally {bitmap.close();}
 }
 
-/** Reads the file locally. Only the original PDF is sent by the separate, confirmed submission. */
-export async function readVatReceipt(file:File) {
+/** Reads locally; only the separate, confirmed submission sends the original file. */
+export async function readReceiptLocally<T>(file:File,parse:(text:string)=>T,isDecisive:(result:T)=>boolean) {
   const kind=vatReceiptFileKind(file);
   if(!kind) throw new Error('Elige un PDF, JPG, PNG o WebP de hasta 5 MB.');
   if(kind==='image') {
     const canvas=await imageCanvas(file);
     const worker=await makeOcr();
     try {
-      return parseVatReceiptDraft((await worker.recognize(canvas)).data.text);
+      return parse((await worker.recognize(canvas)).data.text);
     } finally {await worker.terminate();canvas.width=0;canvas.height=0;}
   }
   const [pdfjs,{default:workerSrc}]=await Promise.all([
@@ -80,8 +80,8 @@ export async function readVatReceipt(file:File) {
     if(pdf.numPages>maxPages) throw new Error('La lectura automática admite hasta 3 páginas. Puedes rellenar los campos manualmente.');
     const pages=await Promise.all(Array.from({length:pdf.numPages},(_,i)=>pdf.getPage(i+1)));
     const texts=await Promise.all(pages.map(async page=>layout((await page.getTextContent()).items.filter((x):x is typeof x & PositionedText=>'str' in x&&'transform' in x),page.getViewport({scale:1}).transform)));
-    const fromText=parseVatReceiptDraft(texts.join('\n'));
-    if(fromText.multiple||Object.keys(fromText.draft).length===6) return fromText;
+    const fromText=parse(texts.join('\n'));
+    if(isDecisive(fromText)) return fromText;
     // OCR only for pages with no meaningful text layer; do not combine guesses with partial text.
     if(texts.every(t=>t.replace(/\s/g,'').length<40)) {
       const ocr=await makeOcr();
@@ -97,9 +97,13 @@ export async function readVatReceipt(file:File) {
             results.push((await ocr.recognize(canvas)).data.text);
           } finally {canvas.width=0;canvas.height=0;}
         }
-        return parseVatReceiptDraft(results.join('\n'));
+        return parse(results.join('\n'));
       }finally{await ocr.terminate();}
     }
     return fromText;
   } finally {await task.destroy();}
+}
+
+export function readVatReceipt(file:File) {
+  return readReceiptLocally(file,parseVatReceiptDraft,result=>result.multiple||Object.keys(result.draft).length===6);
 }
