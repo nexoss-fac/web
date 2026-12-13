@@ -1,8 +1,7 @@
-import { hasOrderPickers } from '../../src/domain/orderProducts.ts';
 import type { Express, RequestHandler } from 'express';
 import { randomUUID } from 'node:crypto';
-import { resolveCatalogOrderLines, searchOrderProducts } from './orderProductsCatalog.ts';
-import { tenantStorageContext, type TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
+import { companyHasOrderPickers, resolveCatalogOrderLines, searchOrderProducts } from './orderProductsCatalog.ts';
+import { tenantStorageContext, type TenantStorageContext, type TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
 
 type Sql = any;
 const STATES = ['pending', 'approved', 'preparing', 'dispatched', 'partial', 'cancelled'] as const;
@@ -53,13 +52,22 @@ async function ensureOrdersSchema(sql: Sql) {
 }
 export function registerCustomerOrderRoutes(app: Express, deps: { getNeonSql: () => Sql; adminOnly: RequestHandler; orderPickersEnabled?: (companyId: string) => boolean }) {
   const { getNeonSql, adminOnly } = deps;
-  const orderPickersEnabled = deps.orderPickersEnabled ?? hasOrderPickers;
+  const orderPickersEnabled=(context:TenantStorageContext,sql:Sql)=>
+    deps.orderPickersEnabled ? Promise.resolve(deps.orderPickersEnabled(context.companyId)) : companyHasOrderPickers(context,sql);
+  app.get('/api/customer-orders/availability',adminOnly,async(req,res)=>{
+    const context=tenant(req),sql=getNeonSql();
+    if(!context?.companyId||!sql) return res.status(503).json({error:'Base de datos de empresa no disponible.'});
+    try {return res.set('Cache-Control','no-store').json({enabled:await orderPickersEnabled(context,sql)});}
+    catch {return res.status(503).json({error:'No se pudo comprobar si la empresa usa Pedidos.'});}
+  });
   app.get('/api/customer-orders/products', adminOnly, async (req, res) => {
     const context=tenant(req),sql=getNeonSql();
     if(!context?.companyId||!sql) return res.status(503).json({error:'Base de datos de empresa no disponible.'});
-    if(!orderPickersEnabled(context.companyId)) return res.status(404).json({error:'Catálogo no habilitado para esta empresa.'});
     res.set('Cache-Control','no-store');
-    try { return res.json({products:await searchOrderProducts(sql,req.query.q)}); }
+    try {
+      if(!await orderPickersEnabled(context,sql)) return res.status(404).json({error:'Catálogo no habilitado para esta empresa.'});
+      return res.json({products:await searchOrderProducts(sql,req.query.q)});
+    }
     catch { return res.status(503).json({error:'No se pudo consultar el catálogo de la empresa.'}); }
   });
   app.get('/api/customer-orders/invoices', adminOnly, async (_req, res) => {
@@ -80,12 +88,13 @@ export function registerCustomerOrderRoutes(app: Express, deps: { getNeonSql: ()
   app.post('/api/customer-orders', adminOnly, async (req, res) => {
     const context = tenant(req); const sql = getNeonSql(); const body = req.body || {};
     const customerName = clean(body.customerName);
-    if (context && orderPickersEnabled(context.companyId) && Array.isArray(body.items) && body.items.length > 100)
-      return res.status(400).json({error:'El pedido admite hasta 100 líneas de productos.'});
     const items = normalizeItems(body.items);
     if (!context || !sql || !customerName || !items.length) return res.status(400).json({ error: 'Indica el cliente y al menos un producto.' });
     try {
-      if(!orderPickersEnabled(context.companyId) && items.some(item=>item.productId)) return res.status(400).json({error:'Catálogo no habilitado para esta empresa.'});
+      const pickerInput=items.some(item=>item.productId) || Array.isArray(body.items)&&body.items.length>100;
+      const pickerAllowed=pickerInput && await orderPickersEnabled(context,sql);
+      if(pickerAllowed && body.items.length>100) return res.status(400).json({error:'El pedido admite hasta 100 líneas de productos.'});
+      if(!pickerAllowed && items.some(item=>item.productId)) return res.status(400).json({error:'Catálogo no habilitado para esta empresa.'});
       const catalogItems=await resolveCatalogOrderLines(sql,items);
       if(!catalogItems) return res.status(400).json({error:'Algún producto seleccionado ya no está disponible en el catálogo. Vuelve a elegirlo.'});
       await ensureOrdersSchema(sql);

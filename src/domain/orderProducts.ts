@@ -1,5 +1,7 @@
 export const FITGURT_ORDER_PICKER_COMPANY_ID = 'd20b38eb-6cea-4b5f-85f1-b89b084e3a44';
-export const hasOrderPickers = (companyId: string) => companyId === FITGURT_ORDER_PICKER_COMPANY_ID;
+export const isOrderManufacturing = (industry: string) => industry === 'manufacturing' || industry === 'food_manufacturing';
+export const hasOrderPickers = (companyId: string, industry: string = '', hasExistingOrders = false) =>
+  companyId === FITGURT_ORDER_PICKER_COMPANY_ID || (isOrderManufacturing(industry) && hasExistingOrders);
 
 export type OrderCatalogProduct = { id: string; name: string; sku: string; presentation: string };
 export type OrderProductLine = OrderCatalogProduct & { quantity: number };

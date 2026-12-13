@@ -1,3 +1,4 @@
+import { hasOrderPickers, isOrderManufacturing } from '../../src/domain/orderProducts.ts';
 import { productOrderLabel, type OrderCatalogProduct } from '../../src/domain/orderProducts.ts';
 
 type Sql = (sql: TemplateStringsArray, ...values: any[]) => Promise<any[]>;
@@ -37,4 +38,14 @@ export async function resolveCatalogOrderLines<T extends { productId:string; nam
     // Catalog identity is server-owned. Keep the order snapshot readable when a product is renamed.
     return product ? {...line, name:productOrderLabel({...product,sku:''}).slice(0,180), sku:product.sku} : line;
   });
+}
+
+export async function companyHasOrderPickers(scope:{companyId:string;industryTemplate:string}, sql: any):Promise<boolean> {
+  if (hasOrderPickers(scope.companyId)) return true;
+  if (!isOrderManufacturing(scope.industryTemplate) || !sql) return false;
+  // Do not create the module here. An established order marks an already used workflow.
+  const [table]=await sql`SELECT to_regclass('public.nexoss_customer_orders') AS present`;
+  if(!table?.present) return false;
+  const [activity]=await sql`SELECT EXISTS (SELECT 1 FROM public.nexoss_customer_orders) AS present`;
+  return hasOrderPickers(scope.companyId,scope.industryTemplate,activity?.present===true);
 }

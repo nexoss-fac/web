@@ -1,4 +1,5 @@
-import { hasOrderPickers } from '../../src/domain/orderProducts.ts';
+import { companyHasOrderPickers } from './orderProductsCatalog.ts';
+import { getNeonSql } from '../db.ts';
 import type { Express, Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
@@ -81,9 +82,10 @@ export function registerSharedContactsRoutes(app: Express, dependencies: SharedC
     if (!scope?.companyId || !scope.uid || !['owner', 'admin'].includes(scope.role)) {
       return res.status(403).json({ error: 'No tienes permisos para buscar clientes de pedidos.' });
     }
-    if (!(dependencies.orderPickersEnabled ?? hasOrderPickers)(scope.companyId)) return res.status(404).json({error:'Búsqueda no habilitada para esta empresa.'});
     res.set('Cache-Control', 'no-store');
     try {
+      const enabled=dependencies.orderPickersEnabled ? dependencies.orderPickersEnabled(scope.companyId) : await companyHasOrderPickers(scope,getNeonSql());
+      if(!enabled) return res.status(404).json({error:'Búsqueda no habilitada para esta empresa.'});
       const client = await getControlPlane().connect();
       try {
         if (!await assertMembership(client, scope.uid, scope.companyId)) {

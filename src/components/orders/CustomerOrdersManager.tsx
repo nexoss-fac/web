@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ClipboardList, Plus, RefreshCw, Truck, CheckCircle2 } from 'lucide-react';
 import { OrderCustomerPicker } from './OrderCustomerPicker';
 import { OrderProductsPicker } from './OrderProductsPicker';
-import { addOrderProduct, hasOrderPickers, MAX_ORDER_LINES, parseManualOrderLines, type OrderProductLine } from '../../domain/orderProducts';
+import { addOrderProduct, MAX_ORDER_LINES, parseManualOrderLines, type OrderProductLine } from '../../domain/orderProducts';
 import { editOrderCustomerIdentity, emptyOrderCustomer, selectOrderCustomer } from '../../domain/orderCustomerDraft';
 
 type OrderItem = { productId?: string; name: string; sku?: string; quantity: number; approvedQuantity?: number; deliveredQuantity?: number; unitPrice?: number };
@@ -33,8 +33,7 @@ const parseOrderItems = (value: OrderItem[] | string): OrderItem[] => {
 };
 const statusLabel: Record<string,string> = { pending:'Pendiente', approved:'Aprobado', preparing:'En preparación', dispatched:'Despachado', partial:'Despacho parcial', cancelled:'Cancelado' };
 
-export const CustomerOrdersManager: React.FC<{ companyId: string }> = ({ companyId }) => {
-  const canPick = hasOrderPickers(companyId);
+export const CustomerOrdersManager: React.FC<{ companyId: string; companyName: string; canPick: boolean }> = ({ companyId, companyName, canPick }) => {
   const [orders,setOrders] = useState<CustomerOrder[]>([]);
   const [invoices,setInvoices] = useState<InvoiceOption[]>([]);
   const [customer,setCustomer] = useState(emptyOrderCustomer);
@@ -82,7 +81,7 @@ export const CustomerOrdersManager: React.FC<{ companyId: string }> = ({ company
   };
   return <div className="mx-auto max-w-6xl space-y-5">
     <header className="rounded-2xl bg-gradient-to-r from-slate-900 to-indigo-900 p-6 text-white">
-      <div className="flex items-center gap-3"><ClipboardList className="h-7 w-7"/><div><p className="text-xs font-bold uppercase tracking-widest text-indigo-200">Macizo Natural · Operación comercial</p><h1 className="text-2xl font-black">Créditos y Pedidos</h1></div></div>
+      <div className="flex items-center gap-3"><ClipboardList className="h-7 w-7"/><div><p className="text-xs font-bold uppercase tracking-widest text-indigo-200">{companyName} · Operación comercial</p><h1 className="text-2xl font-black">Créditos y Pedidos</h1></div></div>
       <p className="mt-2 text-sm text-indigo-100">Solicitudes de supermercados y sucursales, aprobación, preparación, despacho y vínculo con la factura.</p>
     </header>
     {error&&<div role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{error}</div>}

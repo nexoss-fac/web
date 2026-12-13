@@ -123,3 +123,26 @@ test('order entry points search only this company and persist product IDs withou
     await Promise.all([control.close(),storeA.close(),storeB.close()]);
   }
 });
+
+test('production eligibility covers established manufacturing orders without activating other companies', async t=>{
+  const modulePath=process.env.ORDER_PICKER_TEST_PGLITE;
+  if(!modulePath){t.skip('requires disposable PostgreSQL test engine');return;}
+  const {PGlite}=await import(modulePath);
+  const {companyHasOrderPickers}=await import('./orderProductsCatalog.ts');
+  const local=new PGlite();
+  const sql=async(a:TemplateStringsArray,...items:unknown[])=>{
+    const q=a.reduce((s,p,i)=>i?s+'$'+i+p:p,'');
+    return (await local.query(q,items)).rows;
+  };
+  const other={companyId:'factory-test',industryTemplate:'manufacturing'};
+  try{
+    assert.equal(await companyHasOrderPickers({companyId:'d20b38eb-6cea-4b5f-85f1-b89b084e3a44',industryTemplate:'food_manufacturing'},sql),true);
+    assert.equal(await companyHasOrderPickers(other,sql),false);
+    await local.exec('CREATE TABLE nexoss_customer_orders(id text PRIMARY KEY)');
+    assert.equal(await companyHasOrderPickers(other,sql),false);
+    await local.exec("INSERT INTO nexoss_customer_orders(id) VALUES ('existing-test')");
+    assert.equal(await companyHasOrderPickers(other,sql),true);
+    assert.equal(await companyHasOrderPickers({...other,industryTemplate:'food_manufacturing'},sql),true);
+    assert.equal(await companyHasOrderPickers({...other,industryTemplate:'health'},sql),false);
+  }finally{await local.close();}
+});
