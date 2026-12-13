@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import { casheaDetails, cents, invoiceKey } from '../../src/domain/casheaExistingMovement.ts';
 import { CasheaReviewRequired, parseQuotaEvidence, planCasheaQuota, linkExistingCasheaQuota, type CasheaQuery } from './casheaQuotaLink.ts';
 
 type Quota = NonNullable<ReturnType<typeof parseQuotaEvidence>> & {quota:string; assigned:number};
 type Config = {order:string;source:string;target:string;invoiceTotal:number;opening:number;quota:Quota[];
-  saleDate?:string; companyId?:string};
+  saleDate?:string; companyId?:string; sourceAudit?:{ earlierDay: string | null; buyerHash: string }};
+const saleDay = (value: unknown) => (value instanceof Date ? value.toISOString() : String(value ?? '')).slice(0,10);
 
 export function readTemporaryPreviewConfig(value: string | undefined, now = Date.now()): Config | null {
   try {
@@ -29,18 +31,25 @@ export function readTemporaryBatchConfig(value: string | undefined, now=Date.now
   try {
     const b = JSON.parse(value || 'null');
     const expiry = Date.parse(b?.until);
+    const audit = b?.kind === 'historical-pair';
+    if (b?.kind !== undefined && !audit) return [];
+    const expectedOrders = audit ? 2 : 5;
+    const expectedRefs = audit ? 2 : 7;
     if (!Number.isFinite(expiry) || expiry <= now || expiry > now+86_400_000
       || typeof b.companyId !== 'string' || !/^[a-f0-9-]{36}$/.test(b.companyId)
-      || !Array.isArray(b.orders) || b.orders.length !== 5) return [];
+      || !Array.isArray(b.orders) || b.orders.length !== expectedOrders) return [];
     const result:Config[] = [];
     for (const c of b.orders) {
       if (!c || typeof c.order !== 'string' || !/^\d{6,15}$/.test(c.order)
         || !invoiceKey(c.source) || !invoiceKey(c.target) || c.source.length>30 || c.target.length>30
         || invoiceKey(c.source)===invoiceKey(c.target)
         || typeof c.saleDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(c.saleDate)
-        || !Array.isArray(c.quota) || !c.quota.length || c.quota.length>2) return [];
+        || !Array.isArray(c.quota) || !c.quota.length || c.quota.length>(audit ? 1 : 2)) return [];
       const invoiceTotal=cents(c.invoiceTotal), opening=cents(c.opening);
       if (!invoiceTotal || !opening || opening>invoiceTotal) return [];
+      const earlierDay = c.earlierDay;
+      if (audit && ((earlierDay !== null && (typeof earlierDay !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(earlierDay) || earlierDay>=c.saleDate))
+        || typeof c.buyerHash !== 'string' || !/^[a-f0-9]{64}$/.test(c.buyerHash))) return [];
       const quota:Quota[]=[];
       const numbers=new Set<string>();
       for (const q of c.quota) {
@@ -54,11 +63,11 @@ export function readTemporaryBatchConfig(value: string | undefined, now=Date.now
         quota.push({...e,quota:q.quota,assigned});
       }
       if(quota.reduce((a,q)=>a+q.assigned,0)>opening || quota.some((q,i)=>i>0 && q.date<quota[i-1].date)) return [];
-      result.push({order:c.order,source:c.source,target:c.target,invoiceTotal,opening,saleDate:c.saleDate,companyId:b.companyId,quota});
+      result.push({order:c.order,source:c.source,target:c.target,invoiceTotal,opening,saleDate:c.saleDate,companyId:b.companyId,quota, ...(audit ? {sourceAudit:{earlierDay,buyerHash:c.buyerHash}} : {})});
     }
     const allRef=result.flatMap(c=>c.quota.map(q=>q.reference.toUpperCase()));
-    if (allRef.length!==7 || new Set(allRef).size!==7 || result.flatMap(c=>c.quota).reduce((a,q)=>a+q.assigned,0)!==cents(b.expectedTotalUsd)
-      || new Set(result.map(c=>c.order)).size!==5 || new Set(result.flatMap(c=>[invoiceKey(c.source),invoiceKey(c.target)])).size!==10) return [];
+    if (allRef.length!==expectedRefs || new Set(allRef).size!==expectedRefs || result.flatMap(c=>c.quota).reduce((a,q)=>a+q.assigned,0)!==cents(b.expectedTotalUsd)
+      || new Set(result.map(c=>c.order)).size!==expectedOrders || new Set(result.flatMap(c=>[invoiceKey(c.source),invoiceKey(c.target)])).size!==2*expectedOrders) return [];
     return result;
   } catch {return [];}
 }
@@ -72,16 +81,29 @@ export async function previewTemporaryCasheaOrder(query: CasheaQuery, id: string
   if (!detail || detail.orden!==config.order || invoiceKey(detail.factura)!==invoiceKey(config.source)
     || !config.quota.some(q=>q.reference===chosen.referencia && q.quota===detail.cuota.replace(/\s+/g,''))) return null;
   if (availableOnly) return {available:true};
-  const found=await query(`SELECT id, numero_factura, fecha, estado, total_usd, pagos, estado_cashea, total_cashea_pendiente_usd, cashea_abonos
+  const found=await query(`SELECT id, numero_factura, fecha, estado, total_usd, pagos, estado_cashea, total_cashea_pendiente_usd, cashea_abonos, cliente_nombre, cliente_apellido
     FROM sales_transactions WHERE regexp_replace(upper(numero_factura),'[^A-Z0-9]','','g')=$1 LIMIT 2`,[invoiceKey(config.target)]);
   let sale=found.rows[0];
   if (config.saleDate) {
-    const competing = await query(`SELECT id FROM sales_transactions
-      WHERE regexp_replace(upper(numero_factura),'[^A-Z0-9]','','g')=$1
-      AND estado IS DISTINCT FROM 'anulada' LIMIT 1`,[invoiceKey(config.source)]);
-    const day = (sale?.fecha instanceof Date ? sale.fecha.toISOString() : String(sale?.fecha ?? '')).slice(0,10);
-    if (competing.rows.length || day!==config.saleDate)
-      return stop('Hay una factura competidora o cambió la fecha de la factura. No se aplicó nada.');
+    if (saleDay(sale?.fecha)!==config.saleDate)
+      return stop('Cambió la fecha de la factura. No se aplicó nada.');
+    if (config.sourceAudit) {
+      const key = [sale.cliente_nombre,sale.cliente_apellido].filter(Boolean).join(' ')
+        .normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().match(/[a-z0-9]+/g)?.join(' ') ?? '';
+      if (createHash('sha256').update(key).digest('hex') !== config.sourceAudit.buyerHash)
+        return stop('El cliente de la factura vigente cambió. No se aplicó nada.');
+      const originals = (await query("SELECT fecha, estado, total_usd FROM sales_transactions WHERE regexp_replace(upper(numero_factura),'[^A-Z0-9]','','g')=$1 LIMIT 3",[invoiceKey(config.source)])).rows;
+      const retired = originals.filter(r=>r.estado==='anulada' && saleDay(r.fecha)===config.saleDate && cents(r.total_usd)===config.invoiceTotal);
+      const earlierDay = config.sourceAudit.earlierDay;
+      const earlier = originals.filter(r=>r.estado==='completada' && saleDay(r.fecha)===earlierDay && cents(r.total_usd)===config.invoiceTotal);
+      if (retired.length!==1 || (earlierDay ? originals.length!==2 || earlier.length!==1 : originals.length!==1))
+        return stop('Cambió el historial de facturas anteriores. No se aplicó nada.');
+    } else {
+      const competing = await query(`SELECT id FROM sales_transactions
+        WHERE regexp_replace(upper(numero_factura),'[^A-Z0-9]','','g')=$1
+        AND estado IS DISTINCT FROM 'anulada' LIMIT 1`,[invoiceKey(config.source)]);
+      if (competing.rows.length) return stop('Hay una factura competidora. No se aplicó nada.');
+    }
   }
   if (found.rows.length!==1 || sale.estado!=='completada' || cents(sale.total_usd)!==config.invoiceTotal
     || cents(sale.total_cashea_pendiente_usd)!==config.opening || !Array.isArray(sale.cashea_abonos) || sale.cashea_abonos.length)
