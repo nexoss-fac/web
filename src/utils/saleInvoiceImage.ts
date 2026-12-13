@@ -1,3 +1,4 @@
+import { salePaymentLabel } from '../domain/saleBankTransfer.ts';
 import type { Sale } from '../types';
 import { invoiceImageName, MAX_INVOICE_SHARE_PAGES } from './invoiceShareImages.ts';
 
@@ -42,7 +43,7 @@ export function saleInvoiceLines(sale: Sale, brand: SaleShareBrand): Line[] {
   }
   if (sale.pagos?.length) {
     lines.push({text:'Formas de pago',emphasis:true});
-    sale.pagos.forEach(pago=>lines.push({text:`${pago.cuenta}: ${pago.moneda === 'Bs' ? 'Bs' : 'US$'} ${amount(pago.monto)}`}));
+    sale.pagos.forEach(pago=>lines.push({text:`${salePaymentLabel(pago)}: ${pago.moneda === 'Bs' ? 'Bs' : 'US$'} ${amount(pago.monto)}`}));
   }
   lines.push({text:'Imagen de la factura registrada en NEXOSS. No sustituye el original fiscal.'});
   return lines;

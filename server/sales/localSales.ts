@@ -1,3 +1,4 @@
+import { BANK_TRANSFER } from '../../src/domain/saleBankTransfer.ts';
 /**
  * Reglas de ventas sobre el almacenamiento JSON local, sin Express ni disco.
  * Se extrajeron de server.ts para poder probarlas: doble envío, stock y anulación.
@@ -70,6 +71,7 @@ export function applySaleToStore(
   }
 
   for (const pago of Array.isArray(sale.pagos) ? sale.pagos : []) {
+    if (pago.cuenta === BANK_TRANSFER) continue;
     const account = store.accounts.find((a) => a.nombre === pago.cuenta);
     if (account) account.saldo = addMoney(account.saldo, pago.monto);
   }

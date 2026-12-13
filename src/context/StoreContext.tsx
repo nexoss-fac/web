@@ -1,3 +1,4 @@
+import { BANK_TRANSFER } from '../domain/saleBankTransfer';
 import { findExpenseTransferAccount } from '../domain/expenseTransfer';
 import React, { createContext, useContext, useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
 import {
@@ -1599,7 +1600,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setAccounts((prevAccounts) => {
       const nextAccounts = [...prevAccounts];
       enrichedPagos.forEach((pago) => {
-        if (pago.estado_liquidacion === 'pendiente_banco') return;
+        if (pago.estado_liquidacion === 'pendiente_banco' || pago.cuenta === BANK_TRANSFER) return;
         const accIndex = nextAccounts.findIndex((acc) => acc.nombre === pago.cuenta);
         if (accIndex !== -1) {
           nextAccounts[accIndex] = {

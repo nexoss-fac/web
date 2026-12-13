@@ -1,3 +1,4 @@
+import { salePaymentLabel } from '../../domain/saleBankTransfer';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Printer,
@@ -206,7 +207,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
       `*Productos comprados:*\n` +
       sale.items.map((it) => `• ${it.nombre_producto} (${industry.variantLabel} ${it.talla}) x${it.cantidad} = $${it.subtotal.toFixed(2)}`).join('\n') +
       `\n\n*Formas de Pago:*\n` +
-      sale.pagos.map((p) => `• ${p.cuenta}: ${p.moneda === 'Bs' ? `${p.monto.toFixed(2)} Bs` : `$${p.monto.toFixed(2)}`}`).join('\n') +
+      sale.pagos.map((p) => `• ${salePaymentLabel(p)}: ${p.moneda === 'Bs' ? `${p.monto.toFixed(2)} Bs` : `$${p.monto.toFixed(2)}`}`).join('\n') +
       `\n\n¡Gracias por preferir NEXOSS!\nSede no configurada, Sede no configurada, Ubicación no configurada.`
     );
   };
@@ -579,7 +580,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
                   return (
                     <div key={idx} className="flex justify-between items-baseline">
                       <div className="min-w-0 pr-2">
-                        <span className="font-bold text-stone-900">{p.cuenta}</span>
+                        <span className="font-bold text-stone-900">{salePaymentLabel(p)}</span>
                         {p.referencia && (
                           <span data-ticket-internal className="text-stone-500 text-[9.5px] ml-1">
                             (Ref: {p.referencia})
@@ -795,7 +796,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
                         key={idx}
                         className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 text-xs font-bold border border-slate-200 flex items-center gap-1.5"
                       >
-                        <span>{p.cuenta}</span>
+                        <span>{salePaymentLabel(p)}</span>
                         <span className="font-mono text-indigo-700">
                           ({p.moneda === 'Bs' ? `${p.monto.toFixed(2)} Bs` : `$${p.monto.toFixed(2)}`})
                         </span>

@@ -1,3 +1,6 @@
+import { BANK_TRANSFER, buildSaleTransfer, emptySaleTransfer, salePaymentLabel, validateSaleTransfers } from '../../domain/saleBankTransfer';
+import { expenseTransferBankOptions } from '../../domain/expenseTransfer';
+import { SaleBankTransferFields } from './SaleBankTransferFields';
 import React, { useState, useMemo, useRef } from 'react';
 import {
   Search,
@@ -68,6 +71,7 @@ export const PointOfSale: React.FC<{
     sales,
     exchangeRate,
     accounts,
+    bankMovements,
     recordSale,
     userRole,
     getExchangeRateForDate,
@@ -152,6 +156,12 @@ export const PointOfSale: React.FC<{
   // Payment State (Mixed payments)
   const [isMixedPaymentOpen, setIsMixedPaymentOpen] = useState(false);
   const [singlePaymentAccount, setSinglePaymentAccount] = useState('Efectivo USD');
+  const [mixedTransferOpen, setMixedTransferOpen] = useState(false);
+  const [transfer, setTransfer] = useState(emptySaleTransfer);
+  const [transferAmount, setTransferAmount] = useState('');
+  const transferBanks = useMemo(() => expenseTransferBankOptions(
+    accounts, bankMovements.map(item => item.banco), transfer.currency),
+    [accounts, bankMovements, transfer.currency]);
   const [mixedPayments, setMixedPayments] = useState<SalePayment[]>([]);
 
   // Cashea Special Split State
@@ -452,6 +462,10 @@ export const PointOfSale: React.FC<{
     setCasheaInitialMode('percent');
     setCasheaInitialUsd('');
     setBdvVerifiedData(null);
+    setTransfer(emptySaleTransfer);
+    setMixedTransferOpen(false);
+    setTransferAmount('');
+    setSinglePaymentAccount(current => current === BANK_TRANSFER ? 'Efectivo USD' : current);
     setEditingPricingId(null);
     setMobileActiveView('catalog');
   };
@@ -633,6 +647,10 @@ export const PointOfSale: React.FC<{
         return;
       }
       finalPayments = mixedPayments;
+    } else if (singlePaymentAccount === BANK_TRANSFER) {
+      const payment = buildSaleTransfer(`pay-${Date.now()}`, transfer, transfer.currency === 'Bs' ? totalBs : totalUsd, effectiveExchangeRate);
+      if (!payment) { alert('Completa banco receptor, referencia, moneda y tasa de la transferencia.'); return; }
+      finalPayments = [payment];
     } else {
       // Single payment method
       const acc = accounts.find((a) => a.nombre === singlePaymentAccount);
@@ -649,6 +667,10 @@ export const PointOfSale: React.FC<{
         },
       ];
     }
+
+    const saleCondition = finalPayments.some(p => p.cuenta.toLowerCase().includes('cashea')) ? 'credito' : paymentCondition;
+    const transferError = validateSaleTransfers(finalPayments, totalUsd, effectiveExchangeRate, saleCondition);
+    if (transferError) { alert(transferError); return; }
 
     const saleItems: SaleItem[] = cart.map((item) => {
       const unitPrice = item.customPrice !== undefined ? item.customPrice : item.product.precio;
@@ -688,7 +710,7 @@ export const PointOfSale: React.FC<{
       cliente_correo: customerEmail.trim() || undefined,
       cliente_direccion: customerAddress.trim() || undefined,
       orden_entrega: deliveryOrder.trim() || undefined,
-      condicion_pago: finalPayments.some((payment) => (payment.cuenta || '').toLowerCase().includes('cashea')) ? 'credito' : paymentCondition,
+      condicion_pago: saleCondition,
       items: saleItems,
       subtotal_usd: subtotalUsd,
       descuento_usd: discountUsd,
@@ -1804,7 +1826,7 @@ export const PointOfSale: React.FC<{
                         </button>
                         <button
                           type="button"
-                          onClick={() => { setPaymentCondition('credito'); setIsMixedPaymentOpen(false); setMixedPayments([]); }}
+                          onClick={() => { setPaymentCondition('credito'); setIsMixedPaymentOpen(false); setMixedPayments([]); setTransfer(emptySaleTransfer); setMixedTransferOpen(false); setTransferAmount(''); }}
                           aria-pressed={paymentCondition === 'credito'}
                           className={`p-3 rounded-xl border text-sm font-black transition cursor-pointer ${paymentCondition === 'credito' ? 'bg-amber-50 border-amber-500 text-amber-900 ring-2 ring-amber-500/20' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}`}
                         >
@@ -1822,7 +1844,7 @@ export const PointOfSale: React.FC<{
                       <span className="text-xs sm:text-sm font-black text-slate-800 uppercase tracking-wide">Método de Pago</span>
                       <button
                         type="button"
-                        onClick={() => setIsMixedPaymentOpen(!isMixedPaymentOpen)}
+                        onClick={() => { setIsMixedPaymentOpen(!isMixedPaymentOpen); setTransfer(emptySaleTransfer); setMixedTransferOpen(false); setTransferAmount(''); }}
                         className="text-xs sm:text-sm text-indigo-600 hover:text-indigo-700 font-bold underline cursor-pointer"
                       >
                         {isMixedPaymentOpen ? 'Volver a Pago Único' : 'Dividir Pago Mixto'}
@@ -1846,6 +1868,14 @@ export const PointOfSale: React.FC<{
                             <span className="text-xs text-slate-400 font-mono shrink-0 ml-1.5 font-bold">({acc.moneda})</span>
                           </button>
                         ))}
+                        <button type="button" aria-pressed={singlePaymentAccount === BANK_TRANSFER}
+                          className={`rounded-xl border p-3 text-left text-xs font-bold ${singlePaymentAccount === BANK_TRANSFER ? 'border-indigo-600 bg-indigo-50 text-indigo-900' : 'border-slate-200 text-slate-700'}`}
+                          onClick={() => { setTransfer(emptySaleTransfer); setSinglePaymentAccount(BANK_TRANSFER); }}>
+                          {BANK_TRANSFER}
+                        </button>
+                        {singlePaymentAccount === BANK_TRANSFER && <div className="sm:col-span-2">
+                          <SaleBankTransferFields value={transfer} onChange={setTransfer} banks={transferBanks} />
+                        </div>}
                       </div>
                     ) : (
                       <div className="bg-white p-3.5 rounded-2xl border border-slate-200 space-y-2.5 text-xs sm:text-sm">
@@ -1878,7 +1908,7 @@ export const PointOfSale: React.FC<{
                             className="flex items-center justify-between p-2.5 bg-slate-50 rounded-xl border border-slate-200 text-xs sm:text-sm"
                           >
                             <div>
-                              <span className="font-bold text-slate-900">{pay.cuenta}:</span>{' '}
+                              <span className="font-bold text-slate-900">{salePaymentLabel(pay)}:</span>{' '}
                               <span className="font-mono text-indigo-700 font-black">
                                 {pay.moneda === 'Bs' ? `${pay.monto.toFixed(2)} Bs` : `$${pay.monto.toFixed(2)}`}
                               </span>
@@ -1931,6 +1961,31 @@ export const PointOfSale: React.FC<{
                           </button>
                         </div>
 
+                        <button type="button" aria-expanded={mixedTransferOpen}
+                          className="font-bold text-indigo-700 underline"
+                          onClick={() => { if (!mixedTransferOpen) {setTransfer(emptySaleTransfer);setTransferAmount('');} setMixedTransferOpen(!mixedTransferOpen); }}>
+                          {mixedTransferOpen ? 'Cerrar transferencia' : '+ Agregar transferencia bancaria'}
+                        </button>
+                        {mixedTransferOpen && <div className="space-y-2">
+                          <SaleBankTransferFields value={transfer} onChange={setTransfer} banks={transferBanks} />
+                          <div className="flex flex-wrap items-end gap-2">
+                            <label className="grid gap-1 font-bold">Monto ({transfer.currency})
+                              <input type="number" min="0.01" step="0.01" value={transferAmount}
+                                className="rounded-lg border border-slate-300 px-2 py-1.5" onChange={e => setTransferAmount(e.target.value)} />
+                            </label>
+                            <button type="button" className="rounded-lg bg-indigo-700 px-3 py-2 font-bold text-white"
+                              onClick={() => {
+                                const payment = buildSaleTransfer(`pay-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, transfer, Number(transferAmount), effectiveExchangeRate);
+                                if (!payment) { alert('Verifica banco receptor, referencia, monto y tasa.'); return; }
+                                if (payment.monto_equivalente_usd > remainingToPayUsd + 0.01) { alert('La transferencia supera el saldo de la factura.'); return; }
+                                const key = (bank: string, ref: string) => bank.trim().toLowerCase() + ':' + ref.toUpperCase().replace(/\s/g, '');
+                                if (mixedPayments.some(p => p.cuenta === BANK_TRANSFER && key(p.banco_receptor || '', p.referencia || '') === key(transfer.bank, transfer.reference))) {
+                                  alert('La referencia ya está en esta factura.'); return;
+                                }
+                                setMixedPayments(prev => [...prev, payment]); setTransfer(emptySaleTransfer);setTransferAmount('');setMixedTransferOpen(false);
+                              }}>Añadir al pago mixto</button>
+                          </div>
+                        </div>}
                         <div className="pt-2 flex justify-between text-xs sm:text-sm font-mono border-t border-slate-200">
                           <span className="text-slate-600 font-bold">Cubierto: ${totalPaidUsd.toFixed(2)}</span>
                           <span className={remainingToPayUsd > 0.05 ? 'text-amber-600 font-black' : 'text-emerald-600 font-black'}>
