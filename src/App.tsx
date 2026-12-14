@@ -1,3 +1,4 @@
+import { FITGURT_DELIVERY_COMPANY_ID } from './domain/commercialDeliveryDate';
 import { hasOrderPickers, isOrderManufacturing } from './domain/orderProducts';
 /**
  * @license
@@ -38,6 +39,7 @@ const AccountingManager = lazy(() => import('./components/accounting/AccountingM
 const ReceiptScannerModal = lazy(() => import('./components/expenses/ReceiptScannerModal').then((m) => ({ default: m.ReceiptScannerModal })));
 const CompanyAdminPanel = lazy(() => import('./components/admin/CompanyAdminPanel').then((m) => ({ default: m.CompanyAdminPanel })));
 const MakdCreditPanel = lazy(() => import('./components/credit/MakdCreditPanel').then(m => ({ default: m.MakdCreditPanel })));
+const LexxCollectionsDialog = lazy(() => import('./components/collections/LexxCollectionsDialog').then(m=>({default:m.LexxCollectionsDialog})));
 const CollectionsPanel = lazy(() => import('./components/collections/CollectionsPanel').then((m) => ({ default: m.CollectionsPanel })));
 
 function ViewFallback() {
@@ -55,6 +57,7 @@ function AppContent() {
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [isGlobalAleOpen, setIsGlobalAleOpen] = useState(false);
   const [isAleMenuOpen, setIsAleMenuOpen] = useState(false);
+  const [lexxChatCompany,setLexxChatCompany]=useState('');
   const [inventoryAiAction, setInventoryAiAction] = useState<'purchase' | 'product' | null>(null);
   const [pendingAleReview, setPendingAleReview] = useState<{ aiData: ShoeAiResult; image: string } | null>(null);
   const [activeCompanyId, setActiveCompanyId] = useState<CompanyProfileId>(() => localStorage.getItem('nexoss_active_company_id') || '');
@@ -64,6 +67,8 @@ function AppContent() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const { userRole, currentUser, isAuthLoading, products, criticalStockProducts, logoutUserAction } = useStore();
   const isCompanyAdmin = companyRole === 'owner' || companyRole === 'admin';
+  const canUseLexxCollections = isCompanyAdmin && companyIndustry === 'food_manufacturing' && activeCompanyId === FITGURT_DELIVERY_COMPANY_ID;
+  useEffect(()=>{setLexxChatCompany('');},[activeCompanyId,companyRole]);
   // MAKD SHOP no utiliza el flujo de cobranza/supervisión de anaqueles.
   // La restricción es de presentación y navegación para esta empresa únicamente.
   const isMakdCompany = selectedCompanyName.toLowerCase().includes('makd');
@@ -218,6 +223,10 @@ function AppContent() {
               <span className="rounded-full bg-cyan-50 px-2 py-1 text-[10px] font-bold text-cyan-800">Lexx · IA</span>
             </div>
             <div className="space-y-1">
+              {canUseLexxCollections&&<button role="menuitem" type="button" onClick={()=>{setIsAleMenuOpen(false);setLexxChatCompany(activeCompanyId);}} className="flex w-full items-center gap-3 rounded-xl p-3 text-left hover:bg-indigo-50">
+                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-50 text-cyan-800"><Bot className="h-5 w-5"/></span>
+                <span><span className="block text-sm font-bold text-slate-800">Hablar con Lexx</span><span className="block text-[11px] text-slate-500">Consultar facturas y adjuntar comprobantes de pago</span></span>
+              </button>}
               <button role="menuitem" type="button" onClick={() => { setIsAleMenuOpen(false); setIsScannerOpen(true); }} className="flex w-full items-center gap-3 rounded-xl p-3 text-left hover:bg-indigo-50 transition">
                 <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-50 text-rose-600"><ReceiptText className="h-5 w-5" /></span>
                 <span className="min-w-0 flex-1"><span className="block text-sm font-bold text-slate-800">Registrar gasto con IA</span><span className="block text-[11px] text-slate-500">Leer factura o comprobante y preparar el gasto</span></span>
@@ -253,6 +262,7 @@ function AppContent() {
             {!isAleMenuOpen && <span className="absolute top-0 right-0 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-white" />}
           </button>
         </div>}
+        {canUseLexxCollections&&lexxChatCompany===activeCompanyId&&<Suspense fallback={null}><LexxCollectionsDialog key={activeCompanyId} companyId={activeCompanyId} companyName={selectedCompanyName} onClose={()=>setLexxChatCompany('')}/></Suspense>}
         {!(companyIndustry === 'health' && !isCompanyAdmin) && <AleInventoryAssistant
           key={activeCompanyId}
           isOpen={isGlobalAleOpen}
