@@ -1,6 +1,8 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Camera, Flashlight, ScanBarcode, X } from 'lucide-react';
-import { createCameraBarcodeDecoder } from './cameraBarcodeDecoder';
+import { createCameraBarcodeDecoder, type BarcodeFrameView } from './cameraBarcodeDecoder';
+
+const liveViews: BarcodeFrameView[] = ['label', 'band', 'full'];
 
 type CameraProps = {
   onScan: (code: string) => void;
@@ -62,7 +64,7 @@ function BarcodeCameraDialog({ onClose, onScan }: { onClose: () => void; onScan:
         await pending;
         const decode = await decoder;
         if (!active) return;
-        const result = await decode(photo, false) || await decode(photo, true);
+        const result = await decode(photo, 'full') || await decode(photo, 'label') || await decode(photo, 'band');
         if (!active) return;
         if (result) accept(result);
         else setMessage('No pude leer ese código. Toma otra foto con las barras completas y sin reflejo, o escribe el código.');
@@ -113,7 +115,7 @@ function BarcodeCameraDialog({ onClose, onScan }: { onClose: () => void; onScan:
         let attempts = 0;
         const scan = async () => {
           if (!active || cameraPaused) return;
-          const code = await (pending = decode(preview, attempts++ % 2 === 0)).catch(() => undefined);
+          const code = await (pending = decode(preview, liveViews[attempts++ % liveViews.length])).catch(() => undefined);
           if (!active || cameraPaused) return;
           if (typeof code === 'string' && code) { accept(code); return; }
           if (attempts === 14) setMessage('Si no lee, aleja un poco la etiqueta para enfocar, evita el reflejo o prueba usando una foto.');

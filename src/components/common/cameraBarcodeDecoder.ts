@@ -1,4 +1,5 @@
 type Frame = HTMLVideoElement | HTMLImageElement;
+export type BarcodeFrameView = 'full' | 'band' | 'label';
 type Detector = { detect: (frame: HTMLCanvasElement) => Promise<Array<{ rawValue: string }>> };
 type DetectorClass = {
   new(options: { formats: string[] }): Detector;
@@ -29,20 +30,23 @@ export async function createCameraBarcodeDecoder() {
     } catch { /* The local decoder works without a system detector. */ }
   }
 
-  return async (frame: Frame, centerOnly: boolean): Promise<string | undefined> => {
+  return async (frame: Frame, view: BarcodeFrameView): Promise<string | undefined> => {
     const width = 'videoWidth' in frame ? frame.videoWidth : frame.naturalWidth;
     const height = 'videoHeight' in frame ? frame.videoHeight : frame.naturalHeight;
     if (!context || !width || !height) return;
-    // Sample a band around the guide at higher detail on alternating passes.
-    // Keeping the full width preserves the blank spaces before and after the bars.
-    const sourceHeight = centerOnly ? Math.max(1, Math.round(height * 0.32)) : height;
+    // Try a tight region as well as the complete frame. On thermal labels,
+    // nearby price text and other printed marks can disrupt the scan line.
+    // Full and band passes still handle wider or off-center labels.
+    const sourceWidth = Math.max(1, Math.round(width * (view === 'label' ? 0.64 : 1)));
+    const sourceHeight = Math.max(1, Math.round(height * (view === 'label' ? 0.16 : view === 'band' ? 0.32 : 1)));
+    const offsetX = Math.floor((width - sourceWidth) / 2);
     const offsetY = Math.floor((height - sourceHeight) / 2);
-    const scale = Math.min(centerOnly ? 2 : 1, (centerOnly ? 1720 : 1240) / Math.max(width, sourceHeight));
-    const targetWidth = Math.max(1, Math.round(width * scale));
+    const scale = Math.min(view === 'full' ? 1 : view === 'label' ? 1.5 : 2, (view === 'full' ? 1240 : 1720) / Math.max(sourceWidth, sourceHeight));
+    const targetWidth = Math.max(1, Math.round(sourceWidth * scale));
     const targetHeight = Math.max(1, Math.round(sourceHeight * scale));
     if (canvas.width !== targetWidth) canvas.width = targetWidth;
     if (canvas.height !== targetHeight) canvas.height = targetHeight;
-    context.drawImage(frame, 0, offsetY, width, sourceHeight, 0, 0, targetWidth, targetHeight);
+    context.drawImage(frame, offsetX, offsetY, sourceWidth, sourceHeight, 0, 0, targetWidth, targetHeight);
 
     if (native) {
       try {
