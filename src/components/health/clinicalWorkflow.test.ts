@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { isIntermedMedicalHistory, readGuidedConditions, writeGuidedConditions, readGuidedHabits, writeGuidedHabits } from './clinicalWorkflow.ts';
 import { addIndicationSection, patientClinicalHistory, recentMedicationNames, removeEmptyIndicationSections, addClinicalReportOutline, removeEmptyClinicalReportHeadings, printableClinicalDocument } from './clinicalWorkflow.ts';
 
 test('only names from prior records are selectable, deduped and capped', () => {
@@ -41,4 +42,28 @@ test('print output uses saved patient-facing fields only', () => {
   const recipe = printableClinicalDocument('prescriptions', item);
   assert.match(recipe.content, /Medicamento: Marcador ficticio/);
   assert.doesNotMatch(recipe.content, /Secreto|Informe visible/);
+});
+
+test('guided form is scoped to an authorized doctor in the Intermed medical workspace', () => {
+  assert.equal(isIntermedMedicalHistory('Intermed Guayana', true, false), true);
+  assert.equal(isIntermedMedicalHistory('Intermed Guayana', false, false), false);
+  assert.equal(isIntermedMedicalHistory('Intermed Guayana', true, true), false);
+  assert.equal(isIntermedMedicalHistory('Sonría & Prestigio', true, false), false);
+  assert.equal(isIntermedMedicalHistory('Ale Méndez Estética', true, false), false);
+});
+
+test('legacy history is not interpreted; marking and clearing a condition preserves the notes', () => {
+  const notes = 'Asma negada en una consulta previa.\nAntecedente ficticio.';
+  assert.deepEqual(readGuidedConditions(notes), { selected: [], notes });
+  const marked = writeGuidedConditions(['Diabetes', 'Asma'], notes);
+  assert.deepEqual(readGuidedConditions(marked), { selected: ['Asma', 'Diabetes'], notes });
+  assert.equal(writeGuidedConditions([], readGuidedConditions(marked).notes), notes);
+});
+
+test('habits round-trip; no consume is explicit and blank remains unassessed', () => {
+  const notes = 'Texto anterior de hábitos';
+  const stored = writeGuidedHabits({ Tabaco: '', Café: 'Habitual', Alcohol: 'No consume', Drogas: 'dato inválido' }, notes);
+  assert.deepEqual(readGuidedHabits(stored), { statuses: { Alcohol: 'No consume', Café: 'Habitual' }, notes });
+  assert.deepEqual(readGuidedHabits(notes), { statuses: {}, notes });
+  assert.equal(writeGuidedHabits({ Café: '' }, notes), notes);
 });
