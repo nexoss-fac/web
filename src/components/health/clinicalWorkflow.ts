@@ -80,7 +80,7 @@ export function printableClinicalDocument(kind: 'reports' | 'prescriptions' | 'e
 // Exact known workspace names avoid turning it on in other health workspaces.
 export function isIntermedMedicalHistory(companyName: string | undefined, isDoctor: boolean, dentalEnabled: boolean): boolean {
   const name = companyName?.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/\s+/g, ' ');
-  return isDoctor && !dentalEnabled && (name === 'intermed' || name === 'intermed guayana');
+  return isDoctor && !dentalEnabled && (name === 'intermed' || name === 'intermed guayana' || name === 'intermed guayana intermed guayana');
 }
 
 export const personalHistoryChoices = ['Asma', 'Hipertensión arterial', 'Diabetes'] as const;
