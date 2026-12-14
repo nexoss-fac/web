@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, FileText, Loader2, Plus, ScanLine, Share2, Trash2, Upload, X } from 'lucide-react';
+import { BarcodeCameraButton } from '../common/BarcodeCameraButton';
+import { findProductsByBarcode } from '../../domain/barcodeCamera';
 import { useStore } from '../../context/StoreContext';
 import type { ShoeProduct } from '../../types';
 import { getSaleDateKey, getTodayVenezuela } from '../../utils/dateUtils';
@@ -64,6 +66,7 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
   const [shareError, setShareError] = useState('');
   const [draft, setDraft] = useState<InvoiceDraft | null>(null);
   const [mappings, setMappings] = useState<Mapping[]>([]);
+  const [barcodeStatus, setBarcodeStatus] = useState<{ index: number; message: string } | null>(null);
   const [rate, setRate] = useState(String(exchangeRate || ''));
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -98,7 +101,20 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
     current.map((mapping, i) => i === index ? { ...mapping, [field]: value } : mapping)
   );
 
+  const selectProductByCamera = (index: number, code: string) => {
+    const matches = findProductsByBarcode(activeProducts, code);
+    if (matches.length !== 1) {
+      setBarcodeStatus({ index, message: matches.length > 1
+        ? 'Este código corresponde a varios productos. Selecciona el correcto.'
+        : `No hay un producto con el código ${code}. Puedes elegirlo manualmente.` });
+      return;
+    }
+    updateMapping(index, 'productId', matches[0].id);
+    setBarcodeStatus({ index, message: `Producto seleccionado: ${matches[0].nombre} · SKU ${matches[0].sku}` });
+  };
+
   const resetDocument = () => {
+    setBarcodeStatus(null);
     revision.current++;
     scanRequest.current?.abort();
     scanRequest.current = null;
@@ -216,6 +232,7 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
     setMappings((current) => [...current, { productId: '', unitFactor: '' }]);
   };
   const removeLine = (index: number) => {
+    setBarcodeStatus(null);
     setDraft((current) => current ? { ...current, lines: current.lines.filter((_, i) => i !== index) } : current);
     setMappings((current) => current.filter((_, i) => i !== index));
   };
@@ -298,7 +315,14 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
                       <label className="text-[11px] font-semibold text-slate-600">Total del renglón<input type="number" min="0" step="0.01" value={line.lineTotal || 0} onChange={(e) => updateLine(index, 'lineTotal', numberValue(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-300 p-2 text-xs" /></label>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 rounded-lg bg-indigo-50/60 border border-indigo-100 p-3">
-                      <label className="text-[11px] font-bold text-indigo-900 sm:col-span-2">Producto del inventario<select value={mappings[index]?.productId || ''} onChange={(e) => updateMapping(index, 'productId', e.target.value)} className="mt-1 w-full rounded-lg border border-indigo-200 bg-white p-2 text-xs"><option value="">Selecciona producto (obligatorio)</option>{activeProducts.map((product) => <option key={product.id} value={product.id}>{product.nombre} · SKU {product.sku} · stock {product.stock}</option>)}</select></label>
+                      <div className="sm:col-span-2">
+                      <div className="flex items-end gap-2">
+                      <label className="min-w-0 flex-1 text-[11px] font-bold text-indigo-900">Producto del inventario<select value={mappings[index]?.productId || ''} onChange={(e) => { setBarcodeStatus(null); updateMapping(index, 'productId', e.target.value); }} className="mt-1 w-full rounded-lg border border-indigo-200 bg-white p-2 text-xs"><option value="">Selecciona producto (obligatorio)</option>{activeProducts.map((product) => <option key={product.id} value={product.id}>{product.nombre} · SKU {product.sku} · stock {product.stock}</option>)}</select></label>
+                      <BarcodeCameraButton label={`Escanear producto del renglón ${index + 1}`} disabled={saving}
+                        onScan={code => selectProductByCamera(index, code)} />
+                      </div>
+                      {barcodeStatus?.index === index && <p role="status" className="mt-1 text-[11px] text-slate-700">{barcodeStatus.message}</p>}
+                      </div>
                       <label className="text-[11px] font-bold text-indigo-900">Factor a unidad de inventario<input type="number" min="0.0001" step="0.0001" value={mappings[index]?.unitFactor || ''} onChange={(e) => updateMapping(index, 'unitFactor', e.target.value)} placeholder="Ej.: 12 unidades por caja" className="mt-1 w-full rounded-lg border border-indigo-200 bg-white p-2 text-xs" /><span className="block mt-1 font-normal text-indigo-700">Cuántas unidades de inventario ingresan por cada {line.unit || 'unidad facturada'} de la factura. Entrada: {mappings[index]?.unitFactor && line.quantity > 0 ? (line.quantity * Number(mappings[index].unitFactor)).toLocaleString('es-VE') : '—'} unidades.</span></label>
                     </div>
                   </div>
