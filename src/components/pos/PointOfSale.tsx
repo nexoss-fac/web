@@ -968,7 +968,13 @@ export const PointOfSale: React.FC<{
                 </button>
               )}
             </div>
-              <BarcodeCameraButton key={activeCompanyId} onScan={code => handleBarcodeScan(code, true)} />
+              <BarcodeCameraButton key={activeCompanyId}
+                validateCode={code => {
+                  const matches = findProductsByBarcode(products, code);
+                  if (!matches.length) return 'El código leído no coincide con un producto del catálogo. Alinea las barras completas o usa una foto.';
+                  if (matches.length > 1) return 'El código está repetido en el catálogo. Elige el producto de forma manual.';
+                }}
+                onScan={code => handleBarcodeScan(code, true)} />
             </div>
             {barcodeNotice && <p role="status" className="text-[11px] mt-1 text-slate-600">{barcodeNotice}</p>}
           </div>
