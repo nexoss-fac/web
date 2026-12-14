@@ -1,3 +1,4 @@
+import { clinicalExtraDoctorSeats, hasInvitationSeat, validClinicalExtraDoctorSeats } from './server/multiempresa/platformStore.ts';
 import { registerCompanyNoticeSchedules } from './server/routes/companyNoticeSchedules.ts';
 import { EXPENSE_DUPLICATE_CONSTRAINTS, UPSERT_EXPENSE_WITH_CHECK } from './server/expenses/uniqueExpense.ts';
 import { isExpenseTransferBank } from './src/domain/expenseTransfer.ts';
@@ -931,12 +932,17 @@ async function startServer() {
     const allowedStatuses = ['active', 'suspended', 'archived'];
     const status = req.body?.status;
     const subscriptionStatus = req.body?.subscriptionStatus;
+    const clinicalSeats: unknown = req.body?.clinicalExtraDoctorSeats;
+    if (clinicalSeats !== undefined && !validClinicalExtraDoctorSeats(clinicalSeats)) {
+      return res.status(400).json({ error: 'Introduce un número entero de cupos médicos adicionales, mayor o igual a cero.' });
+    }
     if (usePostgresControlPlane()) {
       try {
         const result = await getPostgresControlPlane().updateCompanyByAdmin(req.params.companyId, (req as any).firebaseIdentity.uid, {
           ...(allowedStatuses.includes(status) ? { status } : {}),
           ...(typeof subscriptionStatus === 'string' ? { subscriptionStatus } : {}),
           ...(typeof req.body?.currentPeriodEnd === 'string' ? { currentPeriodEnd: req.body.currentPeriodEnd } : {}),
+          ...(validClinicalExtraDoctorSeats(clinicalSeats) ? { clinicalExtraDoctorSeats: clinicalSeats } : {}),
           ...(typeof req.body?.planId === 'string' ? { planId: req.body.planId } : {}),
         });
         return result ? res.json({ success: true }) : res.status(404).json({ error: 'Empresa no encontrada o actualización inválida.' });
@@ -949,6 +955,7 @@ async function startServer() {
         const company = state.companies.find((item) => item.id === req.params.companyId);
         if (!company) return false;
         if (status === 'active' && company.onboardingStep < 5) return false;
+        if (validClinicalExtraDoctorSeats(clinicalSeats) && !canInviteRoleForIndustry('doctor', company.workspace.industryTemplate, company.activity)) return false;
         if (allowedStatuses.includes(status)) company.status = status;
         const subscription = state.subscriptions.find((item) => item.companyId === company.id);
         if (subscription && ['active', 'past_due', 'suspended', 'canceled', 'trialing'].includes(subscriptionStatus)) {
@@ -962,8 +969,9 @@ async function startServer() {
           if (typeof req.body?.planId === 'string' && state.plans.some((plan) => plan.id === req.body.planId && plan.active)) subscription.planId = req.body.planId;
           subscription.updatedAt = new Date().toISOString();
         }
+        if (validClinicalExtraDoctorSeats(clinicalSeats)) company.workspace.clinicalExtraDoctorSeats = clinicalSeats;
         company.updatedAt = new Date().toISOString();
-        state.audit.push({ id: randomUUID(), actorUid: (req as any).firebaseIdentity.uid, companyId: company.id, action: 'platform.company.updated', createdAt: new Date().toISOString(), metadata: { companyStatus: company.status, subscriptionStatus: subscription?.status } });
+        state.audit.push({ id: randomUUID(), actorUid: (req as any).firebaseIdentity.uid, companyId: company.id, action: 'platform.company.updated', createdAt: new Date().toISOString(), metadata: { companyStatus: company.status, subscriptionStatus: subscription?.status, clinicalExtraDoctorSeats: clinicalSeats } });
         return true;
       });
       return result ? res.json({ success: true }) : res.status(404).json({ error: 'Empresa no encontrada.' });
@@ -1072,7 +1080,10 @@ async function startServer() {
         const plan = subscription && state.plans.find((item) => item.id === subscription.planId);
         if (!ownerMembership || !company || !subscription || !hasActiveSubscription(state, req.params.companyId)) return { error: 'No autorizado o empresa deshabilitada.' };
         if (!canInviteRoleForIndustry(role, company.workspace.industryTemplate, company.activity)) return { error: 'El rol médico solo puede asignarse a empresas del sector Salud.' };
-        if (state.memberships.filter((item) => item.companyId === company.id && item.status === 'active').length + state.invitations.filter((item) => item.companyId === company.id && isInvitationPending(item)).length >= (plan?.limits.users || 1)) return { error: 'El plan alcanzó el límite de usuarios.' };
+        const seats = [...state.memberships.filter(item => item.companyId === company.id && item.status === 'active'),
+          ...state.invitations.filter(item => item.companyId === company.id && isInvitationPending(item))];
+        if (!hasInvitationSeat(seats.length, seats.filter(item => item.role === 'doctor').length, plan?.limits.users || 1,
+          clinicalExtraDoctorSeats(company.workspace, company.activity), role)) return { error: 'No quedan cupos de usuario para este rol.' };
         if (state.invitations.some((item) => item.companyId === company.id && item.email.toLowerCase() === email && isInvitationPending(item))) return { error: 'Ya existe una invitación pendiente para ese correo.' };
         if (state.users.some((item) => item.email.toLowerCase() === email) && state.memberships.some((item) => item.companyId === company.id && item.userId === state.users.find((candidate) => candidate.email.toLowerCase() === email)?.id && item.status === 'active')) return { error: 'Ese correo ya es miembro de la empresa.' };
         const invitation = createCompanyInvitation(company.id, email, role as Exclude<MembershipRole, 'owner'>);

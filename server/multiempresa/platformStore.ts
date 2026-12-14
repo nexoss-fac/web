@@ -16,6 +16,22 @@ export function canInviteRoleForIndustry(role: Exclude<MembershipRole, 'owner'>,
   return role !== 'doctor' || resolveIndustryTemplate(industry, activity || '') === 'health';
 }
 
+/** Extra places are allocated only to the doctor role, without changing its permissions. */
+export function validClinicalExtraDoctorSeats(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function clinicalExtraDoctorSeats(workspace?: Record<string, unknown>, activity?: string): number {
+  const value = workspace?.clinicalExtraDoctorSeats;
+  return canInviteRoleForIndustry('doctor', workspace?.industryTemplate, activity) && validClinicalExtraDoctorSeats(value)
+    ? value : 0;
+}
+
+export function hasInvitationSeat(activeAndPending: number, doctors: number, maxUsers: number, extraDoctors: number, role: Exclude<MembershipRole, 'owner'>): boolean {
+  const doctorDiscount = Math.min(extraDoctors, doctors + (role === 'doctor' ? 1 : 0));
+  return activeAndPending + 1 - doctorDiscount <= maxUsers;
+}
+
 export type SubscriptionStatus = 'trialing' | 'active' | 'past_due' | 'suspended' | 'canceled';
 
 export interface PlatformCompany {
