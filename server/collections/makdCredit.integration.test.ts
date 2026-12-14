@@ -101,6 +101,13 @@ test('isolated MAKD Credit entry point: legacy payments, partial, replay, last c
     assert.deepEqual((await (await fetch(clinic+'&balance=paid',ca)).json() as {charges:any[]}).charges.map(x=>x.bill_number),['CL-002']);
     assert.deepEqual((await (await fetch(clinic+'&q=Beta',ca)).json() as {charges:any[]}).charges,[]);
     assert.deepEqual((await (await fetch(clinic+'&q=CL-003',{headers:{'x-test-clinic':'clinic-b'}})).json() as {charges:any[]}).charges.map(x=>x.bill_number),['CL-003']);
+    const lexx=origin.replace('/api/sales/credits',CLINIC_BILLING)+'/lexx';
+    assert.equal((await fetch(lexx+'?q=Alfa',ca)).status,403);
+    const ownerA={headers:{'x-test-clinic':'clinic-a'}};
+    assert.deepEqual((await (await fetch(lexx+'?q=CL-003',ownerA)).json() as {rows:any[]}).rows,[]);
+    const clinicalRows=(await (await fetch(lexx+'?q=CL-001',ownerA)).json() as {rows:any[]}).rows;
+    assert.equal(clinicalRows.length,1);assert.equal(Number(clinicalRows[0].balance),25);
+    assert.deepEqual(Object.keys(clinicalRows[0]).sort(),['balance','currency','customer','id','invoice','paid']);
     await pool.query('DROP TABLE nexoss_vat_retentions_received');
 
     assert.equal((await list()).rows.length,2);

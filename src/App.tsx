@@ -67,7 +67,8 @@ function AppContent() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const { userRole, currentUser, isAuthLoading, products, criticalStockProducts, logoutUserAction } = useStore();
   const isCompanyAdmin = companyRole === 'owner' || companyRole === 'admin';
-  const canUseLexxCollections = isCompanyAdmin && companyIndustry === 'food_manufacturing' && activeCompanyId === FITGURT_DELIVERY_COMPANY_ID;
+  const canUseLexxCollections = isCompanyAdmin && Boolean(activeCompanyId);
+  const lexxMode=companyIndustry==='health'?'clinic':companyIndustry==='food_manufacturing'&&activeCompanyId===FITGURT_DELIVERY_COMPANY_ID?'fitgurt':hasMakdCreditWorkspace(activeCompanyId,companyIndustry)?'makd':'commercial';
   useEffect(()=>{setLexxChatCompany('');},[activeCompanyId,companyRole]);
   // MAKD SHOP no utiliza el flujo de cobranza/supervisión de anaqueles.
   // La restricción es de presentación y navegación para esta empresa únicamente.
@@ -262,7 +263,7 @@ function AppContent() {
             {!isAleMenuOpen && <span className="absolute top-0 right-0 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-white" />}
           </button>
         </div>}
-        {canUseLexxCollections&&lexxChatCompany===activeCompanyId&&<Suspense fallback={null}><LexxCollectionsDialog key={activeCompanyId} companyId={activeCompanyId} companyName={selectedCompanyName} onClose={()=>setLexxChatCompany('')}/></Suspense>}
+        {canUseLexxCollections&&lexxChatCompany===activeCompanyId&&<Suspense fallback={null}><LexxCollectionsDialog key={activeCompanyId} companyId={activeCompanyId} companyName={selectedCompanyName} mode={lexxMode} onOpenLedger={(cashea)=>{setLexxChatCompany('');setActiveTab(cashea?'conciliacion':lexxMode==='clinic'?'clinicBilling':lexxMode==='fitgurt'?'collections':'credit');}} onClose={()=>setLexxChatCompany('')}/></Suspense>}
         {!(companyIndustry === 'health' && !isCompanyAdmin) && <AleInventoryAssistant
           key={activeCompanyId}
           isOpen={isGlobalAleOpen}

@@ -1,9 +1,9 @@
 import {vatAmountCents} from './vatReceiptDraft.ts';
 
-export type LexxInvoice={sale_id:string;invoice_number:string;client_name:string;balance:number;paid:number;retained?:number};
+export type LexxInvoice={sale_id:string;invoice_number:string;client_name:string;balance:number;paid:number;retained?:number;currency?:'USD'|'VES'};
 const normalized=(s:string)=>s.normalize('NFD').replace(/\p{M}/gu,'').toUpperCase();
 const tokens=(s:string):string[]=>Array.from(normalized(s).matchAll(/[A-Z0-9]+/g),m=>m[0]);
-const ignore=new Set('A AL CON CUANTO CUANTA CUENTA CUAL CUALES ES EL LA LAS LOS DE DEL DA DAME DIME BUSCA BUSCAME ENCUENTRA REVISA REVISAME SUBE APLICA APLICALE REGISTRA ABONA ABONO PAGO PAGOS PAGADO SALDO DEBE DEUDA FACTURA FACTURAS POR FAVOR LEXX ESTADO ESTA PENDIENTE CLIENTE Y ME VER QUIERO ADJUNTA DOCUMENTO COMPROBANTE ESTE ESTA RECIBO TRANSFERENCIA LIQUIDA PARA CUANTO QUEDA QUEDAN SE SU LE ELLO'.split(' '));
+const ignore=new Set('A AL CON CUANTO CUANTA CUENTA CUAL CUALES ES EL LA LAS LOS DE DEL DA DAME DIME BUSCA BUSCAME ENCUENTRA REVISA REVISAME SUBE APLICA APLICALE REGISTRA ABONA ABONO PAGO PAGOS PAGADO SALDO DEBE DEUDA FACTURA FACTURAS POR FAVOR LEXX ESTADO ESTA PENDIENTE CLIENTE Y ME VER QUIERO ADJUNTA DOCUMENTO COMPROBANTE ESTE ESTA RECIBO TRANSFERENCIA LIQUIDA PARA CUANTO QUEDA QUEDAN SE SU LE ELLO CORRIGE CORREGIR RECTIFICA RECTIFICAR IMPORTE MONTO'.split(' '));
 export function findLexxInvoices(query:string, invoices:LexxInvoice[]) {
   const clean=normalized(query);
   const number=clean.match(/\b[A-Z]{1,6}\s*-\s*\d{1,15}\b/g) || [];
@@ -32,4 +32,12 @@ export function parseLexxPayment(text:string):LexxPaymentDraft{
   if(ambiguous)return {retention:false,ambiguous};
   const method=/\bPAGO\s+MOVIL\b/.test(raw)?'Pago Móvil':/\bTRANSFERENCIA\b/.test(raw)?'Transferencia':undefined;
   return {retention:false,ambiguous,...(invoiceNumbers[0]?{invoice:invoiceNumbers[0]}:{}),ref:refs[0],amount:amounts[0]?(amounts[0]/100).toFixed(2):undefined,day:days[0],method};
+}
+
+export function lexxCreditQuery(prompt:string){
+  const text=prompt.trim();
+  const ids=text.match(/\b[A-Z]{1,6}\s*-\s*\d{1,15}\b/gi)||[];
+  if(ids.length)return ids[0].replace(/\s/g,'').toUpperCase();
+  const words=text.match(/[\p{L}\p{M}\d]+/gu)||[];
+  return words.filter(word=>!ignore.has(normalized(word))).join(' ').slice(0,120);
 }

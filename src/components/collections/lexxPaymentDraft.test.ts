@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {findLexxInvoices,parseLexxPayment} from './lexxPaymentDraft.ts';
+import {findLexxInvoices,parseLexxPayment,lexxCreditQuery} from './lexxPaymentDraft.ts';
 
 const examples=[
   {sale_id:'a',invoice_number:'MK-000104',client_name:'Central Santo Tomé II, C.A.',balance:0.97,paid:69.03},
@@ -28,4 +28,10 @@ test('bank voucher with several lines or totals needs human input; retentions ar
 test('reads an explicitly labelled invoice, not an arbitrary bank identifier',()=>{
   assert.equal(parseLexxPayment('Factura: MK-000104\nReferencia: 00156686').invoice,'MK-000104');
   assert.equal(parseLexxPayment('Factura: MK-000104\nFactura: MK-000105').ambiguous,true);
+});
+
+test('shared commercial and clinic search sends only the invoice or customer terms',()=>{
+  assert.equal(lexxCreditQuery('Corrige el abono de la factura mk-000104'),'MK-000104');
+  assert.equal(lexxCreditQuery('¿Cuánto debe Santo Tomé?'),'Santo Tomé');
+  assert.equal(lexxCreditQuery('Busca la factura'),'');
 });

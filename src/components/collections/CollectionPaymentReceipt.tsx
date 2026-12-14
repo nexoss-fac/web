@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {useStore} from '../../context/StoreContext';
 import {getTodayVenezuela} from '../../utils/dateUtils';
 import {formatVatBs,vatAmountCents} from './vatReceiptDraft';
+import {CollectionReceiptCorrection} from './CollectionReceiptCorrection';
 import type {LexxPaymentDraft} from './lexxPaymentDraft';
 import {exactPaymentRate,normalizePaymentRate,paymentUsdCents} from './paymentReceiptDraft';
 
@@ -19,8 +20,8 @@ function file64(file:File){
   });
 }
 
-export function CollectionPaymentReceipt({companyId,saleId,invoice,remaining,onSaved,initial}:{
-  companyId:string;saleId:string;invoice:string;remaining:number;onSaved:(remaining:number)=>void;initial?:{file:File;draft:LexxPaymentDraft};
+export function CollectionPaymentReceipt({companyId,saleId,invoice,remaining,onSaved,initial,historyOnly=false}:{
+  companyId:string;saleId:string;invoice:string;remaining:number;onSaved:(remaining:number)=>void;initial?:{file:File;draft:LexxPaymentDraft};historyOnly?:boolean;
 }){
   const {historicalRates,bcvInfo}=useStore();
   const suggestedDay=initial?.draft.day && initial.draft.day<=getTodayVenezuela()?initial.draft.day:'';
@@ -34,6 +35,8 @@ export function CollectionPaymentReceipt({companyId,saleId,invoice,remaining,onS
   const [reviewed,setReviewed]=useState(false);
   const [busy,setBusy]=useState(false);
   const [history,setHistory]=useState<Stored[]>([]);
+  const [correcting,setCorrecting]=useState<Stored|null>(null);
+  const [canCorrect,setCanCorrect]=useState(false);
   const [serial,setSerial]=useState(0);
   const [notice,setNotice]=useState('');
   const [error,setError]=useState('');
@@ -45,7 +48,7 @@ export function CollectionPaymentReceipt({companyId,saleId,invoice,remaining,onS
   useEffect(()=>{
     const controller=new AbortController();
     fetch(route+'?saleId='+encodeURIComponent(saleId),{headers:{'X-Company-Id':companyId},cache:'no-store',signal:controller.signal})
-      .then(async r=>{if(!r.ok)throw Error();const v=await r.json();if(!controller.signal.aborted)setHistory(v.data||[]);})
+      .then(async r=>{if(!r.ok)throw Error();const v=await r.json();if(!controller.signal.aborted){setHistory(v.data||[]);setCanCorrect(v.canCorrect===true);}})
       .catch(()=>{if(!controller.signal.aborted)setError('No se pudo consultar el historial de comprobantes.');});
     return ()=>controller.abort();
   },[companyId,saleId,serial]);
@@ -77,7 +80,7 @@ export function CollectionPaymentReceipt({companyId,saleId,invoice,remaining,onS
   };
   return <section className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4">
     <h3 className="font-semibold">Recibo de pago y conciliación · {invoice}</h3>
-    {capacity>0&&<form ref={form} onSubmit={submit} className="space-y-2">
+    {capacity>0&&!historyOnly&&!correcting&&<form ref={form} onSubmit={submit} className="space-y-2">
       <fieldset disabled={busy} className="grid gap-2 sm:grid-cols-2">
         <label className="text-sm font-semibold">Fecha del pago<input className={input} type="date" required max={getTodayVenezuela()} value={day} onChange={e=>{
           const date=e.currentTarget.value;const exact=exactPaymentRate(date,bcvInfo,historicalRates);
@@ -123,7 +126,20 @@ export function CollectionPaymentReceipt({companyId,saleId,invoice,remaining,onS
       {history.map(p=><p key={p.id} className="mt-1">
         {p.day} · Ref. {p.reference} · {formatVatBs(vatAmountCents(p.amountBs)||0)} · {usd(Math.round(Number(p.amountUsd)*100))}{' '}
         <button type="button" className="text-indigo-700 underline" onClick={()=>void download(p.id)}>Recibo privado</button>
+        {historyOnly&&canCorrect&&!correcting&&<button type="button" className="ml-2 text-indigo-700 underline" onClick={()=>{setNotice('');setCorrecting(p);}}>Rectificar importe</button>}
       </p>)}
+      {historyOnly&&canCorrect&&correcting&&<CollectionReceiptCorrection record={correcting} remaining={remaining}
+        onCancel={()=>setCorrecting(null)} onCorrect={async(newBs,reason,requestId)=>{
+          const oldBs=vatAmountCents(correcting.amountBs);
+          if(oldBs===null)throw new Error('No se pudo verificar el importe original.');
+          const r=await fetch(route+'/'+encodeURIComponent(correcting.id)+'/correct-amount',{method:'POST',
+            headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({saleId,oldBs:(oldBs/100).toFixed(2),newBs,reason,requestId,reviewed:true})});
+          const result=await r.json();
+          if(!r.ok||!Number.isFinite(Number(result.remaining)))throw new Error(result.error||'No se confirmó la rectificación.');
+          setNotice('Abono rectificado sin duplicarlo. Saldo restante: '+usd(Math.round(Number(result.remaining)*100))+'.');
+          setCorrecting(null);setSerial(v=>v+1);onSaved(Number(result.remaining));
+        }}/>}
+
     </div>
   </section>;
 }
