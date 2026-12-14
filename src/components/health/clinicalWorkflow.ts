@@ -89,9 +89,10 @@ export const clinicalHabitStatusChoices = ['Habitual', 'Ocasional', 'Dejó de co
 type ClinicalHabit = typeof clinicalHabitNames[number];
 type ClinicalHabitStatus = typeof clinicalHabitStatusChoices[number];
 
+const guidedMarker = '[NEXOSS-HISTORIA-v1] ';
 const guidedHeaders = {
-  conditions: 'Antecedentes seleccionados: ',
-  habits: 'Hábitos registrados: ',
+  conditions: guidedMarker + 'Antecedentes seleccionados: ',
+  habits: guidedMarker + 'Hábitos registrados: ',
 } as const;
 
 // Reuse existing validated, audited clinical text fields without reinterpreting
