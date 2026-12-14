@@ -154,6 +154,10 @@ export const PointOfSale: React.FC<{
   const [invoiceDate, setInvoiceDate] = useState<string>(() => getTodayVenezuela());
   const invoicePrefix = isMacizoNatural ? 'MN' : 'MK';
   const [invoiceNumber, setInvoiceNumber] = useState<string>('');
+  const [invoicePreview, setInvoicePreview] = useState('');
+  const [isHoldingCashea, setIsHoldingCashea] = useState(false);
+  const casheaAutoAttempted = useRef(false);
+  const [casheaRetry, setCasheaRetry] = useState(0);
   const [invoiceNumberError, setInvoiceNumberError] = useState('');
   const invoiceRequest = useRef(false);
   const [invoiceKeyReady, setInvoiceKeyReady] = useState(false);
@@ -218,7 +222,7 @@ export const PointOfSale: React.FC<{
   const [lastSale, setLastSale] = useState<Sale | null>(null);
   const invoiceDraftKey = `nexoss.invoice.v2:${activeCompanyId}:${invoicePrefix}`;
 
-  const manageInvoice = async (draftId: string, action: 'hold' | 'release' | 'recover', invoice?: string) => {
+  const manageInvoice = async (draftId: string, action: 'status' | 'hold' | 'release' | 'recover', invoice?: string) => {
     const response = await fetch('/api/invoices/next', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ prefix: invoicePrefix, draftId, action, invoice }),
@@ -240,7 +244,7 @@ export const PointOfSale: React.FC<{
     try {
       const draftId = sessionStorage.getItem(invoiceDraftKey);
       if (!draftId) setInvoiceKeyReady(true);
-      else void manageInvoice(draftId, 'hold').then(payload => {
+      else void manageInvoice(draftId, 'status').then(payload => {
         if (!active) return;
         if (payload.status === 'issued') {
           sessionStorage.removeItem(invoiceDraftKey);
@@ -277,25 +281,73 @@ export const PointOfSale: React.FC<{
     return { draftId, number: result.numero_factura };
   };
 
-  const handleInvoiceNumber = async (release = false) => {
+  const releaseInvoiceNumber = async () => {
     if (!invoiceKeyReady || invoiceRequest.current || finalizingRef.current) return;
-    if (release && !window.confirm('Libera este número solo si no lo usaste en Cashea o si ya cancelaste esa orden allí. ¿Liberar?')) return;
+    if (!window.confirm('Libera este número solo si no lo usaste en Cashea o si ya cancelaste esa orden allí. ¿Liberar?')) return;
     invoiceRequest.current = true;
     try {
-      if (!release) await holdInvoice();
-      else {
-        const draftId = sessionStorage.getItem(invoiceDraftKey);
-        if (!draftId) return;
-        const result = await manageInvoice(draftId, 'release');
-        if (result.status !== 'released' && result.status !== 'issued') throw new Error('No se confirmó la liberación.');
-        sessionStorage.removeItem(invoiceDraftKey);
-        setInvoiceNumber('');
-        setInvoiceNumberError(result.status === 'issued' ? `La factura ${result.numero_factura} ya fue emitida.` : '');
-      }
+      const draftId = sessionStorage.getItem(invoiceDraftKey);
+      if (!draftId) return;
+      const result = await manageInvoice(draftId, 'release');
+      if (result.status !== 'released' && result.status !== 'issued') throw new Error('No se confirmó la liberación.');
+      sessionStorage.removeItem(invoiceDraftKey);
+      setInvoiceNumber('');
+      setInvoiceNumberError(result.status === 'issued' ? `La factura ${result.numero_factura} ya fue emitida.` : 'Número liberado sin emitir.');
     } catch (error) {
       setInvoiceNumberError(error instanceof Error ? error.message : 'No se confirmó el número.');
     } finally { invoiceRequest.current = false; }
   };
+
+  const hasCart = cart.length > 0;
+  const requiresCashea = hasCart && paymentCondition !== 'credito'
+    && (isMixedPaymentOpen ? mixedPayments.some(p => p.cuenta.toLowerCase().includes('cashea'))
+      : singlePaymentAccount.toLowerCase().includes('cashea'));
+
+  React.useEffect(() => {
+    setInvoicePreview('');
+    if (!activeCompanyId || !hasCart || invoiceNumber || requiresCashea) return;
+    const controller = new AbortController();
+    let pending = false;
+    const refresh = async () => {
+      if (pending || document.hidden || controller.signal.aborted) return;
+      pending = true;
+      try {
+        const response = await fetch('/api/invoices/next', {
+          method: 'POST', signal: controller.signal, headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prefix: invoicePrefix, action: 'preview' }),
+        });
+        const payload = await response.json();
+        if (!controller.signal.aborted) setInvoicePreview(
+          response.ok && payload.status === 'preview' && typeof payload.numero_factura === 'string' ? payload.numero_factura : '',
+        );
+      } catch {
+        if (!controller.signal.aborted) setInvoicePreview('');
+      } finally { pending = false; }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 15000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [activeCompanyId, hasCart, invoiceNumber, requiresCashea, invoicePrefix]);
+
+  React.useEffect(() => {
+    if (!requiresCashea) { casheaAutoAttempted.current = false; return; }
+    if (!invoiceKeyReady || invoiceNumber || invoiceRequest.current || finalizingRef.current || casheaAutoAttempted.current) return;
+    casheaAutoAttempted.current = true;
+    invoiceRequest.current = true;
+    setIsHoldingCashea(true);
+    setInvoiceNumberError('');
+    void holdInvoice().catch(error => {
+      setInvoiceNumberError(error instanceof Error ? error.message : 'No se confirmó el número de Cashea.');
+    }).finally(() => {
+      invoiceRequest.current = false;
+      setIsHoldingCashea(false);
+    });
+  }, [requiresCashea, invoiceKeyReady, invoiceNumber, invoiceDraftKey, casheaRetry]);
 
   const recoverInvoiceNumber = async () => {
     if (!invoiceRecovery || invoiceRequest.current || finalizingRef.current) return;
@@ -303,7 +355,9 @@ export const PointOfSale: React.FC<{
     invoiceRequest.current = true;
     try {
       await manageInvoice(invoiceRecovery.revision, 'recover', invoiceRecovery.numero_factura);
-      setInvoiceNumberError('Número liberado. Ya puedes fijarlo para esta venta.');
+      setInvoiceNumberError('');
+      casheaAutoAttempted.current = false;
+      setCasheaRetry(value => value + 1);
     } catch (error) {
       setInvoiceNumberError(error instanceof Error ? error.message : 'No se pudo liberar el número.');
     } finally { invoiceRequest.current = false; }
@@ -563,7 +617,7 @@ export const PointOfSale: React.FC<{
     setTransfer(emptySaleTransfer);
     setMixedTransferOpen(false);
     setTransferAmount('');
-    setSinglePaymentAccount(current => current === BANK_TRANSFER ? 'Efectivo USD' : current);
+    setSinglePaymentAccount(current => current === BANK_TRANSFER || current.toLowerCase().includes('cashea') ? 'Efectivo USD' : current);
     setEditingPricingId(null);
     setMobileActiveView('catalog');
   };
@@ -787,7 +841,7 @@ export const PointOfSale: React.FC<{
     });
 
     if (finalPayments.some(payment => payment.cuenta.toLowerCase().includes('cashea')) && !invoiceNumber) {
-      alert('Fija el número de factura y usa ese mismo número en Cashea antes de emitir.');
+      alert('Espera a que aparezca el número reservado y usa ese mismo número en Cashea antes de emitir.');
       return;
     }
 
@@ -1802,25 +1856,30 @@ export const PointOfSale: React.FC<{
                       </label>
                       <input
                         type="text"
-                        value={invoiceNumber}
+                        value={invoiceNumber || (requiresCashea ? '' : invoicePreview)}
+                        aria-label="Número de factura"
                         readOnly
-                        placeholder="Se fija al facturar"
+                        placeholder={isHoldingCashea ? 'Reservando para Cashea…' : 'Se confirma al facturar'}
                         className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-slate-900 font-mono font-black focus:outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-500/20"
                       />
-                      {!invoiceNumber && <button type="button" disabled={!invoiceKeyReady || isFinalizing}
-                        onClick={() => void handleInvoiceNumber()} className="text-xs text-indigo-700 mt-1 font-bold">
-                        Fijar número para Cashea
-                      </button>}
                       {invoiceNumber && <button type="button" disabled={isFinalizing}
-                        onClick={() => void handleInvoiceNumber(true)} className="text-xs text-slate-600 mt-1 font-bold">
+                        onClick={() => void releaseInvoiceNumber()} className="text-xs text-slate-600 mt-1 font-bold">
                         Liberar número sin emitir
                       </button>}
-                      <p className="text-[10px] text-slate-500 mt-1">Usa el número fijo en Cashea. El consecutivo solo avanza cuando se guarda la factura.</p>
+                      <p role="status" className="text-xs text-slate-600 mt-1">
+                        {invoiceNumber ? 'Número reservado para esta venta. Si usas Cashea, copia este número.'
+                          : requiresCashea ? 'NEXOSS reserva el número al seleccionar Cashea. No copies un número hasta que aparezca aquí.'
+                          : 'Vista previa. El número se confirma al guardar. Si usas Cashea, selecciónalo para reservarlo automáticamente.'}
+                      </p>
                       {invoiceRecovery && <button type="button" disabled={isFinalizing}
                         onClick={() => void recoverInvoiceNumber()} className="text-xs text-amber-800 mt-1 font-bold">
                         Recuperar número de otra caja
                       </button>}
-                      {invoiceNumberError && <p className="text-[10px] text-amber-700 mt-1">{invoiceNumberError}</p>}
+                      {invoiceNumberError && <p role="alert" className="text-xs text-amber-700 mt-1">{invoiceNumberError}</p>}
+                      {requiresCashea && !invoiceNumber && !isHoldingCashea && !invoiceRecovery && invoiceNumberError && (
+                        <button type="button" onClick={() => { casheaAutoAttempted.current = false; setCasheaRetry(value => value + 1); }}
+                          className="text-xs text-indigo-700 mt-1 font-bold">Reintentar reserva</button>
+                      )}
                     </div>
 
                     {/* Fecha de Emisión Factura */}
@@ -2375,7 +2434,7 @@ export const PointOfSale: React.FC<{
                   <button
                     id="complete-sale-btn"
                     onClick={handleFinalizeSale}
-                    disabled={cart.length === 0 || isFinalizing || !invoiceKeyReady}
+                    disabled={cart.length === 0 || isFinalizing || !invoiceKeyReady || (requiresCashea && !invoiceNumber)}
                     className="w-full py-3 sm:py-3.5 px-4 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-xs sm:text-sm uppercase tracking-wider rounded-xl shadow-md shadow-indigo-600/25 flex items-center justify-center gap-2 transition-all cursor-pointer disabled:cursor-not-allowed whitespace-nowrap truncate"
                   >
                     <Check className="w-4 h-4 stroke-[3] shrink-0" />

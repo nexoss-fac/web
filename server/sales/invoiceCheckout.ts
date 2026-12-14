@@ -10,10 +10,34 @@ DECLARE
   v_invoice text;
   v_number integer;
 BEGIN
-  IF p_prefix NOT IN ('MK', 'MN') OR p_action NOT IN ('hold', 'release', 'issue', 'recover')
-    OR p_draft IS NULL OR (p_action <> 'recover' AND p_draft !~ '^[0-9a-f-]{36}$') THEN
+  IF p_prefix NOT IN ('MK', 'MN') OR p_action NOT IN ('preview', 'status', 'hold', 'release', 'issue', 'recover')
+    OR (p_action <> 'preview' AND (p_draft IS NULL OR (p_action <> 'recover' AND p_draft !~ '^[0-9a-f-]{36}$'))) THEN
     RAISE EXCEPTION 'Solicitud de numeración inválida';
   END IF;
+  -- The display and restore paths do not take the checkout lock or create a reservation.
+  IF p_action = 'preview' THEN
+    SELECT GREATEST(
+      COALESCE((SELECT s.last_number FROM invoice_sequences s WHERE s.id = p_prefix), CASE WHEN p_prefix = 'MN' THEN 100 ELSE 0 END),
+      COALESCE(MAX(SUBSTRING(f.numero_factura FROM '[0-9]+$')::integer), 0)) + 1
+      INTO v_number FROM sales_transactions f
+      WHERE f.numero_factura LIKE p_prefix || '-%' OR f.numero_factura ~ '^[0-9]+$';
+    RETURN QUERY SELECT 'preview'::text, p_prefix || '-' || LPAD(v_number::text, GREATEST(6, LENGTH(v_number::text)), '0'), NULL::text;
+    RETURN;
+  END IF;
+
+  IF p_action = 'status' THEN
+    RETURN QUERY SELECT 'issued'::text, f.numero_factura::text, NULL::text FROM sales_transactions f WHERE f.id = p_draft;
+    IF FOUND THEN RETURN; END IF;
+    IF EXISTS (SELECT 1 FROM invoice_checkout_cancelled c WHERE c.id = p_draft) THEN
+      RETURN QUERY SELECT 'cancelled'::text, NULL::text, NULL::text;
+      RETURN;
+    END IF;
+    RETURN QUERY SELECT 'held'::text, s.checkout_invoice, NULL::text
+      FROM invoice_sequences s WHERE s.id = p_prefix AND s.checkout_id = p_draft AND s.checkout_invoice IS NOT NULL;
+    IF NOT FOUND THEN RETURN QUERY SELECT 'empty'::text, NULL::text, NULL::text; END IF;
+    RETURN;
+  END IF;
+
   INSERT INTO invoice_sequences (id, last_number)
   VALUES (p_prefix, CASE WHEN p_prefix = 'MN' THEN 100 ELSE 0 END)
   ON CONFLICT (id) DO NOTHING;

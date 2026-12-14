@@ -2679,12 +2679,15 @@ async function startServer() {
     const role = tenantStorageContext.getStore()?.role;
     const canRecover = role === 'owner' || role === 'admin';
     if (action === 'recover' && !canRecover) return res.status(403).json({ error: 'Solo Administración puede liberar el número de otra caja.' });
-    if ((prefix !== 'MK' && prefix !== 'MN') || !(action === 'recover' ? /^[0-9a-f]{32}$/.test(String(draftId)) : INVOICE_CHECKOUT_UUID.test(String(draftId)))
-      || (action !== 'hold' && action !== 'release' && action !== 'recover')) {
+    if ((prefix !== 'MK' && prefix !== 'MN')
+      || !['preview', 'status', 'hold', 'release', 'recover'].includes(action)
+      || (action !== 'preview' && !(action === 'recover'
+        ? /^[0-9a-f]{32}$/.test(String(draftId))
+        : INVOICE_CHECKOUT_UUID.test(String(draftId))))) {
       return res.status(400).json({ error: 'Recarga Facturación para usar la numeración actual.' });
     }
     try {
-      const result = await manageInvoiceCheckout(prefix, draftId, action, typeof invoice === 'string' ? invoice : undefined);
+      const result = await manageInvoiceCheckout(prefix, action === 'preview' ? null : draftId, action, typeof invoice === 'string' ? invoice : undefined);
       if (result?.status === 'busy') return res.status(409).json({
         error: 'Otra caja tiene una factura en curso. Espera a que la emita o libere el número.',
         ...(canRecover ? { recovery: { numero_factura: result.invoice, revision: result.revision } } : {}),
