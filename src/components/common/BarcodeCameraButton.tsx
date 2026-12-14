@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { barcodeMatchKey, observeCameraBarcode, type BarcodeObservation } from '../../domain/barcodeCamera';
 import { Camera, Flashlight, ScanBarcode, X } from 'lucide-react';
 import { createCameraBarcodeDecoder, type BarcodeFrameView } from './cameraBarcodeDecoder';
 
@@ -6,16 +7,19 @@ const liveViews: BarcodeFrameView[] = ['label', 'band', 'full'];
 
 type CameraProps = {
   onScan: (code: string) => void;
+  validateCode?: (code: string) => string | undefined;
   label?: string;
   disabled?: boolean;
 };
 
-function BarcodeCameraDialog({ onClose, onScan }: { onClose: () => void; onScan: (code: string) => void }) {
+function BarcodeCameraDialog({ onClose, onScan, validateCode }: Pick<CameraProps, 'onScan' | 'validateCode'> & { onClose: () => void }) {
   const labelId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const deliver = useRef(onScan);
   deliver.current = onScan;
+  const validate = useRef(validateCode);
+  validate.current = validateCode;
   const fileRef = useRef<HTMLInputElement>(null);
   const scanPhoto = useRef<((file: File) => Promise<void>) | null>(null);
   const toggleLight = useRef<(() => Promise<void>) | null>(null);
@@ -64,10 +68,19 @@ function BarcodeCameraDialog({ onClose, onScan }: { onClose: () => void; onScan:
         await pending;
         const decode = await decoder;
         if (!active) return;
-        const result = await decode(photo, 'full') || await decode(photo, 'label') || await decode(photo, 'band');
-        if (!active) return;
-        if (result) accept(result);
-        else setMessage('No pude leer ese código. Toma otra foto con las barras completas y sin reflejo, o escribe el código.');
+        const candidates = new Map<string, string>();
+        let rejection: string | undefined;
+        for (const view of ['full', 'label', 'band'] as const) {
+          const code = await decode(photo, view);
+          if (!active) return;
+          if (!code) continue;
+          const reason = validate.current?.(code);
+          if (reason) { rejection ??= reason; continue; }
+          candidates.set(barcodeMatchKey(code), code);
+        }
+        if (candidates.size === 1) accept([...candidates.values()][0]);
+        else if (candidates.size > 1) setMessage('Hay más de un código posible. Toma otra foto de una sola etiqueta.');
+        else setMessage(rejection ?? 'No pude leer ese código. Toma otra foto con las barras completas y sin reflejo, o escribe el código.');
       } catch {
         if (active) setMessage('No pude abrir la foto. Puedes tomar otra o escribir el código.');
       } finally {
@@ -113,12 +126,21 @@ function BarcodeCameraDialog({ onClose, onScan }: { onClose: () => void; onScan:
         if (!active || cameraPaused) return;
         setMessage('Acerca la etiqueta hasta que las barras se vean nítidas y completas.');
         let attempts = 0;
+        let seen: BarcodeObservation | null = null;
         const scan = async () => {
           if (!active || cameraPaused) return;
           const code = await (pending = decode(preview, liveViews[attempts++ % liveViews.length])).catch(() => undefined);
           if (!active || cameraPaused) return;
-          if (typeof code === 'string' && code) { accept(code); return; }
-          if (attempts === 14) setMessage('Si no lee, aleja un poco la etiqueta para enfocar, evita el reflejo o prueba usando una foto.');
+          if (typeof code === 'string' && code) {
+            const rejection = validate.current?.(code);
+            if (rejection) { seen = null; setMessage(rejection); }
+            else {
+              const reading = observeCameraBarcode(seen, code, performance.now());
+              seen = reading.next;
+              if (reading.confirmed) { accept(code); return; }
+              setMessage('Verificando el código. Mantén la etiqueta quieta.');
+            }
+          } else if (attempts === 14) setMessage('Si no lee, aleja un poco la etiqueta para enfocar, evita el reflejo o prueba usando una foto.');
           timer = setTimeout(() => void scan(), 220);
         };
         void scan();
@@ -184,14 +206,14 @@ function BarcodeCameraDialog({ onClose, onScan }: { onClose: () => void; onScan:
   );
 }
 
-export function BarcodeCameraButton({ onScan, label = 'Escanear código con cámara', disabled }: CameraProps) {
+export function BarcodeCameraButton({ onScan, validateCode, label = 'Escanear código con cámara', disabled }: CameraProps) {
   const [open, setOpen] = useState(false);
   return <>
     <button type="button" onClick={() => setOpen(true)} disabled={disabled} aria-label={label} title={label}
       className="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 disabled:opacity-50">
       <ScanBarcode className="h-5 w-5" aria-hidden="true" />
     </button>
-    {open && <BarcodeCameraDialog onClose={() => setOpen(false)} onScan={code => {
+    {open && <BarcodeCameraDialog validateCode={validateCode} onClose={() => setOpen(false)} onScan={code => {
       setOpen(false);
       onScan(code);
     }} />}
