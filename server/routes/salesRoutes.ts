@@ -1,3 +1,4 @@
+import { INVOICE_CHECKOUT_UUID } from '../sales/invoiceCheckout.ts';
 import { validateSaleTransfers } from '../../src/domain/saleBankTransfer.ts';
 import type { Express } from 'express';
 import { hasMakdCreditWorkspace } from '../../src/domain/makdCreditCompany.ts';
@@ -19,6 +20,7 @@ export interface SalesRouteDeps {
   updateSale: (id: string, updates: Record<string, unknown>) => Promise<unknown>;
   voidSale: (id: string, reason: string) => Promise<{ ok: boolean; items?: unknown }>;
   /** Se llama una sola vez cuando una venta NUEVA quedó guardada (no al reenviar una ya registrada). */
+  requireInvoiceCheckout?: boolean;
   onSaleRegistered?: (sale: any) => void;
   getCompanyProfile?: () => Promise<InvoicePdfCompany | null>;
 }
@@ -117,10 +119,24 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
     }
 
     const sql = getNeonSql();
+    const managedCheckout = deps.requireInvoiceCheckout === true;
+    const invoicePrefix = /^(MK|MN)-[0-9]{6,}$/.exec(String(s.numero_factura || ''))?.[1];
+    if (managedCheckout && !sql) return res.status(503).json({ saved: false, error: 'No se puede emitir sin conexión a la base de la empresa.' });
     if (sql) {
       const invoiceNumber = String(s.numero_factura || '').trim();
       if (!invoiceNumber) return res.status(400).json({ saved: false, error: 'La factura debe tener un número de control.' });
       try {
+        if (managedCheckout) {
+          const issued = await sql`SELECT numero_factura FROM sales_transactions WHERE id = ${String(s.id)} LIMIT 1`;
+          if (issued.length && INVOICE_CHECKOUT_UUID.test(String(s.id))) {
+            return issued[0].numero_factura === invoiceNumber
+              ? res.json({ saved: true, id: s.id, alreadySaved: true })
+              : res.status(409).json({ saved: false, error: 'Esta venta ya se emitió con otro número. Revisa Historial.' });
+          }
+          if (!issued.length && (!invoicePrefix || !INVOICE_CHECKOUT_UUID.test(String(s.id)))) {
+            return res.status(409).json({ saved: false, error: 'Recarga Facturación y fija el número antes de emitir.' });
+          }
+        }
         const duplicateInvoice = await sql`
           SELECT id FROM sales_transactions
           WHERE numero_factura = ${invoiceNumber} AND id <> ${String(s.id)}
@@ -160,7 +176,7 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
       logger.debug(`[Venta] Stock descontado para ${product.nombre} (${product.talla}): ${previous} -> ${next}`);
     });
 
-    await writeServerStore(store);
+    if (!managedCheckout) await writeServerStore(store);
 
     let neonInserted = false;
     if (sql) {
@@ -170,6 +186,7 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
         // venta + el stock se guardan en una sola transacción: o entra todo o no entra nada.
         const existing = await sql`SELECT 1 FROM sales_transactions WHERE id = ${s.id} LIMIT 1`;
         if (existing.length > 0) {
+          if (managedCheckout && INVOICE_CHECKOUT_UUID.test(String(s.id))) return res.status(409).json({ saved: false, error: 'La factura ya fue registrada. Consulta su comprobante antes de reintentar.' });
           await sql`
             UPDATE sales_transactions SET
               pagos = ${JSON.stringify(s.pagos || [])},
@@ -257,6 +274,9 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
             }
           }
 
+          if (managedCheckout) {
+            statements.unshift(sql`SELECT * FROM nexoss_invoice_checkout(${invoicePrefix}, ${s.id}, 'issue', ${s.numero_factura})`);
+          }
           await sql.transaction(statements);
           neonInserted = true;
         }
@@ -266,9 +286,16 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
         logger.error('Error saving sale to Neon:', err);
         return res.status(502).json({
           saved: false,
-          error: 'La venta quedó en el servidor local, pero no pudo guardarse en Neon. Reintenta.',
+          error: managedCheckout
+            ? 'No se confirmó la factura. No cambies el número en Cashea. Reintenta o revisa el historial.'
+            : 'La venta quedó en el servidor local, pero no pudo guardarse en Neon. Reintenta.', 
         });
       }
+    }
+
+    if (managedCheckout) {
+      try { await writeServerStore(store); }
+      catch (error) { logger.warn('Factura confirmada; no se actualizó la copia local:', error); }
     }
 
     // Avisa solo si la venta es nueva en el almacén local o en Neon: un reintento tras un fallo

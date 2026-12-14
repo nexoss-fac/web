@@ -1,3 +1,4 @@
+import { INVOICE_CHECKOUT_FUNCTION } from './sales/invoiceCheckout.ts';
 import { EXPENSE_DEDUP_SCHEMA } from './expenses/uniqueExpense.ts';
 import { initializeDentalActaSigning } from './routes/dentalActaSigningStore.ts';
 import { initializeDentalPlan } from './routes/dentalPlanStore.ts';
@@ -375,6 +376,11 @@ export async function initDatabaseSchema() {
         last_number = GREATEST(invoice_sequences.last_number, EXCLUDED.last_number),
         updated_at = NOW();
     `;
+
+    await sql`ALTER TABLE invoice_sequences ADD COLUMN IF NOT EXISTS checkout_id TEXT,
+      ADD COLUMN IF NOT EXISTS checkout_invoice TEXT`;
+    await sql`CREATE TABLE IF NOT EXISTS invoice_checkout_cancelled (id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`;
+    await (sql as any).query(INVOICE_CHECKOUT_FUNCTION);
 
     // 3. Table for Cash Closures (Arqueo de caja)
     await sql`
@@ -845,40 +851,12 @@ export async function initDatabaseSchema() {
 // Ventas (sales_transactions)
 // ==========================================
 
-export async function getNextInvoiceNumber(prefix: 'MK' | 'MN' = 'MK'): Promise<string | null> {
+export async function manageInvoiceCheckout(prefix: 'MK' | 'MN', draftId: string, action: 'hold' | 'release' | 'recover', invoice?: string) {
   const sql = getNeonSql();
-  if (!sql) return null;
-  try {
-    await initDatabaseSchema();
-    const baseNumber = prefix === 'MN' ? 100 : 0;
-    const rows = await (sql as any).query(
-      `INSERT INTO invoice_sequences (id, last_number, updated_at)
-       VALUES (
-         $1::varchar(30),
-         GREATEST($2::integer, COALESCE((
-           SELECT MAX(NULLIF(SUBSTRING(numero_factura FROM '[0-9]+$'), '')::integer)
-           FROM sales_transactions
-           WHERE numero_factura::text LIKE ($1::text || '-%')
-         ), $2::integer)) + 1,
-         NOW()
-       )
-       ON CONFLICT (id) DO UPDATE SET
-         last_number = GREATEST(invoice_sequences.last_number, COALESCE((
-           SELECT MAX(NULLIF(SUBSTRING(numero_factura FROM '[0-9]+$'), '')::integer)
-           FROM sales_transactions
-           WHERE numero_factura::text LIKE ($1::text || '-%')
-         ), $2::integer)) + 1,
-         updated_at = NOW()
-       RETURNING last_number`,
-      [prefix, baseNumber]
-    );
-    const next = Number(rows?.[0]?.last_number);
-    if (!Number.isSafeInteger(next) || next < 1) return null;
-    return prefix + '-' + String(next).padStart(6, '0');
-  } catch (err) {
-    logger.error('Error generando número de factura:', err);
-    return null;
-  }
+  if (!sql) throw new Error('No se encuentra la base de datos de la empresa.');
+  await initDatabaseSchema();
+  const [result] = await sql`SELECT * FROM nexoss_invoice_checkout(${prefix}, ${draftId}, ${action}, ${invoice ?? null})`;
+  return result;
 }
 
 export async function saveSaleAndDeductStock(sale: any): Promise<{

@@ -152,10 +152,13 @@ export const PointOfSale: React.FC<{
   const [invoiceDate, setInvoiceDate] = useState<string>(() => getTodayVenezuela());
   const invoicePrefix = isMacizoNatural ? 'MN' : 'MK';
   const [invoiceNumber, setInvoiceNumber] = useState<string>('');
-  const [invoiceNumberError, setInvoiceNumberError] = useState<string>('Reservando número de factura…');
+  const [invoiceNumberError, setInvoiceNumberError] = useState('');
+  const invoiceRequest = useRef(false);
+  const [invoiceKeyReady, setInvoiceKeyReady] = useState(false);
+  const [invoiceRecovery, setInvoiceRecovery] = useState<{ numero_factura: string; revision: string } | null>(null);
   const [isFinalizing, setIsFinalizing] = useState(false);
   const finalizingRef = useRef(false);
-  const [reservedInvoiceNumber, setReservedInvoiceNumber] = useState<string>('');
+
   const [customSaleRate, setCustomSaleRate] = useState<string>('');
   const [isCustomSaleRate, setIsCustomSaleRate] = useState(false);
   const [customerName, setCustomerName] = useState('');
@@ -211,32 +214,98 @@ export const PointOfSale: React.FC<{
 
   // Post-sale Receipt Modal
   const [lastSale, setLastSale] = useState<Sale | null>(null);
+  const invoiceDraftKey = `nexoss.invoice.v2:${activeCompanyId}:${invoicePrefix}`;
+
+  const manageInvoice = async (draftId: string, action: 'hold' | 'release' | 'recover', invoice?: string) => {
+    const response = await fetch('/api/invoices/next', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prefix: invoicePrefix, draftId, action, invoice }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      setInvoiceRecovery(payload.recovery || null);
+      throw new Error(payload.error || 'No se pudo confirmar el número.');
+    }
+    setInvoiceRecovery(null);
+    return payload as { status: string; numero_factura?: string };
+  };
+
   React.useEffect(() => {
-    let cancelled = false;
+    let active = true;
     setInvoiceNumber('');
-    setReservedInvoiceNumber('');
-    setInvoiceNumberError('Reservando número de factura…');
-    fetch('/api/invoices/next', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prefix: invoicePrefix }) })
-      .then(async (response) => {
-        const payload = await response.json().catch(() => ({}));
-        if (!response.ok || typeof payload?.numero_factura !== 'string' || !payload.numero_factura) {
-          throw new Error(payload?.error || 'No se pudo reservar el número en Neon.');
-        }
-        if (!cancelled) {
-          setInvoiceNumber(payload.numero_factura);
-          setReservedInvoiceNumber(payload.numero_factura);
-          setInvoiceNumberError('');
-        }
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          setInvoiceNumber('');
-          setReservedInvoiceNumber('');
-          setInvoiceNumberError(error instanceof Error ? error.message : 'No se pudo reservar el número de factura.');
-        }
-      });
-    return () => { cancelled = true; };
-  }, [activeCompanyId, invoicePrefix]);
+    setInvoiceNumberError('');
+    setInvoiceKeyReady(false);
+    try {
+      const draftId = sessionStorage.getItem(invoiceDraftKey);
+      if (!draftId) setInvoiceKeyReady(true);
+      else void manageInvoice(draftId, 'hold').then(payload => {
+        if (!active) return;
+        if (payload.status === 'issued') {
+          sessionStorage.removeItem(invoiceDraftKey);
+          setInvoiceNumberError(`La factura ${payload.numero_factura} ya quedó emitida. Revísala en el historial.`);
+        } else if (payload.status === 'cancelled') {
+          sessionStorage.removeItem(invoiceDraftKey);
+          setInvoiceNumberError('La otra caja liberó este número. Verifica el estado en Cashea antes de iniciar otra venta.');
+        } else if (payload.status === 'held') setInvoiceNumber(payload.numero_factura || '');
+      }).catch(error => { if (active) setInvoiceNumberError(error.message); })
+        .finally(() => { if (active) setInvoiceKeyReady(true); });
+    } catch {
+      setInvoiceNumberError('Habilita el almacenamiento de sesión antes de facturar.');
+    }
+    return () => { active = false; };
+  }, [invoiceDraftKey]);
+
+  const holdInvoice = async () => {
+    const draftId = sessionStorage.getItem(invoiceDraftKey) || crypto.randomUUID();
+    sessionStorage.setItem(invoiceDraftKey, draftId);
+    const result = await manageInvoice(draftId, 'hold');
+    if (result.status === 'issued') {
+      sessionStorage.removeItem(invoiceDraftKey);
+      setInvoiceNumber('');
+      throw new Error(`La factura ${result.numero_factura} ya está emitida. Revísala en el historial antes de continuar.`);
+    }
+    if (result.status === 'cancelled') {
+      sessionStorage.removeItem(invoiceDraftKey);
+      setInvoiceNumber('');
+      throw new Error('El número fue liberado. Verifica Cashea antes de continuar.');
+    }
+    if (result.status !== 'held' || !result.numero_factura) throw new Error('No se confirmó el número para esta venta.');
+    setInvoiceNumber(result.numero_factura);
+    setInvoiceNumberError('');
+    return { draftId, number: result.numero_factura };
+  };
+
+  const handleInvoiceNumber = async (release = false) => {
+    if (!invoiceKeyReady || invoiceRequest.current || finalizingRef.current) return;
+    if (release && !window.confirm('Libera este número solo si no lo usaste en Cashea o si ya cancelaste esa orden allí. ¿Liberar?')) return;
+    invoiceRequest.current = true;
+    try {
+      if (!release) await holdInvoice();
+      else {
+        const draftId = sessionStorage.getItem(invoiceDraftKey);
+        if (!draftId) return;
+        const result = await manageInvoice(draftId, 'release');
+        if (result.status !== 'released' && result.status !== 'issued') throw new Error('No se confirmó la liberación.');
+        sessionStorage.removeItem(invoiceDraftKey);
+        setInvoiceNumber('');
+        setInvoiceNumberError(result.status === 'issued' ? `La factura ${result.numero_factura} ya fue emitida.` : '');
+      }
+    } catch (error) {
+      setInvoiceNumberError(error instanceof Error ? error.message : 'No se confirmó el número.');
+    } finally { invoiceRequest.current = false; }
+  };
+
+  const recoverInvoiceNumber = async () => {
+    if (!invoiceRecovery || invoiceRequest.current || finalizingRef.current) return;
+    if (!window.confirm(`Verifica con la otra caja y con Cashea que ${invoiceRecovery.numero_factura} no se usó o que la orden está cancelada. ¿Liberar ese número?`)) return;
+    invoiceRequest.current = true;
+    try {
+      await manageInvoice(invoiceRecovery.revision, 'recover', invoiceRecovery.numero_factura);
+      setInvoiceNumberError('Número liberado. Ya puedes fijarlo para esta venta.');
+    } catch (error) {
+      setInvoiceNumberError(error instanceof Error ? error.message : 'No se pudo liberar el número.');
+    } finally { invoiceRequest.current = false; }
+  };
 
   // Billing View Mode when cart has items: 'expanded' (wide principal workbench) | 'split' | 'fullscreen'
   const [billingViewMode, setBillingViewMode] = useState<'expanded' | 'split' | 'fullscreen'>('expanded');
@@ -659,7 +728,7 @@ export const PointOfSale: React.FC<{
 
   // Finalize Sale
   const handleFinalizeSale = async () => {
-    if (cart.length === 0 || finalizingRef.current) return;
+    if (cart.length === 0 || finalizingRef.current || invoiceRequest.current || !invoiceKeyReady) return;
 
     // A crédito no recibe dinero en caja: la venta queda registrada con saldo pendiente.
     let finalPayments: SalePayment[] = [];
@@ -716,12 +785,10 @@ export const PointOfSale: React.FC<{
       };
     });
 
-    const finalInvoiceNumber = invoiceNumber.trim();
-    if (!finalInvoiceNumber) {
-      alert(invoiceNumberError || 'Espera a que Neon reserve el número de factura antes de emitir.');
+    if (finalPayments.some(payment => payment.cuenta.toLowerCase().includes('cashea')) && !invoiceNumber) {
+      alert('Fija el número de factura y usa ese mismo número en Cashea antes de emitir.');
       return;
     }
-    // Se respeta el número reservado por Neon o el cambio manual del usuario.
 
     const finalSaleDate = createSaleTimestamp(invoiceDate);
 
@@ -729,8 +796,10 @@ export const PointOfSale: React.FC<{
     finalizingRef.current = true;
     setIsFinalizing(true);
     try {
+      const checkout = await holdInvoice();
+      if (invoiceNumber && checkout.number !== invoiceNumber) throw new Error('No se emitió: el número visible no coincide con el de esta venta.');
       newSale = await recordSale({
-      numero_factura: finalInvoiceNumber,
+      numero_factura: checkout.number,
       cliente_nombre: customerName.trim() || 'Consumidor Final',
       cliente_apellido: customerLastName.trim() || '',
       cliente_rif: customerRif.trim() || undefined,
@@ -752,7 +821,8 @@ export const PointOfSale: React.FC<{
       pagos: finalPayments,
       fecha: finalSaleDate,
       usuario: userRole === 'admin' ? 'Admin' : 'Cajera',
-      });
+      }, checkout.draftId);
+      sessionStorage.removeItem(invoiceDraftKey);
     } catch (error) {
       console.error('Venta rechazada por el servidor:', error);
       alert(error instanceof Error ? error.message : 'No se pudo registrar la venta. Verifica Neon e intenta nuevamente.');
@@ -792,25 +862,7 @@ export const PointOfSale: React.FC<{
     finalizingRef.current = false;
     setIsFinalizing(false);
     setInvoiceNumber('');
-    setReservedInvoiceNumber('');
-    setInvoiceNumberError('Reservando el siguiente número…');
-    // Reserva exactamente una vez el siguiente número después de emitir la factura.
-    void fetch('/api/invoices/next', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prefix: invoicePrefix }) })
-      .then(async (response) => {
-        if (!response.ok) throw new Error('No se pudo reservar el siguiente correlativo.');
-        const payload = await response.json();
-        if (typeof payload?.numero_factura === 'string' && payload.numero_factura) {
-          setInvoiceNumber(payload.numero_factura);
-          setReservedInvoiceNumber(payload.numero_factura);
-          setInvoiceNumberError('');
-        }
-      })
-      .catch((error) => {
-        setInvoiceNumber('');
-        setReservedInvoiceNumber('');
-        setInvoiceNumberError(error instanceof Error ? error.message : 'No se pudo reservar el próximo número de factura.');
-        console.warn('No se pudo reservar el próximo número de factura:', error);
-      });
+    setInvoiceNumberError('');
   };
 
   return (
@@ -1741,11 +1793,23 @@ export const PointOfSale: React.FC<{
                       <input
                         type="text"
                         value={invoiceNumber}
-                        onChange={(e) => setInvoiceNumber(e.target.value.toUpperCase().replace(/\s+/g, ''))}
-                        placeholder="Esperando numeración de Neon…"
+                        readOnly
+                        placeholder="Se fija al facturar"
                         className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-slate-900 font-mono font-black focus:outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-500/20"
                       />
-                      <p className="text-[10px] text-slate-400 mt-1">Numeración corrida automática. Puedes cambiarla antes de emitir la factura.</p>
+                      {!invoiceNumber && <button type="button" disabled={!invoiceKeyReady || isFinalizing}
+                        onClick={() => void handleInvoiceNumber()} className="text-xs text-indigo-700 mt-1 font-bold">
+                        Fijar número para Cashea
+                      </button>}
+                      {invoiceNumber && <button type="button" disabled={isFinalizing}
+                        onClick={() => void handleInvoiceNumber(true)} className="text-xs text-slate-600 mt-1 font-bold">
+                        Liberar número sin emitir
+                      </button>}
+                      <p className="text-[10px] text-slate-500 mt-1">Usa el número fijo en Cashea. El consecutivo solo avanza cuando se guarda la factura.</p>
+                      {invoiceRecovery && <button type="button" disabled={isFinalizing}
+                        onClick={() => void recoverInvoiceNumber()} className="text-xs text-amber-800 mt-1 font-bold">
+                        Recuperar número de otra caja
+                      </button>}
                       {invoiceNumberError && <p className="text-[10px] text-amber-700 mt-1">{invoiceNumberError}</p>}
                     </div>
 
@@ -2301,7 +2365,7 @@ export const PointOfSale: React.FC<{
                   <button
                     id="complete-sale-btn"
                     onClick={handleFinalizeSale}
-                    disabled={cart.length === 0 || isFinalizing}
+                    disabled={cart.length === 0 || isFinalizing || !invoiceKeyReady}
                     className="w-full py-3 sm:py-3.5 px-4 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-xs sm:text-sm uppercase tracking-wider rounded-xl shadow-md shadow-indigo-600/25 flex items-center justify-center gap-2 transition-all cursor-pointer disabled:cursor-not-allowed whitespace-nowrap truncate"
                   >
                     <Check className="w-4 h-4 stroke-[3] shrink-0" />
