@@ -268,10 +268,28 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return saved ? JSON.parse(saved) : [];
   });
 
-  const [exchangeRate, setExchangeRateState] = useState<number>(() => {
+  const [storedExchangeRate, setExchangeRateState] = useState<number>(() => {
     const saved = localStorage.getItem(`${STORAGE_KEY}_rate`);
     return saved ? Number(saved) : INITIAL_EXCHANGE_RATE;
   });
+
+  // Contingencia global autorizada para el aviso publicado el 11/12.
+  // Se aplica solo a operaciones corrientes del 14 y 15/12, sin editar históricos.
+  const [exchangeDay, setExchangeDay] = useState(getTodayVenezuela);
+  const noticeRateIsActive = exchangeDay === '2026-12-14' || exchangeDay === '2026-12-15';
+  const noticeRate = 939.55;
+  const exchangeRate = noticeRateIsActive ? noticeRate : storedExchangeRate;
+  useEffect(() => {
+    const refresh = () => setExchangeDay(getTodayVenezuela());
+    const timer = window.setInterval(refresh, 15000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
 
   const [historicalRates, setHistoricalRates] = useState<Record<string, number>>(() => {
     try {
@@ -283,7 +301,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return {};
   });
 
-  const [bcvInfo, setBcvInfo] = useState<BcvRateInfo>(() => {
+  const [storedBcvInfo, setBcvInfo] = useState<BcvRateInfo>(() => {
     const saved = localStorage.getItem(`${STORAGE_KEY}_bcv_info`);
     if (saved) {
       try {
@@ -298,6 +316,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       status: 'synced',
     };
   });
+
+  const bcvInfo = useMemo<BcvRateInfo>(() => noticeRateIsActive ? {
+    rate: noticeRate,
+    officialDate: '2026-12-11',
+    lastSyncedAt: 'Ajuste temporal: 14–15/12/2026',
+    source: 'Aviso BCV del 11/12 reproducido por 2001 (ajuste temporal)',
+    status: 'manual',
+  } : storedBcvInfo, [noticeRateIsActive, noticeRate, storedBcvInfo]);
 
   const [isBcvSyncing, setIsBcvSyncing] = useState<boolean>(false);
   const [isAutoSyncEnabled, setIsAutoSyncEnabled] = useState<boolean>(true);
@@ -401,8 +427,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [accounts]);
 
   useEffect(() => {
-    safeLocalStorageSet(`${STORAGE_KEY}_rate`, exchangeRate.toString());
-  }, [exchangeRate]);
+    safeLocalStorageSet(`${STORAGE_KEY}_rate`, storedExchangeRate.toString());
+  }, [storedExchangeRate]);
 
   useEffect(() => {
     safeLocalStorageSet(`${STORAGE_KEY}_historical_rates`, JSON.stringify(historicalRates));
@@ -425,8 +451,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [currencyPurchases]);
 
   useEffect(() => {
-    safeLocalStorageSet(`${STORAGE_KEY}_bcv_info`, JSON.stringify(bcvInfo));
-  }, [bcvInfo]);
+    safeLocalStorageSet(`${STORAGE_KEY}_bcv_info`, JSON.stringify(storedBcvInfo));
+  }, [storedBcvInfo]);
 
   // Guarda la última "versión" conocida de CADA parte del estado del
   // servidor por separado (productos, ventas, gastos, cierres). Antes era
@@ -822,6 +848,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // del mensaje de error, pero SIN que eso obligue a recrear la función cada
   // vez que la tasa cambia (eso era la causa del bug de abajo).
   const syncBcvRate = useCallback(async (silent = false) => {
+    const day = getTodayVenezuela();
+    if (day === '2026-12-14' || day === '2026-12-15') {
+      setExchangeDay(day);
+      if (!silent) addNotification('Tasa BCV temporal', 'Se mantiene Bs 939,55 por USD según el aviso del 11/12.', 'info');
+      return;
+    }
     setIsBcvSyncing(true);
     setBcvInfo((prev) => ({ ...prev, status: 'syncing', error: undefined }));
     try {
@@ -926,9 +958,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       cancelled = true;
       if (timeout) clearTimeout(timeout);
     };
-  }, [isAutoSyncEnabled, isAuthLoading, activeCompanyId, currentUser?.uid, syncBcvRate]);
+  }, [isAutoSyncEnabled, isAuthLoading, activeCompanyId, currentUser?.uid, syncBcvRate, noticeRateIsActive]);
 
   const setExchangeRate = (rate: number, isManual = true) => {
+    if (noticeRateIsActive) {
+      addNotification('Tasa BCV temporal', 'La tasa general es Bs 939,55 hasta el 15/12/2026.', 'info');
+      return;
+    }
     setExchangeRateState(rate);
     const todayKey = getTodayVenezuela();
     safeLocalStorageSet(`${STORAGE_KEY}_exchange_rate`, String(rate));
