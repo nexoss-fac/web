@@ -40,7 +40,8 @@ import { COMPANY_INDUSTRIES, resolveIndustryTemplate } from '../../domain/compan
 interface ProductFormModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (productData: Omit<ShoeProduct, 'id' | 'created_at'>) => void;
+  onSave: (productData: Omit<ShoeProduct, 'id' | 'created_at'>) => void | Promise<void>;
+  fromPurchaseLine?: { name: string; sku: string; barcode: string };
   onSaveBulk?: (productsData: Omit<ShoeProduct, 'id' | 'created_at'>[]) => void;
   editingProduct?: ShoeProduct | null;
   isDuplicating?: boolean;
@@ -82,6 +83,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   initialAiData,
   initialAiImage,
   showPhotoFirst = false,
+  fromPurchaseLine,
 }) => {
   const industryKey = resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry'));
   const industry = COMPANY_INDUSTRIES[industryKey];
@@ -98,7 +100,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   };
   // Entry Mode: Multi-size model vs single item
   const [entryMode, setEntryMode] = useState<'multi' | 'single'>(
-    editingProduct || !isFootwear ? 'single' : 'multi'
+    editingProduct || fromPurchaseLine || !isFootwear ? 'single' : 'multi'
   );
 
   // Category
@@ -246,7 +248,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setCostoTotalCompra('');
       setCantidadCompra('');
       setSingleTalla(formProfile.defaultVariant);
-      setEntryMode(isFootwear ? 'multi' : 'single');
+      setEntryMode(isFootwear && !fromPurchaseLine ? 'multi' : 'single');
       if (showPhotoFirst) {
         setNombre('');
         setSku('');
@@ -264,7 +266,14 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         setAiError(null);
       }
     }
-  }, [isOpen, editingProduct?.id, industryKey, showPhotoFirst]);
+    if (isOpen && fromPurchaseLine) {
+      setNombre(fromPurchaseLine.name);
+      setSku(fromPurchaseLine.sku);
+      setCodigoBarras(fromPurchaseLine.barcode);
+      setCosto('0');
+      setPrecio('');
+    }
+  }, [isOpen, editingProduct?.id, industryKey, showPhotoFirst, fromPurchaseLine]);
 
   // Auto-fill from initialAiData
   useEffect(() => {
@@ -840,7 +849,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     });
   };
 
+  const purchaseSavingRef = useRef(false);
+  const [purchaseSaving, setPurchaseSaving] = useState(false);
+  const [purchaseError, setPurchaseError] = useState('');
   const handleCloseModal = () => {
+    if (purchaseSavingRef.current) return;
     stopCamera();
     onClose();
   };
@@ -900,8 +913,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     return `NX-${prefix}-${(hash >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveProduct = async () => {
     const aiBatchMode = entryMode === 'multi' && colorImages.length > 0 && !editingProduct;
     if (!aiBatchMode && (!nombre.trim() || !sku.trim())) {
       alert('Por favor ingresa el nombre y código SKU del producto, o carga una foto para que la IA complete la ficha y el sistema genere un SKU provisional.');
@@ -958,6 +970,18 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           : '/shoe-placeholder.svg'),
     };
 
+    if (fromPurchaseLine) {
+      await onSave({
+        ...baseProductData,
+        sku: sku.trim().toUpperCase(),
+        codigo_barras: codigoBarras.replace(/\s+/g, '').trim() || undefined,
+        talla: singleTalla,
+        costo: 0,
+        stock: 0,
+      });
+      onClose();
+      return;
+    }
     if (entryMode === 'multi' && !editingProduct) {
       // Si hay varias fotos, cada foto representa un producto independiente.
       // En este modo cada tarjeta trae su propia talla y stock, por lo que no exigimos la tabla de tallas compartidas.
@@ -1061,6 +1085,22 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     onClose();
   };
 
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fromPurchaseLine) { await saveProduct(); return; }
+    if (purchaseSavingRef.current || isCompressingImage || isAiAnalyzing || isRemovingBackground) return;
+    purchaseSavingRef.current = true;
+    setPurchaseSaving(true);
+    setPurchaseError('');
+    try { await saveProduct(); }
+    catch (cause) {
+      setPurchaseError(cause instanceof Error ? cause.message : 'No se pudo guardar la ficha.');
+    } finally {
+      purchaseSavingRef.current = false;
+      setPurchaseSaving(false);
+    }
+  };
+
   const footwearCategories: { key: ProductCategory; label: string; icon: string }[] = [
     { key: 'Calzado', label: '👟 Calzado', icon: 'Shoes' },
     { key: 'Gorras', label: '🧢 Gorras', icon: 'Cap' },
@@ -1083,7 +1123,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-slate-950/60 flex items-center justify-center p-3 sm:p-4 z-50 overflow-y-auto backdrop-blur-xs">
+    <div className={`fixed inset-0 bg-slate-950/60 flex items-center justify-center p-3 sm:p-4 overflow-y-auto backdrop-blur-xs ${fromPurchaseLine ? 'z-[110]' : 'z-50'}`}>
       <div className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full shadow-2xl overflow-hidden my-6 max-h-[92vh] flex flex-col">
         
         {/* Header */}
@@ -1094,10 +1134,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             </div>
             <div>
               <h3 className="font-bold text-base sm:text-lg tracking-tight">
-                {isDuplicating ? `Duplicar ${industry.productLabel}` : editingProduct ? `Editar ${industry.productLabel}` : `Registrar ${industry.productLabel}`}
+                {fromPurchaseLine ? 'Crear producto desde la compra' : isDuplicating ? `Duplicar ${industry.productLabel}` : editingProduct ? `Editar ${industry.productLabel}` : `Registrar ${industry.productLabel}`}
               </h3>
               <p className="text-xs text-slate-300 mt-0.5">
-                {isDuplicating
+                {fromPurchaseLine ? 'Se guarda la ficha con stock en cero. La compra se confirma por separado.' : isDuplicating
                   ? `Se copiarán los datos. Revisa ${formProfile.variantLabel.toLocaleLowerCase('es')} y las existencias iniciales.`
                   : editingProduct
                   ? 'Modifica precios, existencias y datos del artículo'
@@ -1116,7 +1156,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         </div>
 
         {/* Mode Selector Tabs (Only for new products) */}
-        {!editingProduct && isFootwear && (
+        {!editingProduct && isFootwear && !fromPurchaseLine && (
           <div className="bg-slate-100 p-2 border-b border-slate-200 flex gap-2 shrink-0">
             <button
               type="button"
@@ -1437,10 +1477,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   </select>
                 </label>}
                 <label className="block text-slate-600 font-semibold mb-1">
-                  {isProductionInput && modoCostoInsumo === 'purchase' ? 'Costo total de compra (USD) *'
+                  {fromPurchaseLine ? 'Costo: se calcula al confirmar la compra' : isProductionInput && modoCostoInsumo === 'purchase' ? 'Costo total de compra (USD) *'
                     : isProductionInput ? 'Costo unitario (USD)' : 'Costo de compra unitario (USD) *'}
                   <input type="number" step={isProductionInput ? 'any' : '0.01'} min="0"
-                    required={!isProductionInput || modoCostoInsumo === 'purchase'}
+                    readOnly={Boolean(fromPurchaseLine)}
+                    required={!fromPurchaseLine && (!isProductionInput || modoCostoInsumo === 'purchase')}
                     value={isProductionInput ? (modoCostoInsumo === 'purchase' ? costoTotalCompra : costoInsumo) : costo}
                     onChange={(e) => {
                       if (!isProductionInput) setCosto(e.target.value);
@@ -1675,6 +1716,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   step={formProfile.stockStep}
                   required
                   value={singleStock}
+                  readOnly={Boolean(fromPurchaseLine)}
                   onChange={(e) => setSingleStock(e.target.value)}
                   className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-slate-900 font-mono font-bold text-xs"
                 />
@@ -2065,6 +2107,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             )}
           </div>
 
+          {purchaseError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-rose-700">{purchaseError}</p>}
           {/* Footer Actions */}
           <div className="pt-4 border-t border-slate-200 flex items-center justify-between gap-3">
             <button
@@ -2077,11 +2120,12 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
             <button
               type="submit"
+              disabled={Boolean(fromPurchaseLine) && (purchaseSaving || isCompressingImage || isAiAnalyzing || isRemovingBackground)}
               className="px-4 py-2 sm:px-5 sm:py-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold text-xs rounded-xl shadow-xs flex items-center gap-2 transition cursor-pointer whitespace-nowrap"
             >
               <Check className="w-4 h-4 shrink-0" />
               <span>
-                {editingProduct
+                {fromPurchaseLine ? (purchaseSaving ? 'Guardando ficha…' : 'Guardar ficha y vincular') : editingProduct
                   ? 'Guardar Cambios'
                   : entryMode === 'multi'
                   ? `Guardar Modelo (${activeSizes.length} Tallas, ${totalPairsCount} pares)`

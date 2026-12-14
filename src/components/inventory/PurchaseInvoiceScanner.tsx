@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, FileText, Loader2, Plus, ScanLine, Share2, Trash2, Upload, X } from 'lucide-react';
+import { ProductFormModal } from './ProductFormModal';
 import { useStore } from '../../context/StoreContext';
 import type { ShoeProduct } from '../../types';
 import { getSaleDateKey, getTodayVenezuela } from '../../utils/dateUtils';
@@ -46,10 +47,10 @@ type PurchaseInvoiceScannerProps = { onClose: () => void; onConfirmed: () => Pro
 export const PurchaseInvoiceScanner: React.FC<PurchaseInvoiceScannerProps> = (props) => {
   const { activeCompanyId } = useStore();
   // Never carry a local attachment or a prepared image across companies.
-  return activeCompanyId ? <PurchaseInvoiceScannerSession key={activeCompanyId} {...props} /> : null;
+  return activeCompanyId ? <PurchaseInvoiceScannerSession key={activeCompanyId} companyId={activeCompanyId} {...props} /> : null;
 };
 
-function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoiceScannerProps) {
+function PurchaseInvoiceScannerSession({ companyId, onClose, onConfirmed }: PurchaseInvoiceScannerProps & { companyId: string }) {
   const { products, exchangeRate, historicalRates, sales, expenses } = useStore();
   const industryKey = resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry'));
   const isSingleMerchandiseFlow = industryKey === 'footwear';
@@ -69,13 +70,45 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [newProduct, setNewProduct] = useState<{ index: number; id: string; createdAt: string; seed: { name: string; sku: string; barcode: string } } | null>(null);
+  const [created, setCreated] = useState<ShoeProduct[]>([]);
+  const [productNotice, setProductNotice] = useState('');
+
 
   useEffect(() => () => {
     revision.current++;
     scanRequest.current?.abort();
   }, []);
 
-  const activeProducts = useMemo(() => products.filter((product) => product.activo !== false), [products]);
+  const allProducts = useMemo(() => [...new Map([...created, ...products].map(p => [p.id, p])).values()], [products, created]);
+  const activeProducts = useMemo(() => allProducts.filter((product) => product.activo !== false), [allProducts]);
+  const openNewProduct = (index: number, line: InvoiceLine) => {
+    setNewProduct({ index, id: `prod-${crypto.randomUUID()}`, createdAt: new Date().toISOString(),
+      seed: { name: line.description, sku: line.sku, barcode: line.barcode } });
+  };
+  const saveNewProduct = async (data: Omit<ShoeProduct, 'id' | 'created_at'>) => {
+    if (!newProduct) return;
+    if (allProducts.some(product => normalize(product.sku || '') === normalize(data.sku)
+      || (data.codigo_barras && normalize(product.codigo_barras || '') === normalize(data.codigo_barras)))) {
+      throw new Error('Ya existe un producto con ese SKU o código de barras. Usa «Elegir producto existente» o revisa el código.');
+    }
+    const currentRevision = revision.current;
+    const product = { ...data, id: newProduct.id, created_at: newProduct.createdAt, costo: 0, stock: 0 };
+    const response = await fetch('/api/products', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Company-Id': companyId },
+      body: JSON.stringify(product),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (currentRevision !== revision.current) return;
+    if (!response.ok || body.saved !== true || body.product?.id !== product.id) {
+      throw new Error(body.error || 'No se pudo guardar la ficha. El renglón sigue sin vincular.');
+    }
+    setCreated(current => [...current.filter(item => item.id !== product.id), body.product]);
+    updateMapping(newProduct.index, 'productId', product.id);
+    setProductNotice('Ficha guardada y vinculada. El stock se suma solo al confirmar la compra.');
+    setError('');
+  };
+
   const getKnownRateForDate = (date: string): number => {
     if (!date) return 0;
     const key = getSaleDateKey(date);
@@ -102,7 +135,7 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
     revision.current++;
     scanRequest.current?.abort();
     scanRequest.current = null;
-    setError(''); setSuccess(''); setDraft(null); setMappings([]);
+    setError(''); setSuccess(''); setDraft(null); setMappings([]); setProductNotice('');
     setSelectedFile(null); setLoading(false);
     setShareValue(null); setPreparingShare(false); setShareError('');
   };
@@ -128,7 +161,7 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
       });
       if (currentRevision !== revision.current) return;
       const response = await fetch('/api/purchases/scan-invoice', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Company-Id': companyId }, signal: controller.signal,
         body: JSON.stringify({ documentBase64: dataUrl }),
       });
       const payload = await response.json();
@@ -180,7 +213,7 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
   };
 
   const confirm = async () => {
-    if (!draft) return;
+    if (!draft || newProduct) return;
     setError(''); setSuccess('');
     if (draft.documentType !== 'factura') return setError('Solo se puede confirmar una factura. Las notas de entrega y otros documentos requieren un proceso distinto.');
     if (!draft.supplierName.trim() || !draft.supplierTaxId.trim() || !(draft.invoiceNumber.trim() || draft.controlNumber.trim())) {
@@ -188,7 +221,7 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
     }
     if (!draft.currency || !(Number(rate) > 0)) return setError('Confirma la moneda y la tasa BCV de la fecha de la factura.');
     if (draft.lines.some((line, index) => !mappings[index]?.productId || !(Number(mappings[index]?.unitFactor) > 0))) {
-      return setError('Relaciona cada renglón con un producto existente e indica su factor de conversión a la unidad del inventario. No se asume una conversión 1:1.');
+      return setError('Vincula cada renglón a un producto e indica cuántas unidades ingresan por unidad facturada. No se asume una conversión 1:1.');
     }
     if (draft.lines.some((line) => !line.description.trim() || !(line.quantity > 0) || !(line.unitCost > 0) || !line.unit || (!isSingleMerchandiseFlow && line.inventoryClassification === 'Por clasificar'))) {
       return setError(isSingleMerchandiseFlow ? 'Completa descripción, cantidad, unidad y costo de cada renglón.' : 'Completa descripción, cantidad, unidad, costo y clasificación de cada renglón.');
@@ -196,7 +229,7 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
     setSaving(true);
     try {
       const response = await fetch('/api/purchases/confirm', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Company-Id': companyId },
         body: JSON.stringify({ draft, mappings: mappings.map((item) => ({ productId: item.productId, unitFactor: Number(item.unitFactor) })), exchangeRate: Number(rate) }),
       });
       const payload = await response.json();
@@ -222,11 +255,11 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
 
   return (
     <div className="fixed inset-0 z-[100] bg-slate-950/60 backdrop-blur-sm flex items-start justify-center p-2 sm:p-5 overflow-y-auto">
-      <section inert={Boolean(shareValue)} className="w-full max-w-6xl bg-white rounded-2xl shadow-2xl my-2 overflow-hidden">
+      <section inert={Boolean(shareValue || newProduct)} className="w-full max-w-6xl bg-white rounded-2xl shadow-2xl my-2 overflow-hidden">
         <header className="sticky top-0 z-10 bg-slate-900 text-white px-4 sm:px-6 py-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-indigo-500/20 flex items-center justify-center"><ScanLine className="w-5 h-5 text-indigo-300" /></div>
-            <div><h2 className="font-bold text-base">Registrar factura de compra</h2><p className="text-xs text-slate-300">Escaneo con IA · revisión · actualización controlada del inventario</p></div>
+            <div><h2 className="font-bold text-base">Escanear factura de compra</h2><p className="text-xs text-slate-300">Escaneo con IA · revisión · actualización controlada del inventario</p></div>
           </div>
           <button type="button" onClick={onClose} className="p-2 rounded-lg hover:bg-white/10" aria-label="Cerrar"><X className="w-5 h-5" /></button>
         </header>
@@ -279,7 +312,7 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
             </div>
 
             <div className="rounded-xl border border-slate-200 overflow-hidden">
-              <div className="px-4 py-3 bg-slate-50 flex items-center justify-between gap-2"><div><h3 className="font-bold text-sm text-slate-800">Renglones de la factura</h3><p className="text-xs text-slate-500">Relaciona cada renglón con un producto existente.</p></div><button type="button" onClick={addLine} className="inline-flex items-center gap-1 text-xs font-bold text-indigo-700"><Plus className="w-4 h-4" /> Agregar línea</button></div>
+              <div className="px-4 py-3 bg-slate-50 flex items-center justify-between gap-2"><div><h3 className="font-bold text-sm text-slate-800">Renglones de la factura</h3><p className="text-xs text-slate-500">{isSingleMerchandiseFlow ? 'Elige un producto existente o crea uno para ese renglón.' : 'Relaciona cada renglón con un producto existente.'}</p></div><button type="button" onClick={addLine} className="inline-flex items-center gap-1 text-xs font-bold text-indigo-700"><Plus className="w-4 h-4" /> Agregar línea</button></div>
               <div className="divide-y divide-slate-200">
                 {draft.lines.map((line, index) => (
                   <div key={index} className="p-4 space-y-3">
@@ -298,8 +331,12 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
                       <label className="text-[11px] font-semibold text-slate-600">Total del renglón<input type="number" min="0" step="0.01" value={line.lineTotal || 0} onChange={(e) => updateLine(index, 'lineTotal', numberValue(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-300 p-2 text-xs" /></label>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 rounded-lg bg-indigo-50/60 border border-indigo-100 p-3">
-                      <label className="text-[11px] font-bold text-indigo-900 sm:col-span-2">Producto del inventario<select value={mappings[index]?.productId || ''} onChange={(e) => updateMapping(index, 'productId', e.target.value)} className="mt-1 w-full rounded-lg border border-indigo-200 bg-white p-2 text-xs"><option value="">Selecciona producto (obligatorio)</option>{activeProducts.map((product) => <option key={product.id} value={product.id}>{product.nombre} · SKU {product.sku} · stock {product.stock}</option>)}</select></label>
-                      <label className="text-[11px] font-bold text-indigo-900">Factor a unidad de inventario<input type="number" min="0.0001" step="0.0001" value={mappings[index]?.unitFactor || ''} onChange={(e) => updateMapping(index, 'unitFactor', e.target.value)} placeholder="Ej.: 12 unidades por caja" className="mt-1 w-full rounded-lg border border-indigo-200 bg-white p-2 text-xs" /><span className="block mt-1 font-normal text-indigo-700">Cuántas unidades de inventario ingresan por cada {line.unit || 'unidad facturada'} de la factura. Entrada: {mappings[index]?.unitFactor && line.quantity > 0 ? (line.quantity * Number(mappings[index].unitFactor)).toLocaleString('es-VE') : '—'} unidades.</span></label>
+                      <label className="text-[11px] font-bold text-indigo-900 sm:col-span-2">Producto del inventario<select value={mappings[index]?.productId || ''} onChange={(e) => updateMapping(index, 'productId', e.target.value)} className="mt-1 w-full rounded-lg border border-indigo-200 bg-white p-2 text-xs"><option value="">Elegir producto existente</option>{activeProducts.map((product) => <option key={product.id} value={product.id}>{product.nombre} · SKU {product.sku} · stock {product.stock}</option>)}</select></label>
+                      <label className="text-[11px] font-bold text-indigo-900">Unidades de inventario por unidad facturada<input type="number" min="0.0001" step="0.0001" value={mappings[index]?.unitFactor || ''} onChange={(e) => updateMapping(index, 'unitFactor', e.target.value)} placeholder="Ej.: 1 si coinciden las unidades" className="mt-1 w-full rounded-lg border border-indigo-200 bg-white p-2 text-xs" /><span className="block mt-1 font-normal text-indigo-700">Cuántas unidades de inventario ingresan por cada unidad facturada. Entrada: {mappings[index]?.unitFactor && line.quantity > 0 ? (line.quantity * Number(mappings[index].unitFactor)).toLocaleString('es-VE') : '—'} unidades.</span></label>
+                      {isSingleMerchandiseFlow && <button type="button" disabled={saving} onClick={() => openNewProduct(index, line)}
+                        className="inline-flex min-h-9 items-center gap-1.5 text-left text-xs font-bold text-indigo-700 hover:underline sm:col-span-3">
+                        <Plus className="h-4 w-4" /> Crear producto nuevo (foto opcional)
+                      </button>}
                     </div>
                   </div>
                 ))}
@@ -318,6 +355,7 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
             {draft.warnings.length > 0 && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3"><p className="text-xs font-bold text-amber-900 flex items-center gap-2"><AlertCircle className="w-4 h-4" /> Datos que requieren revisión</p><ul className="mt-2 list-disc pl-5 text-xs text-amber-800 space-y-1">{draft.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></div>}
           </>}
 
+          {productNotice && <p role="status" className="rounded-xl bg-indigo-50 p-3 text-sm text-indigo-800">{productNotice}</p>}
           {error && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 flex gap-2"><AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />{error}</div>}
           {success && <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800 flex gap-2"><CheckCircle2 className="w-4 h-4" />{success}</div>}
         </div>
@@ -330,6 +368,7 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
           </button>}
         </footer>
       </section>
+      {newProduct && <ProductFormModal isOpen fromPurchaseLine={newProduct.seed} onSave={saveNewProduct} onClose={() => setNewProduct(null)} />}
       {shareValue && <InvoiceImageShareDialog value={shareValue} onClose={() => setShareValue(null)} />}
     </div>
   );
