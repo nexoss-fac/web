@@ -25,8 +25,18 @@ export interface PublicStorefrontDependencies {
   findTenant(companyId: string): Promise<StorefrontTenant | null>;
   getConnectionString(tenant: StorefrontTenant): Promise<string>;
   loadProductRows(tenant: StorefrontTenant, connectionString: string): Promise<StorefrontProductRow[]>;
+  loadProductImage?(tenant: StorefrontTenant, connectionString: string, id: string): Promise<string | null>;
 }
 const normalizeCompany = (value: string) => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const imageIdPattern = /^[A-Za-z0-9_.:-]{1,64}$/;
+function storefrontImage(row: StorefrontProductRow) {
+  if (typeof row.imagen_url !== 'string') return '';
+  if (row.imagen_url === 'nexoss-inline-photo' && imageIdPattern.test(String(row.id))) {
+    return `/api/public/storefront/image/${encodeURIComponent(row.id)}`;
+  }
+  return /^https:\/\//i.test(row.imagen_url) ? row.imagen_url : '';
+}
+
 const allowedCompanyNames = new Set(['MAKDSHOP', 'MAKDESTUDIOCREATIVOCA', 'MAKDESTUDIOCREATIVO']);
 function validToken(provided: string, expected: string): boolean {
   const a = Buffer.from(provided); const b = Buffer.from(expected);
@@ -47,19 +57,20 @@ export function mapStorefrontProducts(rows: StorefrontProductRow[]): StorefrontP
       product = {
         id: groupKey, name: String(row.nombre).trim(), brand, model, category,
         type: String(row.tipo || '').trim(), color, gender: String(row.genero || '').trim(),
-        price, stock: 0, image: typeof row.imagen_url === 'string' && /^https:\/\//i.test(row.imagen_url) ? row.imagen_url : '',
+        price, stock: 0, image: storefrontImage(row),
         description: String(row.descripcion || '').trim(),
         updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
         variants: [],
       };
       groups.set(groupKey, product);
     }
+    product.price = Math.min(product.price, price);
     product.stock += stock;
     product.variants.push({
       id: String(row.id), sku: String(row.sku || ''), size: String(row.talla || ''),
       color, stock, price,
     });
-    if (!product.image && typeof row.imagen_url === 'string' && /^https:\/\//i.test(row.imagen_url)) product.image = row.imagen_url;
+    if (!product.image) product.image = storefrontImage(row);
     if (row.updated_at) {
       const updated = new Date(row.updated_at).toISOString();
       if (!product.updatedAt || updated > product.updatedAt) product.updatedAt = updated;
@@ -107,6 +118,40 @@ export function createPublicStorefrontHandler(deps: PublicStorefrontDependencies
     }
   };
 }
+export function createStorefrontImageHandler(deps: PublicStorefrontDependencies) {
+  return async (req: Request, res: Response) => {
+    res.setHeader('Vary', 'Authorization');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    const config = deps.getConfig();
+    const token = /^Bearer\s+([^\s]+)$/i.exec(req.get('authorization') || '')?.[1] || '';
+    if (!config.token || !config.companyId || !validToken(token, config.token)) {
+      return res.status(401).end();
+    }
+    const id = String(req.params.id || '');
+    if (!imageIdPattern.test(id) || !deps.loadProductImage) return res.status(404).end();
+    try {
+      const tenant = await deps.findTenant(config.companyId);
+      if (!tenant || tenant.companyId !== config.companyId || !allowedCompanyNames.has(normalizeCompany(tenant.companyName))) {
+        return res.status(404).end();
+      }
+      const image = await deps.loadProductImage(tenant, await deps.getConnectionString(tenant), id);
+      const match = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/i.exec(image || '');
+      if (!match || match[2].length > 4 * 1024 * 1024) return res.status(404).end();
+      const bytes = Buffer.from(match[2], 'base64');
+      const mime = match[1].toLowerCase();
+      const validSignature = mime === 'image/jpeg' ? bytes.length > 3 && bytes.subarray(0, 3).equals(Buffer.from([255,216,255]))
+        : mime === 'image/png' ? bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))
+        : bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP';
+      if (!validSignature) return res.status(404).end();
+      return res.status(200).type(mime).send(bytes);
+    } catch {
+      return res.status(503).end();
+    }
+  };
+}
+
 export function registerPublicStorefrontRoutes(app: Express, deps: PublicStorefrontDependencies): void {
   app.get('/api/public/storefront/catalog', createPublicStorefrontHandler(deps));
+  app.get('/api/public/storefront/image/:id', createStorefrontImageHandler(deps));
 }
