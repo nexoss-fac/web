@@ -1,3 +1,4 @@
+import {registerLexxGmailRoutes} from './lexxGmailRoutes.ts';
 import { commercialDeliveryDates, FITGURT_DELIVERY_COMPANY_ID } from '../../src/domain/commercialDeliveryDate.ts';
 import { readCollectionDeliveryProof } from './collectionDeliveryProof.ts';
 import type { Express, RequestHandler } from 'express';
@@ -197,6 +198,7 @@ export interface CollectionsRouteDeps {
 export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDeps) {
   const { getNeonSql, adminOnly, isActiveCollector } = deps;
   registerCommercialCreditOverview(app,getNeonSql);
+  registerLexxGmailRoutes(app,{getNeonSql});
   // Authorized pilot: use the immutable MAKD Shop tenant ID, not display name or storefront settings.
   registerMakdCreditRoutes(app,{getNeonSql,companyId:()=>MAKD_CREDIT_COMPANY_ID});
   registerCollectionPaymentReceiptRoutes(app,{getNeonSql,adminOnly,ensureLedger:async sql=>{await ensureCollectionsSchema(sql);await ensureVatSchema(sql);}});

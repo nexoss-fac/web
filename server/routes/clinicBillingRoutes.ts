@@ -113,6 +113,22 @@ export function registerClinicBillingRoutes(app: Express, deps: {getNeonSql:type
     return res.json({charges:rows.slice(0,30),nextOffset:rows.length>30?offset+30:null});
   }));
 
+  // Lexx sees only collection fields, never clinical lines, medical history or IDs.
+  app.get(CLINIC_BILLING + '/lexx',withRole(admins,async(req,res,sql,t)=>{
+    res.set('Cache-Control','private, no-store');
+    const q=typeof req.query.q==='string'?req.query.q.trim().slice(0,120):'';
+    if(q.length<2)return res.json({rows:[]});
+    const rows=await sql`SELECT c.id,c.bill_number AS invoice,
+      coalesce(c.bill_name,trim(concat_ws(' ',p.first_name,p.last_name))) AS customer,
+      c.currency,c.paid_cents::numeric/100 AS paid,greatest(0,c.total_cents-c.paid_cents)::numeric/100 AS balance
+      FROM health_billing_charges c JOIN health_patients p ON p.id=c.patient_id
+      WHERE c.company_id=${t.companyId} AND c.billed_at IS NOT NULL AND c.bill_number IS NOT NULL
+       AND position(lower(${q}) IN lower(concat_ws(' ',c.bill_number,c.fiscal_reference,
+         coalesce(c.bill_name,trim(concat_ws(' ',p.first_name,p.last_name))))))>0
+      ORDER BY c.billed_at DESC,c.id DESC LIMIT 12`;
+    res.json({rows});
+  }));
+
   app.post(CLINIC_BILLING + '/charges/:id/issue',withRole(billing,async(req,res,sql,t)=>{
     const {id}=req.params, fiscal=safe(req.body?.fiscalReference,65);
     if (!isUUID(id) || (req.body?.fiscalReference && !fiscal)) return res.status(400).json({error:'Revisa el documento y la referencia fiscal externa.'});
