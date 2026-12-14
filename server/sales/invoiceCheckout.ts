@@ -1,0 +1,73 @@
+export const INVOICE_CHECKOUT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+export const INVOICE_CHECKOUT_FUNCTION = `
+CREATE OR REPLACE FUNCTION nexoss_invoice_checkout(
+  p_prefix text, p_draft text, p_action text, p_invoice text DEFAULT NULL
+) RETURNS TABLE(status text, invoice text, revision text) LANGUAGE plpgsql AS $$
+DECLARE
+  v_last integer;
+  v_owner text;
+  v_invoice text;
+  v_number integer;
+BEGIN
+  IF p_prefix NOT IN ('MK', 'MN') OR p_action NOT IN ('hold', 'release', 'issue', 'recover')
+    OR p_draft IS NULL OR (p_action <> 'recover' AND p_draft !~ '^[0-9a-f-]{36}$') THEN
+    RAISE EXCEPTION 'Solicitud de numeración inválida';
+  END IF;
+  INSERT INTO invoice_sequences (id, last_number)
+  VALUES (p_prefix, CASE WHEN p_prefix = 'MN' THEN 100 ELSE 0 END)
+  ON CONFLICT (id) DO NOTHING;
+  SELECT s.last_number, s.checkout_id, s.checkout_invoice
+    INTO v_last, v_owner, v_invoice FROM invoice_sequences s WHERE s.id = p_prefix FOR UPDATE;
+
+  IF p_action <> 'issue' THEN
+    RETURN QUERY SELECT 'issued'::text, f.numero_factura::text, NULL::text FROM sales_transactions f WHERE f.id = p_draft;
+    IF FOUND THEN RETURN; END IF;
+  END IF;
+
+  IF p_action = 'hold' AND EXISTS (SELECT 1 FROM invoice_checkout_cancelled c WHERE c.id = p_draft) THEN
+    RETURN QUERY SELECT 'cancelled'::text, NULL::text, NULL::text;
+    RETURN;
+  END IF;
+
+  IF p_action = 'recover' THEN
+    IF v_owner IS NULL OR v_invoice IS DISTINCT FROM p_invoice OR p_draft IS DISTINCT FROM MD5(v_owner) THEN
+      RETURN QUERY SELECT 'changed'::text, NULL::text, NULL::text;
+      RETURN;
+    END IF;
+    INSERT INTO invoice_checkout_cancelled (id) VALUES (v_owner) ON CONFLICT DO NOTHING;
+    UPDATE invoice_sequences SET checkout_id = NULL, checkout_invoice = NULL WHERE id = p_prefix;
+    RETURN QUERY SELECT 'released'::text, v_invoice, NULL::text;
+  ELSIF p_action = 'release' THEN
+    IF v_owner = p_draft THEN
+      INSERT INTO invoice_checkout_cancelled (id) VALUES (v_owner) ON CONFLICT DO NOTHING;
+      UPDATE invoice_sequences SET checkout_id = NULL, checkout_invoice = NULL WHERE id = p_prefix;
+    END IF;
+    RETURN QUERY SELECT 'released'::text, NULL::text, NULL::text;
+  ELSIF p_action = 'issue' THEN
+    IF v_owner IS DISTINCT FROM p_draft OR v_invoice IS NULL OR v_invoice IS DISTINCT FROM p_invoice THEN
+      RAISE EXCEPTION 'El número no está fijado para esta venta. Vuelve a Facturación y revisa el número antes de emitir.';
+    END IF;
+    IF EXISTS (SELECT 1 FROM sales_transactions f WHERE f.numero_factura = v_invoice) THEN
+      RAISE EXCEPTION 'Ese número ya fue emitido. Revisa el historial antes de repetir la venta.';
+    END IF;
+    UPDATE invoice_sequences SET last_number = GREATEST(last_number, SUBSTRING(v_invoice FROM '[0-9]+$')::integer),
+      checkout_id = NULL, checkout_invoice = NULL, updated_at = NOW() WHERE id = p_prefix;
+    RETURN QUERY SELECT 'issued'::text, v_invoice, NULL::text;
+  ELSE
+    IF v_owner IS NOT NULL AND v_owner <> p_draft THEN
+      RETURN QUERY SELECT 'busy'::text, v_invoice, MD5(v_owner);
+      RETURN;
+    END IF;
+    IF v_owner IS NULL THEN
+      SELECT GREATEST(v_last, COALESCE(MAX(SUBSTRING(f.numero_factura FROM '[0-9]+$')::integer), 0)) + 1
+        INTO v_number FROM sales_transactions f
+        WHERE f.numero_factura LIKE p_prefix || '-%' OR f.numero_factura ~ '^[0-9]+$';
+      v_invoice := p_prefix || '-' || LPAD(v_number::text, GREATEST(6, LENGTH(v_number::text)), '0');
+      UPDATE invoice_sequences SET checkout_id = p_draft, checkout_invoice = v_invoice WHERE id = p_prefix;
+    END IF;
+    RETURN QUERY SELECT 'held'::text, v_invoice, NULL::text;
+  END IF;
+END;
+$$
+`;

@@ -14,7 +14,6 @@ import {
   insertSale,
   deductStockForSaleItems,
   saveSaleAndDeductStock,
-  getNextInvoiceNumber,
   updateSale,
   voidSale,
   getSalesClosures,
@@ -331,16 +330,8 @@ app.get('/api/sales', async (_req, res) => {
 });
 
 // Crear una nueva venta (se llama justo al completar la venta en el POS)
-app.post('/api/invoices/next', async (_req, res) => {
-  const sql = getNeonSql();
-  if (!sql) return res.status(503).json({ error: 'DATABASE_URL no configurada en Vercel.' });
-  try {
-    const numero = await getNextInvoiceNumber();
-    if (!numero) return res.status(500).json({ error: 'No se pudo generar el número de factura.' });
-    res.json({ numero_factura: numero });
-  } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
-  }
+app.post('/api/invoices/next', (_req, res) => {
+  res.status(503).json({ error: 'La emisión requiere el punto de venta multiempresa de NEXOSS.' });
 });
 
 app.post('/api/sales', async (req, res) => {

@@ -21,6 +21,7 @@ import { addMoney, subtractMoney } from './server/money.ts';
 import { hasMakdCreditWorkspace } from './src/domain/makdCreditCompany.ts';
 import { registerCasheaMonthlyCloseRoutes } from './server/routes/casheaMonthlyCloseRoutes.ts';
 import { registerCasheaQuotaRoutes } from './server/routes/casheaQuotaRoutes.ts';
+import { INVOICE_CHECKOUT_UUID } from './server/sales/invoiceCheckout.ts';
 import { registerSalesRoutes } from './server/routes/salesRoutes.ts';
 import { registerPublicStorefrontRoutes } from './server/routes/publicStorefrontRoutes.ts';
 import { registerCollectionsRoutes } from './server/routes/collectionsRoutes.ts';
@@ -59,7 +60,7 @@ import {
   getSalesClosures,
   addSalesClosure,
   getAccountingLedger,
-  getNextInvoiceNumber,
+  manageInvoiceCheckout,
   saveAccountingEntry,
   deleteAccountingEntry,
 } from './server/db.ts';
@@ -2619,6 +2620,7 @@ async function startServer() {
   // 5. Sales API (Neon or Local JSON persistence)
   registerSalesRoutes(app, {
     readServerStore, writeServerStore, readLocalSales, getNeonSql, normalizeSales, updateSale, voidSale,
+    requireInvoiceCheckout: true,
     onSaleRegistered: (sale) => notifyInBackground((company) => buildSaleNotice(sale, company)),
     getCompanyProfile: async () => {
       const tenant = tenantStorageContext.getStore();
@@ -2660,17 +2662,27 @@ async function startServer() {
     },
   });
 
-  // Reserva atómica del siguiente correlativo de factura en la base del tenant.
-  // La secuencia evita que dos terminales de la misma empresa reciban el mismo número.
+  // Apartar o liberar no consume el correlativo; solo la emisión lo confirma.
   app.post('/api/invoices/next', async (req, res) => {
+    const { prefix, draftId, action = 'hold', invoice } = req.body || {};
+    const role = tenantStorageContext.getStore()?.role;
+    const canRecover = role === 'owner' || role === 'admin';
+    if (action === 'recover' && !canRecover) return res.status(403).json({ error: 'Solo Administración puede liberar el número de otra caja.' });
+    if ((prefix !== 'MK' && prefix !== 'MN') || !(action === 'recover' ? /^[0-9a-f]{32}$/.test(String(draftId)) : INVOICE_CHECKOUT_UUID.test(String(draftId)))
+      || (action !== 'hold' && action !== 'release' && action !== 'recover')) {
+      return res.status(400).json({ error: 'Recarga Facturación para usar la numeración actual.' });
+    }
     try {
-      const prefix = req.body?.prefix === 'MN' ? 'MN' : 'MK';
-      const numero = await getNextInvoiceNumber(prefix);
-      if (!numero) return res.status(503).json({ error: 'No se pudo reservar el número de factura en la base de datos de esta empresa.' });
-      return res.json({ numero_factura: numero });
+      const result = await manageInvoiceCheckout(prefix, draftId, action, typeof invoice === 'string' ? invoice : undefined);
+      if (result?.status === 'busy') return res.status(409).json({
+        error: 'Otra caja tiene una factura en curso. Espera a que la emita o libere el número.',
+        ...(canRecover ? { recovery: { numero_factura: result.invoice, revision: result.revision } } : {}),
+      });
+      if (result?.status === 'changed') return res.status(409).json({ error: 'La reserva cambió. Vuelve a consultar antes de liberar.' });
+      return res.json({ status: result?.status, numero_factura: result?.invoice });
     } catch (error) {
-      logger.error('Error reservando número de factura:', error);
-      return res.status(503).json({ error: 'No se pudo reservar el siguiente número de factura.' });
+      logger.error('Error consultando el número de factura:', error);
+      return res.status(503).json({ error: 'No se pudo confirmar el número. Reintenta con esta misma venta.' });
     }
   });
 

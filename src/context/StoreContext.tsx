@@ -89,7 +89,8 @@ interface StoreContextType {
   adjustingStockIds: ReadonlySet<string>;
   deleteProduct: (id: string) => void;
   recordSale: (
-    saleData: Omit<Sale, 'id' | 'created_at' | 'costo_total_usd' | 'ganancia_neta_usd'>
+    saleData: Omit<Sale, 'id' | 'created_at' | 'costo_total_usd' | 'ganancia_neta_usd'>,
+    checkoutId?: string
   ) => Promise<Sale>;
   updateSaleDate: (saleId: string, newDateIso: string) => boolean;
   updateSaleDetails: (saleId: string, updates: Partial<Pick<Sale, 'numero_factura' | 'cliente_nombre' | 'cliente_apellido' | 'cliente_rif' | 'cliente_telefono' | 'cliente_correo' | 'notas'>>) => Promise<boolean>;
@@ -1417,9 +1418,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Record Sale (Instant real-time stock deduction, movement logging, financial balance update)
   const recordSale = async (
-    saleData: Omit<Sale, 'id' | 'created_at' | 'costo_total_usd' | 'ganancia_neta_usd'>
+    saleData: Omit<Sale, 'id' | 'created_at' | 'costo_total_usd' | 'ganancia_neta_usd'>,
+    checkoutId?: string
   ): Promise<Sale> => {
-    const saleId = `sale-${Date.now()}`;
+    const saleId = checkoutId || `sale-${Date.now()}`;
     const timestamp = saleData.fecha || createSaleTimestamp();
 
     // 1. Calculate total cost, movements, and updated products atomically
@@ -1613,7 +1615,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
 
     setSales((prev) => {
-      const updated = [completedSale, ...prev];
+      const updated = [completedSale, ...prev.filter(sale => sale.id !== completedSale.id)];
       safeLocalStorageSet(`${STORAGE_KEY}_sales`, JSON.stringify(updated));
       return updated;
     });

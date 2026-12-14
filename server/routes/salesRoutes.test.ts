@@ -206,3 +206,31 @@ test('una transferencia válida queda en factura, sin sumar saldo a caja ni simu
   assert.equal(getStore().accounts[1].saldo, 0);
   assert.equal(getStore().products[0].stock, 3);
 });
+
+test('la caja no registra una venta nueva sin número fijado por el flujo actual', async () => {
+  const postgres = async () => [];
+  const { routes, getStore } = setup({ requireInvoiceCheckout: true, getNeonSql: () => postgres });
+  const result = await call(routes.get('POST /api/sales')!, { body: sale({ numero_factura: 'MK-000105' }) });
+  assert.equal(result.status, 409);
+  assert.equal(getStore().sales.length, 0);
+  assert.equal(getStore().products[0].stock, 5);
+});
+
+test('el consumo de correlativo va dentro de la misma transacción que la venta', async () => {
+  const id = '00000000-0000-4000-a000-000000000001';
+  const calls: string[][] = [];
+  const postgres = Object.assign((parts: TemplateStringsArray) => {
+    const query = parts.join('?').trim();
+    if (/^SELECT (id FROM|numero_factura FROM|1 FROM)/.test(query)) return Promise.resolve([]);
+    return query;
+  }, {
+    transaction: async (statements: string[]) => { calls.push(statements); return []; },
+  });
+  const ctx = setup({ requireInvoiceCheckout: true, getNeonSql: () => postgres });
+  const response = await call(ctx.routes.get('POST /api/sales')!, { body: sale({ id, numero_factura: 'MK-000105' }) });
+  assert.equal(response.body.saved, true);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0][0], /nexoss_invoice_checkout/);
+  assert.match(calls[0][1], /INSERT INTO sales_transactions/);
+  assert.match(calls[0].join('\n'), /UPDATE shoe_products/);
+});
