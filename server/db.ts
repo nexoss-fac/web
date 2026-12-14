@@ -596,6 +596,22 @@ export async function initDatabaseSchema() {
       );
     `;
     await sql`ALTER TABLE accounting_entries ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()`;
+    await sql`
+      CREATE TABLE IF NOT EXISTS cashea_monthly_closes (
+        period VARCHAR(7) PRIMARY KEY,
+        bank_movement_id VARCHAR(64) NOT NULL UNIQUE,
+        accounting_entry_id VARCHAR(64) NOT NULL UNIQUE,
+        invoice_number VARCHAR(80) NOT NULL UNIQUE,
+        snapshot JSONB NOT NULL,
+        pdf_name VARCHAR(140) NOT NULL,
+        pdf BYTEA NOT NULL CHECK (octet_length(pdf) BETWEEN 12 AND 5000000),
+        request_hash CHAR(64) NOT NULL,
+        saved_by TEXT NOT NULL,
+        saved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `;
+    await sql`ALTER TABLE cashea_monthly_closes ADD COLUMN IF NOT EXISTS receipt_name VARCHAR(140)`;
+    await sql`ALTER TABLE cashea_monthly_closes ADD COLUMN IF NOT EXISTS receipt BYTEA CHECK (octet_length(receipt) BETWEEN 12 AND 5000000)`;
     await sql`CREATE TABLE IF NOT EXISTS accounting_sequences (id INTEGER PRIMARY KEY, last_number INTEGER NOT NULL DEFAULT 0)`;
     await sql`INSERT INTO accounting_sequences (id,last_number) VALUES (1,0) ON CONFLICT (id) DO NOTHING`;
     await sql`

@@ -19,6 +19,7 @@ import fs from 'fs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { addMoney, subtractMoney } from './server/money.ts';
 import { hasMakdCreditWorkspace } from './src/domain/makdCreditCompany.ts';
+import { registerCasheaMonthlyCloseRoutes } from './server/routes/casheaMonthlyCloseRoutes.ts';
 import { registerCasheaQuotaRoutes } from './server/routes/casheaQuotaRoutes.ts';
 import { registerSalesRoutes } from './server/routes/salesRoutes.ts';
 import { registerPublicStorefrontRoutes } from './server/routes/publicStorefrontRoutes.ts';
@@ -3088,6 +3089,7 @@ async function startServer() {
 
   // 9. Bank Reconciliations API (Conciliación Bancaria con Neon)
   registerCasheaQuotaRoutes(app, adminOnly);
+  registerCasheaMonthlyCloseRoutes(app, adminOnly, initDatabaseSchema);
   const isCasheaQuotaPilot = () => {
     const tenant = tenantStorageContext.getStore();
     return !!tenant && hasMakdCreditWorkspace(tenant.companyId, tenant.industryTemplate);
@@ -3109,6 +3111,7 @@ async function startServer() {
   app.post('/api/bank-reconciliations', async (req, res) => {
     const sql = getNeonSql();
     const item = req.body;
+    if (item?.vinculado_tipo === 'cierre_cashea') return res.status(409).json({ saved: false, error: 'Usa Cierre mensual de Cashea.' });
     if (item?.vinculado_tipo === 'cuota_cashea') return res.status(409).json({ saved: false, error: 'Usa Vincular cuota existente.' });
     if (!sql) {
       return res.json({ saved: false, message: 'DATABASE_URL no configurada' });
@@ -3130,6 +3133,7 @@ async function startServer() {
           vinculado_id = EXCLUDED.vinculado_id,
           notas = EXCLUDED.notas
         WHERE bank_reconciliations.vinculado_tipo IS DISTINCT FROM 'cuota_cashea'
+          AND bank_reconciliations.vinculado_tipo IS DISTINCT FROM 'cierre_cashea'
           AND (NOT ${isCasheaQuotaPilot()} OR left(COALESCE(bank_reconciliations.notas, ''), 17) <> 'CASHEA_EXCEL_ROW:')
         RETURNING id;
       `;
@@ -3144,6 +3148,7 @@ async function startServer() {
     const sql = getNeonSql();
     const { id } = req.params;
     const { estado_conciliacion, notas, vinculado_tipo, vinculado_id } = req.body;
+    if (vinculado_tipo === 'cierre_cashea') return res.status(409).json({ updated: false, error: 'Usa Cierre mensual de Cashea.' });
     if (vinculado_tipo === 'cuota_cashea') return res.status(409).json({ updated: false, error: 'Usa Vincular cuota existente.' });
     if (!sql) {
       return res.json({ updated: false, message: 'DATABASE_URL no configurada' });
@@ -3157,6 +3162,7 @@ async function startServer() {
           vinculado_tipo = COALESCE(${vinculado_tipo ?? null}, vinculado_tipo),
           vinculado_id = COALESCE(${vinculado_id ?? null}, vinculado_id)
         WHERE id = ${id} AND vinculado_tipo IS DISTINCT FROM 'cuota_cashea'
+          AND vinculado_tipo IS DISTINCT FROM 'cierre_cashea'
           AND (NOT ${isCasheaQuotaPilot()} OR left(COALESCE(bank_reconciliations.notas, ''), 17) <> 'CASHEA_EXCEL_ROW:')
         RETURNING id;
       `;
