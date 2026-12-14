@@ -19,6 +19,7 @@ import { PublicFiscalBoard } from './components/fiscal/PublicFiscalBoard';
 import { PushNotificationSettings } from './components/common/PushNotificationSettings';
 import { ClinicBilling } from './components/health/ClinicBilling';
 import { HealthWorkspace } from './components/health/HealthWorkspace';
+import {takeGmailCallback} from './components/collections/LexxGmailInbox';
 import { AleAvatar } from './components/inventory/AleAvatar';
 import { AleInventoryAssistant } from './components/inventory/AleInventoryAssistant';
 import { ShoeAiResult } from './services/aiShoeService';
@@ -58,6 +59,7 @@ function AppContent() {
   const [isGlobalAleOpen, setIsGlobalAleOpen] = useState(false);
   const [isAleMenuOpen, setIsAleMenuOpen] = useState(false);
   const [lexxChatCompany,setLexxChatCompany]=useState('');
+  const [lexxGmailReturn,setLexxGmailReturn]=useState<{companyId:string;callback:NonNullable<ReturnType<typeof takeGmailCallback>>}|null>(null);
   const [inventoryAiAction, setInventoryAiAction] = useState<'purchase' | 'product' | null>(null);
   const [pendingAleReview, setPendingAleReview] = useState<{ aiData: ShoeAiResult; image: string } | null>(null);
   const [activeCompanyId, setActiveCompanyId] = useState<CompanyProfileId>(() => localStorage.getItem('nexoss_active_company_id') || '');
@@ -69,7 +71,12 @@ function AppContent() {
   const isCompanyAdmin = companyRole === 'owner' || companyRole === 'admin';
   const canUseLexxCollections = isCompanyAdmin && Boolean(activeCompanyId);
   const lexxMode=companyIndustry==='health'?'clinic':companyIndustry==='food_manufacturing'&&activeCompanyId===FITGURT_DELIVERY_COMPANY_ID?'fitgurt':hasMakdCreditWorkspace(activeCompanyId,companyIndustry)?'makd':'commercial';
-  useEffect(()=>{setLexxChatCompany('');},[activeCompanyId,companyRole]);
+  useEffect(()=>{setLexxChatCompany('');setLexxGmailReturn(null);},[activeCompanyId,companyRole]);
+  useEffect(()=>{
+    if(isAuthLoading||!currentUser||companyRole!=='owner'||!activeCompanyId)return;
+    const callback=takeGmailCallback(activeCompanyId);
+    if(callback){setLexxGmailReturn({companyId:activeCompanyId,callback});setLexxChatCompany(activeCompanyId);}
+  },[activeCompanyId,companyRole,isAuthLoading,currentUser]);
   // MAKD SHOP no utiliza el flujo de cobranza/supervisión de anaqueles.
   // La restricción es de presentación y navegación para esta empresa únicamente.
   const isMakdCompany = selectedCompanyName.toLowerCase().includes('makd');
@@ -263,7 +270,7 @@ function AppContent() {
             {!isAleMenuOpen && <span className="absolute top-0 right-0 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-white" />}
           </button>
         </div>}
-        {canUseLexxCollections&&lexxChatCompany===activeCompanyId&&<Suspense fallback={null}><LexxCollectionsDialog key={activeCompanyId} companyId={activeCompanyId} companyName={selectedCompanyName} mode={lexxMode} onOpenLedger={(cashea)=>{setLexxChatCompany('');setActiveTab(cashea?'conciliacion':lexxMode==='clinic'?'clinicBilling':lexxMode==='fitgurt'?'collections':'credit');}} onClose={()=>setLexxChatCompany('')}/></Suspense>}
+        {canUseLexxCollections&&lexxChatCompany===activeCompanyId&&<Suspense fallback={null}><LexxCollectionsDialog key={activeCompanyId} companyId={activeCompanyId} companyName={selectedCompanyName} mode={lexxMode} gmailCallback={lexxGmailReturn?.companyId===activeCompanyId?lexxGmailReturn.callback:null} onOpenLedger={(cashea)=>{setLexxChatCompany('');setActiveTab(cashea?'conciliacion':lexxMode==='clinic'?'clinicBilling':lexxMode==='fitgurt'?'collections':'credit');}} onClose={()=>{setLexxChatCompany('');setLexxGmailReturn(null);}}/></Suspense>}
         {!(companyIndustry === 'health' && !isCompanyAdmin) && <AleInventoryAssistant
           key={activeCompanyId}
           isOpen={isGlobalAleOpen}

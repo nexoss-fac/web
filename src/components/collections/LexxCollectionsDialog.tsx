@@ -5,9 +5,10 @@ import {findLexxInvoices,parseLexxPayment,type LexxInvoice,type LexxPaymentDraft
 import {readPaymentReceiptText,vatReceiptFileKind} from './readVatReceipt';
 
 import {lookupLexxCredit,type LexxMode} from './lexxCreditLookup';
+import {LexxGmailInbox,type GmailCallback} from './LexxGmailInbox';
 
 const money=(n:number,currency='USD')=>new Intl.NumberFormat('es-VE',{style:'currency',currency}).format(n);
-export function LexxCollectionsDialog({companyId,companyName,mode='fitgurt',onOpenLedger,onClose}:{companyId:string;companyName:string;mode?:LexxMode;onOpenLedger?:(cashea?:boolean)=>void;onClose:()=>void}){
+export function LexxCollectionsDialog({companyId,companyName,mode='fitgurt',gmailCallback,onOpenLedger,onClose}:{companyId:string;companyName:string;mode?:LexxMode;gmailCallback?:GmailCallback|null;onOpenLedger?:(cashea?:boolean)=>void;onClose:()=>void}){
   const dialog=useRef<HTMLDialogElement>(null),upload=useRef<HTMLInputElement>(null);
   const active=useRef<AbortController|null>(null),running=useRef(false);
   const [text,setText]=useState('');
@@ -100,6 +101,7 @@ export function LexxCollectionsDialog({companyId,companyName,mode='fitgurt',onOp
           <p className="rounded-xl bg-slate-100 p-3 text-sm">{mode==='fitgurt'?'Escríbeme «Busca la factura MK-000104» o adjunta un comprobante. Te diré qué encontré y no registraré el abono sin tu confirmación.':'Escríbeme el número de factura o el nombre del cliente. Consulto el saldo de esta empresa y te llevo al módulo donde se gestiona.'}</p>
           {entries.map((entry,i)=><p key={i} className={'break-words rounded-xl p-3 text-sm '+(entry.who==='Tú'?'ml-6 bg-cyan-50':'mr-6 bg-slate-100')}><strong>{entry.who}: </strong>{entry.message}</p>)}
         </div>
+        <LexxGmailInbox companyId={companyId} callback={gmailCallback} onAttach={mode==='fitgurt'&&!busy?f=>{setFile(f);setError('');}:undefined}/>
         {matches.map(x=><button type="button" key={x.sale_id} onClick={()=>choose(x)} className="block w-full rounded-lg border p-2 text-left text-sm">{x.invoice_number} · {x.client_name} · {money(x.balance,x.currency)}</button>)}
         {selected&&mode==='fitgurt'&&<CollectionPaymentReceipt key={selected.sale_id} companyId={companyId} saleId={selected.sale_id}
           invoice={selected.invoice_number} remaining={selected.balance} initial={proof??undefined} historyOnly={!proof}
