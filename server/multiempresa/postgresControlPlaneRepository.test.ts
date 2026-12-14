@@ -142,3 +142,43 @@ test('la identidad de factura lee el RIF real y usa solo la empresa solicitada',
   assert.equal(await repository.getCompanyIdentity('company-b'), null);
   assert.deepEqual(pool.queries.map((query) => query.values), [['company-a'], ['company-b']]);
 });
+
+test('un cupo extra de Salud permite otro médico con el plan lleno, no otro rol', async () => {
+  for (const [industry, role, allowed] of [['health', 'doctor', true], ['health', 'cashier', false], ['footwear', 'doctor', false]] as const) {
+    const pool = mockPool((text, values) => {
+      if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(text)) return result();
+      if (text.includes('SELECT u.id AS user_id, p.max_users')) return result([{ user_id: 'owner-fixture', max_users: 3, workspace: { industryTemplate: industry, clinicalExtraDoctorSeats: 2 } }]);
+      if (text.includes('UPDATE company_invitations SET status')) return result();
+      if (text.includes('doctor_count')) return result([{ count: '5', doctor_count: '3' }]);
+      if (text.includes('SELECT 1 FROM platform_users u')) return result();
+      if (text.includes('INSERT INTO company_invitations')) return result([{ expires_at: new Date('2027-01-10T00:00:00Z') }]);
+      return result();
+    });
+    const repository = new PostgresControlPlaneRepository(pool);
+    const response = await repository.createInvitation('clinic-fixture', 'new@example.invalid', role, { uid: 'owner-fixture' });
+    // With 5 used and 3 doctors, both extra places are already allocated.
+    assert.equal(pool.queries.some(q => q.text.includes('INSERT INTO company_invitations')), false);
+    assert.ok(response && 'error' in response);
+    const poolWithOneLeft = mockPool((text) => {
+      if (text.includes('SELECT u.id AS user_id, p.max_users')) return result([{ user_id: 'owner-fixture', max_users: 3, workspace: { industryTemplate: industry, clinicalExtraDoctorSeats: 2 } }]);
+      if (text.includes('doctor_count')) return result([{ count: '4', doctor_count: '1' }]);
+      if (text.includes('INSERT INTO company_invitations')) return result([{ expires_at: new Date('2027-01-10T00:00:00Z') }]);
+      return result();
+    });
+    const second = await new PostgresControlPlaneRepository(poolWithOneLeft).createInvitation('clinic-fixture', 'new@example.invalid', role, { uid: 'owner-fixture' });
+    assert.equal(Boolean(second && 'id' in second), allowed);
+  }
+});
+
+test('los cupos clínicos se guardan y auditan solo en la empresa Salud solicitada', async () => {
+  for (const [industry, seats, expected] of [['health', 30, true], ['footwear', 30, false], ['health', -1, false]] as const) {
+    const pool = mockPool((text, values) => {
+      if (text.includes('SELECT onboarding_step')) return result([{ onboarding_step: 5, workspace: { industryTemplate: industry } }]);
+      if (text.includes("jsonb_build_object('clinicalExtraDoctorSeats'")) assert.deepEqual(values, ['clinic-a', seats]);
+      return result();
+    });
+    const repository = new PostgresControlPlaneRepository(pool);
+    assert.equal(await repository.updateCompanyByAdmin('clinic-a', 'platform-admin', { clinicalExtraDoctorSeats: seats }), expected);
+    assert.equal(pool.queries.some(q => q.text.includes("jsonb_build_object('clinicalExtraDoctorSeats'")), expected);
+  }
+});

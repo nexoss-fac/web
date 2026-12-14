@@ -3,6 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
 import {
   canInviteRoleForIndustry,
+  clinicalExtraDoctorSeats,
+  hasInvitationSeat,
+  validClinicalExtraDoctorSeats,
   normalizeCompanyInput,
   type AuditEvent,
   type MembershipRole,
@@ -547,17 +550,20 @@ export class PostgresControlPlaneRepository implements TenantRepository {
         const email = typeof source.inviteEmail === 'string' ? source.inviteEmail.trim().toLowerCase() : '';
         const role = typeof source.inviteRole === 'string' ? source.inviteRole : 'cashier';
         if (email) {
-          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !isRole(role) || role === 'owner') return null;
+          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !isRole(role) || role === 'owner' || !canInviteRoleForIndustry(role, row.workspace?.industryTemplate, row.economic_activity)) return null;
           await client.query(
             `UPDATE company_invitations SET status = 'expired'
              WHERE company_id = $1 AND status = 'pending' AND expires_at <= NOW()`,
             [companyId],
           );
-          const count = await client.query<{ count: string }>(
+          const count = await client.query<{ count: string; doctor_count: string }>(
             `SELECT (
                (SELECT count(*) FROM company_memberships WHERE company_id = $1 AND status = 'active') +
                (SELECT count(*) FROM company_invitations WHERE company_id = $1 AND status = 'pending' AND expires_at > NOW())
-             )::text AS count`,
+             )::text AS count, (
+               (SELECT count(*) FROM company_memberships WHERE company_id = $1 AND status = 'active' AND role = 'doctor') +
+               (SELECT count(*) FROM company_invitations WHERE company_id = $1 AND status = 'pending' AND expires_at > NOW() AND role = 'doctor')
+             )::text AS doctor_count`,
             [companyId],
           );
           const active = await client.query(
@@ -565,7 +571,8 @@ export class PostgresControlPlaneRepository implements TenantRepository {
              AND status = 'pending' AND expires_at > NOW()`,
             [companyId, email],
           );
-          if (Number(count.rows[0].count) >= Number(row.max_users)) return null;
+          if (!active.rows[0] && !hasInvitationSeat(Number(count.rows[0].count), Number(count.rows[0].doctor_count || 0),
+            Number(row.max_users), clinicalExtraDoctorSeats(row.workspace, row.economic_activity), role)) return null;
           if (!active.rows[0]) {
             const invitationId = randomUUID();
             const inserted = await client.query<{ expires_at: Date }>(
@@ -671,14 +678,22 @@ export class PostgresControlPlaneRepository implements TenantRepository {
          WHERE company_id = $1 AND status = 'pending' AND expires_at <= NOW()`,
         [companyId],
       );
-      const count = await client.query<{ count: string }>(
+      const count = await client.query<{ count: string; doctor_count: string }>(
         `SELECT (
            (SELECT count(*) FROM company_memberships WHERE company_id = $1 AND status = 'active') +
            (SELECT count(*) FROM company_invitations WHERE company_id = $1 AND status = 'pending' AND expires_at > NOW())
-         )::text AS count`,
+         )::text AS count, (
+           (SELECT count(*) FROM company_memberships WHERE company_id = $1 AND status = 'active' AND role = 'doctor') +
+           (SELECT count(*) FROM company_invitations WHERE company_id = $1 AND status = 'pending' AND expires_at > NOW() AND role = 'doctor')
+         )::text AS doctor_count`,
         [companyId],
       );
-      if (Number(count.rows[0].count) >= Number(owner.max_users)) return { error: `El plan permite hasta ${owner.max_users} usuarios. Hay ${count.rows[0].count} usuarios activos o invitaciones pendientes; retira una invitación o amplía el plan.` };
+      const extraDoctors = clinicalExtraDoctorSeats(owner.workspace, owner.activity);
+      if (!hasInvitationSeat(Number(count.rows[0].count), Number(count.rows[0].doctor_count || 0), Number(owner.max_users), extraDoctors, role)) {
+        return { error: role === 'doctor'
+          ? 'No quedan cupos para el rol Médico en esta empresa. Revisa las invitaciones pendientes o pide a Administración central ampliar el cupo clínico.'
+          : 'El plan alcanzó su límite de usuarios para este rol. Los cupos clínicos adicionales se reservan al rol Médico.' };
+      }
       const existingMember = await client.query(
         `SELECT 1 FROM platform_users u
          JOIN company_memberships m ON m.user_id = u.id AND m.company_id = $2 AND m.status = 'active'
@@ -966,11 +981,14 @@ export class PostgresControlPlaneRepository implements TenantRepository {
   async updateCompanyByAdmin(
     companyId: string,
     actorUid: string,
-    update: { status?: string; subscriptionStatus?: string; currentPeriodEnd?: string; planId?: string },
+    update: { status?: string; subscriptionStatus?: string; currentPeriodEnd?: string; planId?: string; clinicalExtraDoctorSeats?: number },
   ): Promise<boolean> {
     return this.transaction(async (client) => {
-      const company = await client.query(`SELECT onboarding_step FROM platform_companies WHERE id = $1 FOR UPDATE`, [companyId]);
+      const company = await client.query(`SELECT onboarding_step, workspace, economic_activity FROM platform_companies WHERE id = $1 FOR UPDATE`, [companyId]);
       if (!company.rows[0] || (update.status === 'active' && Number(company.rows[0].onboarding_step) < 5)) return false;
+      if (update.clinicalExtraDoctorSeats !== undefined
+        && (!validClinicalExtraDoctorSeats(update.clinicalExtraDoctorSeats)
+          || !canInviteRoleForIndustry('doctor', company.rows[0].workspace?.industryTemplate, company.rows[0].economic_activity))) return false;
       if (['active', 'suspended', 'archived'].includes(update.status || '')) {
         await client.query(`UPDATE platform_companies SET status = $2, updated_at = NOW() WHERE id = $1`, [companyId, update.status]);
       }
@@ -995,8 +1013,15 @@ export class PostgresControlPlaneRepository implements TenantRepository {
           [companyId, update.subscriptionStatus, end?.toISOString() || null, update.planId || null],
         );
       }
+      if (update.clinicalExtraDoctorSeats !== undefined) {
+        await client.query(
+          `UPDATE platform_companies SET workspace = COALESCE(workspace, '{}'::jsonb) ||
+            jsonb_build_object('clinicalExtraDoctorSeats', $2::bigint), updated_at = NOW() WHERE id = $1`,
+          [companyId, update.clinicalExtraDoctorSeats],
+        );
+      }
       await this.audit(client, actorUid, 'platform.company.updated', companyId, {
-        companyStatus: update.status, subscriptionStatus: update.subscriptionStatus,
+        companyStatus: update.status, subscriptionStatus: update.subscriptionStatus, clinicalExtraDoctorSeats: update.clinicalExtraDoctorSeats,
       });
       return true;
     });
