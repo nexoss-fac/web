@@ -55,6 +55,8 @@ test('guided form is scoped to an authorized doctor in the Intermed medical work
 test('legacy history is not interpreted; marking and clearing a condition preserves the notes', () => {
   const notes = 'Asma negada en una consulta previa.\nAntecedente ficticio.';
   assert.deepEqual(readGuidedConditions(notes), { selected: [], notes });
+  const legacyLine = 'Antecedentes seleccionados: Asma · Diabetes\nNota libre.';
+  assert.deepEqual(readGuidedConditions(legacyLine), { selected: [], notes: legacyLine });
   const marked = writeGuidedConditions(['Diabetes', 'Asma'], notes);
   assert.deepEqual(readGuidedConditions(marked), { selected: ['Asma', 'Diabetes'], notes });
   assert.equal(writeGuidedConditions([], readGuidedConditions(marked).notes), notes);
@@ -65,5 +67,7 @@ test('habits round-trip; no consume is explicit and blank remains unassessed', (
   const stored = writeGuidedHabits({ Tabaco: '', Café: 'Habitual', Alcohol: 'No consume', Drogas: 'dato inválido' }, notes);
   assert.deepEqual(readGuidedHabits(stored), { statuses: { Alcohol: 'No consume', Café: 'Habitual' }, notes });
   assert.deepEqual(readGuidedHabits(notes), { statuses: {}, notes });
+  const olderHabitLine = 'Hábitos registrados: Tabaco: No consume';
+  assert.deepEqual(readGuidedHabits(olderHabitLine), { statuses: {}, notes: olderHabitLine });
   assert.equal(writeGuidedHabits({ Café: '' }, notes), notes);
 });
