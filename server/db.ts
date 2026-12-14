@@ -851,7 +851,7 @@ export async function initDatabaseSchema() {
 // Ventas (sales_transactions)
 // ==========================================
 
-export async function manageInvoiceCheckout(prefix: 'MK' | 'MN', draftId: string, action: 'hold' | 'release' | 'recover', invoice?: string) {
+export async function manageInvoiceCheckout(prefix: 'MK' | 'MN', draftId: string | null, action: 'preview' | 'status' | 'hold' | 'release' | 'recover', invoice?: string) {
   const sql = getNeonSql();
   if (!sql) throw new Error('No se encuentra la base de datos de la empresa.');
   await initDatabaseSchema();
