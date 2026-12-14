@@ -21,6 +21,7 @@ import { BdvFileImportModal } from './BdvFileImportModal';
 import { GoogleSheetsSyncModal } from '../common/GoogleSheetsSyncModal';
 import { casheaDetails, canLinkCasheaRow, CASHEA_EXCEL_PREFIX, CASHEA_QUOTA_LINK, invoiceKey } from '../../domain/casheaExistingMovement';
 import { CasheaQuotaLinkModal } from './CasheaQuotaLinkModal';
+import { CasheaMonthlyClosePreview } from './CasheaMonthlyClosePreview';
 import { CasheaExcelImportModal } from './CasheaExcelImportModal';
 
 export const BankReconciliationView: React.FC<{canLinkQuota?: boolean; quotaPilot?: boolean}> = ({canLinkQuota = false, quotaPilot = false}) => {
@@ -497,6 +498,8 @@ export const BankReconciliationView: React.FC<{canLinkQuota?: boolean; quotaPilo
                 </div>
               </div>
 
+              {quotaPilot && canLinkQuota && <CasheaMonthlyClosePreview bankMovements={bankMovements} companyId={activeCompanyId} />}
+
               {/* Pending Cashea Invoices */}
               <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
                 <div className="p-4 border-b border-slate-100 flex items-center justify-between">
@@ -823,7 +826,8 @@ export const BankReconciliationView: React.FC<{canLinkQuota?: boolean; quotaPilo
                             </span>
                           </td>
                           <td className="py-3 px-4 text-center whitespace-nowrap">
-                            {mov.vinculado_tipo === CASHEA_QUOTA_LINK ? <span className="text-xs text-emerald-700">Cuota vinculada</span>
+                            {mov.vinculado_tipo === 'cierre_cashea' ? <span className="text-xs text-emerald-700">Cierre mensual</span>
+                              : mov.vinculado_tipo === CASHEA_QUOTA_LINK ? <span className="text-xs text-emerald-700">Cuota vinculada</span>
                               : canLinkQuota && canLinkCasheaRow(mov) ? <button type="button"
                                   onClick={() => { setQuotaNotice(''); setQuotaTarget(mov); }}
                                   className="rounded bg-blue-50 px-2 py-1 text-xs font-semibold text-blue-800">
