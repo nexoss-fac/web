@@ -30,6 +30,8 @@ import {
   LayoutGrid,
   Images,
 } from 'lucide-react';
+import { BarcodeCameraButton } from '../common/BarcodeCameraButton';
+import { findProductsByBarcode } from '../../domain/barcodeCamera';
 import { useStore } from '../../context/StoreContext';
 import { ShoeProduct, ShoeType, MovementType, ProductCategory } from '../../types';
 import { PurchaseProductPhoto } from './PurchaseProductPhoto';
@@ -111,6 +113,10 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
 
   // Filter & Search states
   const [searchQuery, setSearchQuery] = useState('');
+  const [scannedCode, setScannedCode] = useState<{ companyId: string; code: string } | null>(null);
+  const productsFromScan = useMemo(() =>
+    scannedCode?.companyId === activeCompanyId ? findProductsByBarcode(products, scannedCode.code) : null,
+    [activeCompanyId, products, scannedCode]);
   const [selectedCategory, setSelectedCategory] = useState<string>('Todas');
   const [selectedBrand, setSelectedBrand] = useState('Todas');
   const [selectedType, setSelectedType] = useState('Todos');
@@ -273,6 +279,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
 
   // Filtered Products
   const filteredProducts = useMemo(() => {
+    if (productsFromScan) return productsFromScan;
     const query = (searchQuery || '').toLowerCase().trim();
     return products.filter((p) => {
       if (!p || !p.activo) return false;
@@ -319,7 +326,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
 
       return matchCategory && matchSearch && matchBrand && matchType && matchSize && matchStock;
     });
-  }, [products, searchQuery, selectedCategory, selectedBrand, selectedType, selectedSize, selectedStockStatus]);
+  }, [products, searchQuery, selectedCategory, selectedBrand, selectedType, selectedSize, selectedStockStatus, productsFromScan]);
 
   const groupedModels = useMemo(() => isFootwear && groupShoeModels
     ? groupFootwearModels(filteredProducts, products)
@@ -622,15 +629,29 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
             <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
               
               {/* Search input */}
-              <div className="sm:col-span-2 relative">
+              <div className="sm:col-span-2">
+              <div className="flex items-center gap-2">
+              <div className="relative min-w-0 flex-1">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                 <input
                   type="text"
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onChange={(e) => { setSearchQuery(e.target.value); setScannedCode(null); }}
                   placeholder="Buscar modelo, SKU, EAN/UPC, color..."
                   className="w-full pl-9 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-indigo-500 focus:bg-white"
                 />
+              </div>
+
+                <BarcodeCameraButton key={activeCompanyId} onScan={code => {
+                  setSearchQuery(code);
+                  setScannedCode({ companyId: activeCompanyId, code });
+                }} />
+              </div>
+              {productsFromScan && <p role="status" className="mt-1 text-[11px] text-slate-600">
+                {productsFromScan.length === 0 ? 'No hay un producto con este código.' :
+                  productsFromScan.length > 1 ? 'Hay varios productos con este código. Revisa las coincidencias.' :
+                  'Coincidencia por código de barras.'}
+              </p>}
               </div>
 
               {/* Brand Filter */}
@@ -1276,6 +1297,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
 
       {/* Modal: New / Edit Product */}
       <ProductFormModal
+        key={activeCompanyId}
         isOpen={isProductModalOpen}
         onClose={() => {
           setIsProductModalOpen(false);

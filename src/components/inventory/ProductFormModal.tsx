@@ -23,6 +23,8 @@ import {
 } from 'lucide-react';
 import { ShoeProduct, ShoeType, ProductCategory, InventoryClassification, INVENTORY_CLASSIFICATIONS } from '../../types';
 import { analyzeShoeWithAi, ShoeAiResult } from '../../services/aiShoeService';
+import { BarcodeCameraButton } from '../common/BarcodeCameraButton';
+import { validRegistrationBarcode } from '../../domain/barcodeCamera';
 import { lookupProductByBarcode } from '../../services/productBarcodeLookupService';
 import {
   compressImageFile,
@@ -858,6 +860,17 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       ? activeSizes.reduce((sum, s) => sum + s.stock, 0)
       : parseCatalogQuantity(singleStock);
 
+  const applyCameraBarcode = (code: string, size?: string) => {
+    if (!validRegistrationBarcode(code)) {
+      setBarcodeLookupMessage(null);
+      setBarcodeLookupError('El código leído no es un EAN/UPC válido. Apunta al código comercial del empaque.');
+      return;
+    }
+    if (size === undefined) setCodigoBarras(code);
+    else updateSizeBarcode(size, code);
+    void handleLookupBarcode(code);
+  };
+
   const handleLookupBarcode = async (scannedCode?: string) => {
     const code = (scannedCode ?? codigoBarras).replace(/\s+/g, '').trim();
     if (!/^(?:\d{8}|\d{12,14})$/.test(code)) {
@@ -1249,7 +1262,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             {(editingProduct || entryMode === 'single') ? (
               <div>
                 <label className="block text-slate-700 font-bold mb-1">Código de barras EAN / UPC</label>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="text"
                     inputMode="numeric"
@@ -1259,6 +1272,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     placeholder="Escanea EAN-8, UPC-A, EAN-13 o GTIN-14"
                     className="min-w-0 flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 font-mono focus:outline-none focus:border-indigo-500 focus:bg-white text-xs"
                   />
+                  <BarcodeCameraButton disabled={isBarcodeLookupLoading} onScan={code => applyCameraBarcode(code)} />
                   <button type="button" onClick={() => void handleLookupBarcode()} disabled={isBarcodeLookupLoading || !codigoBarras.trim()} className="shrink-0 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold disabled:opacity-50">
                     {isBarcodeLookupLoading ? 'Buscando…' : 'Buscar producto'}
                   </button>
@@ -1268,7 +1282,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 {barcodeLookupError && <span className="mt-1 block rounded-lg bg-amber-50 px-2 py-1.5 text-[10px] text-amber-800">{barcodeLookupError}</span>}
               </div>
             ) : (
-              <p className="text-[10px] text-slate-500">Para asignar un código distinto por talla, guarda primero el modelo y luego edita cada variante.</p>
+              <p className="text-[10px] text-slate-500">Selecciona las tallas para escanear o escribir el EAN/UPC de cada una.</p>
             )}
 
             <div>
@@ -1602,6 +1616,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 <span className="text-[11px] font-bold text-slate-700 block">
                   Cantidades y EAN/UPC por Talla ({activeSizes.length} seleccionadas):
                 </span>
+                {(barcodeLookupError || barcodeLookupMessage) && (
+                  <p role="status" className="text-[11px] text-slate-700">{barcodeLookupError || barcodeLookupMessage}</p>
+                )}
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {activeSizes.map((item) => (
                     <div
@@ -1634,6 +1651,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                           +
                         </button>
                       </div>
+                      <div className="flex items-center gap-1">
                       <input
                         type="text"
                         inputMode="numeric"
@@ -1641,8 +1659,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         onChange={(e) => updateSizeBarcode(item.talla, e.target.value)}
                         onKeyDown={(e) => { if (e.key === 'Enter' && item.codigo_barras) { e.preventDefault(); void handleLookupBarcode(item.codigo_barras); } }}
                         placeholder="EAN / UPC de esta talla (Enter para buscar)"
-                        className="w-full px-2 py-1.5 border border-slate-200 rounded-lg font-mono text-[10px]"
+                        className="min-w-0 flex-1 px-2 py-1.5 border border-slate-200 rounded-lg font-mono text-[10px]"
                       />
+                      <BarcodeCameraButton label={`Escanear código de talla ${item.talla}`} disabled={isBarcodeLookupLoading}
+                        onScan={code => applyCameraBarcode(code, item.talla)} />
+                      </div>
                     </div>
                   ))}
                 </div>

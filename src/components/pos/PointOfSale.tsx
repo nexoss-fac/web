@@ -40,6 +40,8 @@ import {
   ArrowRight,
   ArrowLeft
 } from 'lucide-react';
+import { BarcodeCameraButton } from '../common/BarcodeCameraButton';
+import { findProductsByBarcode } from '../../domain/barcodeCamera';
 import confetti from 'canvas-confetti';
 import { useStore } from '../../context/StoreContext';
 import { VatAgentPreference } from './VatAgentPreference';
@@ -431,15 +433,14 @@ export const PointOfSale: React.FC<{
 
   // Add to Cart
 
-  const handleBarcodeScan = (rawCode: string) => {
+  const handleBarcodeScan = (rawCode: string, fromCamera = false) => {
     const code = String(rawCode || '').replace(/\s+/g, '').trim().toUpperCase();
     if (!code) return;
-    const matches = products.filter((product) =>
-      product.activo && String(product.codigo_barras || '').replace(/\s+/g, '').toUpperCase() === code
-    );
+    const matches = findProductsByBarcode(products, code);
+    setScannedProductId(null);
     if (matches.length === 0) {
       // Enter keeps ordinary text searches as filters, not failed scans.
-      if (!/^(?:NX-[A-Z0-9]+-[A-F0-9]{8}|NX[0-9]+|[0-9]{8}|[0-9]{12,14})$/.test(code)) return;
+      if (!fromCamera && !/^(?:NX-[A-Z0-9]+-[A-F0-9]{8}|NX[0-9]+|[0-9]{8}|[0-9]{12,14})$/.test(code)) return;
       setBarcodeNotice(`No hay un producto registrado con el código ${code}. Asígnalo desde Inventario.`);
       setSearchQuery(code);
       return;
@@ -941,7 +942,8 @@ export const PointOfSale: React.FC<{
           
           {/* The search and hardware scanner share one field on the scrolling sales view. */}
           <div className="sticky top-0 z-10 rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm" role="search" aria-label="Buscar productos">
-            <div className="relative">
+            <div className="flex items-center gap-2">
+            <div className="relative min-w-0 flex-1">
               <Search aria-hidden="true" className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
               <input
                 type="text"
@@ -965,6 +967,8 @@ export const PointOfSale: React.FC<{
                   Limpiar
                 </button>
               )}
+            </div>
+              <BarcodeCameraButton key={activeCompanyId} onScan={code => handleBarcodeScan(code, true)} />
             </div>
             {barcodeNotice && <p role="status" className="text-[11px] mt-1 text-slate-600">{barcodeNotice}</p>}
           </div>
