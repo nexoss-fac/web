@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {useStore} from '../../context/StoreContext';
 import {getTodayVenezuela} from '../../utils/dateUtils';
 import {formatVatBs,vatAmountCents} from './vatReceiptDraft';
+import type {LexxPaymentDraft} from './lexxPaymentDraft';
 import {exactPaymentRate,normalizePaymentRate,paymentUsdCents} from './paymentReceiptDraft';
 
 const route='/api/collections/payment-receipts';
@@ -18,17 +19,18 @@ function file64(file:File){
   });
 }
 
-export function CollectionPaymentReceipt({companyId,saleId,invoice,remaining,onSaved}:{
-  companyId:string;saleId:string;invoice:string;remaining:number;onSaved:()=>void;
+export function CollectionPaymentReceipt({companyId,saleId,invoice,remaining,onSaved,initial}:{
+  companyId:string;saleId:string;invoice:string;remaining:number;onSaved:(remaining:number)=>void;initial?:{file:File;draft:LexxPaymentDraft};
 }){
   const {historicalRates,bcvInfo}=useStore();
-  const [day,setDay]=useState('');
-  const [amount,setAmount]=useState('');
-  const [rate,setRate]=useState('');
-  const [source,setSource]=useState<'manual'|'recorded'>('manual');
-  const [ref,setRef]=useState('');
-  const [method,setMethod]=useState('Transferencia');
-  const [file,setFile]=useState<File|null>(null);
+  const suggestedDay=initial?.draft.day && initial.draft.day<=getTodayVenezuela()?initial.draft.day:'';
+  const [day,setDay]=useState(suggestedDay);
+  const [amount,setAmount]=useState(initial?.draft.amount||'');
+  const [rate,setRate]=useState(()=>exactPaymentRate(suggestedDay,bcvInfo,historicalRates));
+  const [source,setSource]=useState<'manual'|'recorded'>(()=>exactPaymentRate(suggestedDay,bcvInfo,historicalRates)?'recorded':'manual');
+  const [ref,setRef]=useState(initial?.draft.ref||'');
+  const [method,setMethod]=useState<string>(initial?.draft.method||'Transferencia');
+  const [file,setFile]=useState<File|null>(initial?.file||null);
   const [reviewed,setReviewed]=useState(false);
   const [busy,setBusy]=useState(false);
   const [history,setHistory]=useState<Stored[]>([]);
@@ -65,7 +67,7 @@ export function CollectionPaymentReceipt({companyId,saleId,invoice,remaining,onS
       if(!r.ok) throw new Error(result.error||'No se pudo conciliar el abono.');
       setNotice(result.duplicate?'Ya estaba registrado. No se descontó otra vez.':
         'Abono registrado. Saldo restante: '+usd(Math.round(Number(result.remaining)*100))+'.');
-      reset();setSerial(v=>v+1);onSaved();
+      reset();setSerial(v=>v+1);onSaved(Number(result.remaining));
     }catch(e){setError(e instanceof Error?e.message:'No se pudo conciliar el abono.');}
     finally{submitLock.current=false;setBusy(false);}
   };
@@ -95,12 +97,12 @@ export function CollectionPaymentReceipt({companyId,saleId,invoice,remaining,onS
           </select>
         </label>
         <label className="text-sm font-semibold">Recibo de pago (PDF, JPG o PNG)
-          <input className={input} type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" required onChange={e=>{
+          <input className={input} type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" required={!file} onChange={e=>{
             const f=e.currentTarget.files?.[0];setFile(null);setReviewed(false);setError('');
             if(!f)return;
             if(f.size>0&&f.size<=5*1024*1024&&/\.(pdf|jpe?g|png)$/i.test(f.name))setFile(f);
             else setError('Adjunta un PDF, JPG o PNG de hasta 5 MB.');
-          }}/>
+          }}/>{file&&<span className="block break-all text-xs">Adjunto: {file.name}</span>}
         </label>
       </fieldset>
       {cents!==null&&cents>0&&<p className="text-sm">Equivalente: <strong>{usd(cents)}</strong> · {tooMuch?'Supera el saldo pendiente.':<>Saldo después del abono: <strong>{usd(capacity-cents)}</strong></>}</p>}
