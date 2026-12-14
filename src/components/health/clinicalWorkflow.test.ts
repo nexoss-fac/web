@@ -46,6 +46,8 @@ test('print output uses saved patient-facing fields only', () => {
 
 test('guided form is scoped to an authorized doctor in the Intermed medical workspace', () => {
   assert.equal(isIntermedMedicalHistory('Intermed Guayana', true, false), true);
+  assert.equal(isIntermedMedicalHistory('INTERMED GUAYANA INTERMED GUAYANA', true, false), true);
+  assert.equal(isIntermedMedicalHistory('Otra Intermed Guayana', true, false), false);
   assert.equal(isIntermedMedicalHistory('Intermed Guayana', false, false), false);
   assert.equal(isIntermedMedicalHistory('Intermed Guayana', true, true), false);
   assert.equal(isIntermedMedicalHistory('Sonría & Prestigio', true, false), false);
