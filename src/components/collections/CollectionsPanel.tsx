@@ -1,3 +1,4 @@
+import { caracasDeliveryDay, commercialDeliveryDates, FITGURT_DELIVERY_COMPANY_ID } from '../../domain/commercialDeliveryDate';
 import React, { useCallback, useEffect, useState } from 'react';
 import { BellRing, CalendarClock, CheckCircle2, ClipboardList, RefreshCw, Store, Wallet } from 'lucide-react';
 import { PushNotificationSettings } from '../common/PushNotificationSettings';
@@ -9,7 +10,18 @@ type Member = { userId: string; email: string; displayName: string; role: string
 type Client = { document: string; name: string; phone: string; address: string; invoices: number; collectorUid: string };
 type SaleOption = { id: string; numero_factura: string; cliente_nombre: string; cliente_apellido: string; cliente_rif: string; total_usd: number; fecha: string };
 type AssignedClient = { client_document: string; client_name: string; client_address?: string; collector_uid: string; };
-type Task = { sale_id: string; invoice_number: string; client_name: string; client_document: string; client_address?: string; client_phone?: string; collector_uid?: string; payments?: Array<{id:string;amount_usd:number;amount_bs:number;exchange_rate:number;method:string;reference:string;paid_at:string}>; due_at: string; dispatched_at: string; visit_due_at: string; visit_completed_at: string | null; status: string; total: number; totalBs?: string | number | null; paid: number; retained?: number; retainedBs?: string | number | null; balance: number };
+type Task = { hasDeliveryProof?: boolean; sale_id: string; invoice_number: string; client_name: string; client_document: string; client_address?: string; client_phone?: string; collector_uid?: string; payments?: Array<{id:string;amount_usd:number;amount_bs:number;exchange_rate:number;method:string;reference:string;paid_at:string}>; due_at: string; dispatched_at: string; visit_due_at: string; visit_completed_at: string | null; status: string; total: number; totalBs?: string | number | null; paid: number; retained?: number; retainedBs?: string | number | null; balance: number };
+async function proofPayload(file:File) {
+  if(file.size===0 || file.size>5*1024*1024) throw new Error('El recibido debe pesar hasta 5 MB.');
+  return await new Promise<string>((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(String(reader.result).split(',')[1] || '');
+    reader.onerror=()=>reject(new Error('No se pudo leer el recibido.'));
+    reader.readAsDataURL(file);
+  });
+}
+const formatDeliveryDate=(value: string|Date)=>new Date(value).toLocaleDateString('es-VE',{timeZone:'America/Caracas'});
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { ...init, headers: { ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers } });
   const data = await response.json().catch(() => ({}));
@@ -25,6 +37,10 @@ export const CollectionsPanel: React.FC<{ companyId: string; role: string }> = (
   const [tasks, setTasks] = useState<Task[]>([]);
   const [assignedClients, setAssignedClients] = useState<AssignedClient[]>([]);
   const [selectedSale, setSelectedSale] = useState('');
+  const [deliveryDate,setDeliveryDate]=useState('');
+  const [deliveryFile,setDeliveryFile]=useState<File|null>(null);
+  const allowRealDelivery=isAdmin && companyId===FITGURT_DELIVERY_COMPANY_ID;
+  const deliveryDates=deliveryDate?commercialDeliveryDates(deliveryDate):null;
   const [amounts, setAmounts] = useState<Record<string, string>>({});
   const [amountsBs, setAmountsBs] = useState<Record<string, string>>({});
   const [rates, setRates] = useState<Record<string, string>>({});
@@ -62,15 +78,16 @@ export const CollectionsPanel: React.FC<{ companyId: string; role: string }> = (
         setAssignedClients([]);
       }
       if (isAdmin) {
-        const [clientData, memberData, saleData] = await Promise.all([
+        const [clientResult, memberResult, saleResult] = await Promise.allSettled([
           request<{ clients: Client[] }>('/api/collections/clients',{signal}),
           request<{ members: Member[] }>('/api/company/members',{signal}),
           request<{ sales: SaleOption[] }>('/api/collections/eligible-sales',{signal}),
         ]);
         if(signal?.aborted) return;
-        setClients(clientData.clients || []);
-        setMembers((memberData.members || []).filter((member) => member.role === 'collector'));
-        setSales(saleData.sales || []);
+        if (clientResult.status==='fulfilled') setClients(clientResult.value.clients || []);
+        if (memberResult.status==='fulfilled') setMembers((memberResult.value.members || []).filter((member) => member.role === 'collector'));
+        if (saleResult.status==='fulfilled') setSales(saleResult.value.sales || []);
+        else { setSales([]); throw saleResult.reason; }
       }
       setLoadedFor(companyId);
     } catch (err) { if(!signal?.aborted) setError(err instanceof Error ? err.message : 'No se pudo cargar el módulo de cobranza.'); }
@@ -89,13 +106,43 @@ export const CollectionsPanel: React.FC<{ companyId: string; role: string }> = (
   };
 
   const registerDispatch = async () => {
-    if (!selectedSale) return;
+    if (!selectedSale || (allowRealDelivery && !deliveryDates)) return;
     setBusy(true); setError(''); setNotice('');
     try {
-      await request('/api/collections/dispatch', { method: 'POST', body: JSON.stringify({ saleId: selectedSale }) });
-      setSelectedSale(''); setNotice('Despacho registrado. Cobranza a 15 días y visita de anaqueles programadas.'); await load();
+      const deliveryProof=allowRealDelivery && deliveryFile?await proofPayload(deliveryFile):undefined;
+      const result=await request<{dueAt:string;proofSaved:boolean}>(allowRealDelivery?'/api/collections/register-delivery':'/api/collections/dispatch', {
+        method: 'POST', headers:{'X-Company-Id':companyId},
+        body: JSON.stringify({ saleId: selectedSale, ...(allowRealDelivery?{deliveryDate,deliveryProof}:{}) }),
+      });
+      setSelectedSale(''); setDeliveryDate(''); setDeliveryFile(null);
+      setNotice(allowRealDelivery ? `Entrega registrada. Vence el ${formatDeliveryDate(result.dueAt)}.${result.proofSaved?' Recibido adjunto.':''}` : 'Despacho registrado. Cobranza a 15 días y visita de anaqueles programadas.');
+      await load();
     } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo registrar el despacho.'); }
     finally { setBusy(false); }
+  };
+
+  const attachDeliveryProof=async (task:Task,file:File)=>{
+    setBusy(true);setError('');setNotice('');
+    try {
+      await request(`/api/collections/dispatch/${encodeURIComponent(task.sale_id)}/proof`,{
+        method:'POST',headers:{'X-Company-Id':companyId},body:JSON.stringify({deliveryProof:await proofPayload(file)}),
+      });
+      setNotice(`Recibido adjunto a la factura ${task.invoice_number}.`);
+      await load();
+    } catch (err) {setError(err instanceof Error?err.message:'No se pudo adjuntar el recibido.');}
+    finally {setBusy(false);}
+  };
+  const downloadDeliveryProof=async (task:Task)=>{
+    try{
+      const response=await fetch(`/api/collections/dispatch/${encodeURIComponent(task.sale_id)}/proof`,{headers:{'X-Company-Id':companyId}});
+      if(!response.ok) throw new Error('No se pudo descargar el recibido.');
+      const blob=await response.blob();
+      const url=URL.createObjectURL(blob);
+      const link=document.createElement('a');
+      link.href=url;
+      link.download='recibido-'+task.invoice_number.replace(/[^A-Za-z0-9_-]/g,'-')+(blob.type==='application/pdf'?'.pdf':blob.type==='image/png'?'.png':'.jpg');
+      link.click();setTimeout(()=>URL.revokeObjectURL(url),30_000);
+    }catch{setError('No se pudo descargar el recibido.');}
   };
 
   const registerPayment = async (task: Task) => {
@@ -156,11 +203,22 @@ export const CollectionsPanel: React.FC<{ companyId: string; role: string }> = (
           <div className="mb-3 flex items-center gap-2"><Store className="h-5 w-5 text-indigo-600" /><h2 className="font-bold text-slate-900">Confirmar despacho a crédito</h2></div>
           <p className="mb-3 text-sm text-slate-500">Al confirmar la entrega, NEXOSS inicia el plazo de 15 días y programa la revisión de anaqueles para 3 días después.</p>
           <div className="flex flex-col gap-2 sm:flex-row">
-            <select value={selectedSale} onChange={(event) => setSelectedSale(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm">
+            <select value={selectedSale} onChange={(event) => {setSelectedSale(event.target.value); setDeliveryDate(''); setDeliveryFile(null);}} className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm">
               <option value="">Seleccionar factura a crédito pendiente de despacho</option>
               {sales.map((sale) => <option key={sale.id} value={sale.id}>{sale.numero_factura} · {[sale.cliente_nombre, sale.cliente_apellido].filter(Boolean).join(' ')} · ${Number(sale.total_usd).toFixed(2)}</option>)}
             </select>
-            <button type="button" disabled={busy || !selectedSale} onClick={() => void registerDispatch()} className="rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">Confirmar despacho</button>
+          </div>
+          {allowRealDelivery && selectedSale && <div className="my-3 grid gap-2 sm:grid-cols-2" key={selectedSale}>
+            <label className="text-sm font-semibold">Fecha real de entrega
+              <input type="date" className="block rounded border px-2 py-1" max={caracasDeliveryDay()} value={deliveryDate} onChange={event=>setDeliveryDate(event.target.value)} />
+            </label>
+            <label className="text-sm font-semibold">Recibido de entrega (opcional)
+              <input type="file" className="block w-full text-sm" accept=".jpg,.jpeg,.png,.pdf" onChange={event=>setDeliveryFile(event.target.files?.[0]??null)} />
+            </label>
+            <p className="text-xs text-slate-600">{deliveryDates ? `Vence el ${formatDeliveryDate(deliveryDates.dueAt)}. ` : ''}Adjuntar el recibido no registra ningún abono.</p>
+          </div>}
+          <div className="mt-2">
+            <button type="button" disabled={busy || !selectedSale || (allowRealDelivery && !deliveryDates)} onClick={() => void registerDispatch()} className="rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">Confirmar despacho</button>
           </div>
         </section>
       </>}
@@ -177,6 +235,16 @@ export const CollectionsPanel: React.FC<{ companyId: string; role: string }> = (
           {tasks.map((task) => {const totalBs=vatAmountCents(task.totalBs);const retainedBs=vatAmountCents(task.retainedBs);return <article key={task.sale_id} className="rounded-xl border border-slate-200 p-4">
             <div className="flex flex-wrap items-start justify-between gap-2"><div><p className="font-bold text-slate-900">{task.client_name}</p><p className="text-xs text-slate-500">Factura {task.invoice_number} · {task.client_document}</p><p className="mt-1 text-xs text-slate-600">Dirección: {task.client_address || "Pendiente de registrar"}</p><p className="text-xs text-slate-600">Teléfono: {task.client_phone || "No registrado"}</p><p className="text-xs text-slate-600">Cobrador: {members.find((member) => member.userId === task.collector_uid)?.displayName || task.collector_uid || "Sin asignar"}</p></div><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${task.status === 'paid' ? 'bg-emerald-100 text-emerald-800' : new Date(task.due_at) < new Date() ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'}`}>{task.status === 'paid' ? 'Pagada' : new Date(task.due_at) < new Date() ? 'Vencida' : 'Pendiente'}</span></div>
             <div className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4"><div><p className="text-xs text-slate-500">Total</p><p className="font-semibold">${task.total.toFixed(2)}</p>{totalBs!==null&&<p className="text-xs font-medium text-slate-600">{formatVatBs(totalBs)}</p>}</div><div><p className="text-xs text-slate-500">Abonado</p><p className="font-semibold">${task.paid.toFixed(2)}</p>{Boolean(task.retained)&&<p className="text-xs text-slate-600">Retención IVA: ${task.retained?.toFixed(2)}{retainedBs!==null?' / '+formatVatBs(retainedBs):''}</p>}</div><div><p className="text-xs text-slate-500">Saldo</p><p className="font-bold text-rose-700">${task.balance.toFixed(2)}</p></div><div><p className="text-xs text-slate-500">Vence</p><p className="font-semibold">{new Date(task.due_at).toLocaleDateString()}</p></div></div>
+            {allowRealDelivery && <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+              <span>Entrega: {formatDeliveryDate(task.dispatched_at)}</span>
+              {task.hasDeliveryProof ? <button type="button" className="rounded border px-2 py-1" onClick={()=>void downloadDeliveryProof(task)}>Descargar recibido</button>
+                : <label className="rounded border px-2 py-1">Adjuntar recibido
+                  <input aria-label="Adjuntar recibido de entrega" type="file" accept=".jpg,.jpeg,.png,.pdf" className="ml-1 max-w-[13rem]" disabled={busy} onChange={event=>{
+                    const file=event.target.files?.[0];event.target.value='';
+                    if(file)void attachDeliveryProof(task,file);
+                  }}/>
+                </label>}
+            </div>}
             <details className="mt-3 rounded-lg bg-slate-50 p-3"><summary className="cursor-pointer text-xs font-bold text-slate-700">Historial de abonos ({task.payments?.length || 0})</summary><div className="mt-2 space-y-2">{(task.payments || []).map((payment) => <div key={payment.id} className="flex flex-wrap justify-between gap-2 border-t border-slate-200 pt-2 text-xs"><span>{new Date(payment.paid_at).toLocaleString()} · {payment.method} {payment.reference ? "· Ref. " + payment.reference : ""}</span><strong>${Number(payment.amount_usd).toFixed(2)} {Number(payment.amount_bs)>0 ? "/ Bs. " + Number(payment.amount_bs).toFixed(2) : ""}</strong></div>)}</div></details>
             {task.status !== 'paid' && <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
               <input aria-label="Abono en dólares" type="number" min="0.01" step="0.01" max={task.balance} value={amounts[task.sale_id] || ''} onChange={(event) => setAmounts((old) => ({ ...old, [task.sale_id]: event.target.value }))} placeholder="Abono USD" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />

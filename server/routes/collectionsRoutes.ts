@@ -1,3 +1,5 @@
+import { commercialDeliveryDates, FITGURT_DELIVERY_COMPANY_ID } from '../../src/domain/commercialDeliveryDate.ts';
+import { readCollectionDeliveryProof } from './collectionDeliveryProof.ts';
 import type { Express, RequestHandler } from 'express';
 import { createHash, randomUUID } from 'node:crypto';
 import { tenantStorageContext, type TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
@@ -86,6 +88,16 @@ async function ensureCollectionsSchema(sql: Sql) {
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`;
   await sql`CREATE INDEX IF NOT EXISTS nexoss_collection_payments_sale_idx ON nexoss_collection_payments (sale_id, paid_at)`;
+}
+
+async function ensureCollectionDeliveryProofSchema(sql: Sql) {
+  await sql`CREATE TABLE IF NOT EXISTS nexoss_collection_delivery_proofs (
+    company_id TEXT NOT NULL, sale_id TEXT NOT NULL REFERENCES nexoss_dispatch_followups(sale_id) ON DELETE RESTRICT,
+    mime TEXT NOT NULL CHECK (mime IN ('image/jpeg','image/png','application/pdf')),
+    content BYTEA NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 5242880),
+    sha256 TEXT NOT NULL, received_by_uid TEXT NOT NULL, uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (company_id, sale_id)
+  )`;
 }
 
 function documentKey(value: unknown): string {
@@ -429,6 +441,81 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
     } catch (error) { return res.status(503).json({ error: 'No se pudo registrar el despacho y su seguimiento.' }); }
   });
 
+  app.post('/api/collections/register-delivery', adminOnly, async (req, res) => {
+    const context = tenant(req); const sql = getNeonSql(); const saleId = String(req.body?.saleId || '').trim();
+    if (!context || !sql || !saleId) return res.status(400).json({ error: 'Indica la factura que se entregó.' });
+    if (!context.connectionString || context.companyId !== FITGURT_DELIVERY_COMPANY_ID || req.get('X-Company-Id') !== context.companyId) return res.status(409).json({error:'La empresa activa cambió. Vuelve a abrir el formulario.'});
+    const dates = commercialDeliveryDates(req.body?.deliveryDate);
+    if (!dates) return res.status(400).json({error:'Indica una fecha real de entrega válida y no futura.'});
+    const proof = req.body?.deliveryProof === undefined ? null : readCollectionDeliveryProof(req.body.deliveryProof);
+    if (req.body?.deliveryProof !== undefined && !proof) return res.status(400).json({error:'Adjunta una foto JPG o PNG, o un PDF válido de hasta 5 MB, junto con la fecha de entrega.'});
+    try {
+      await ensureCollectionsSchema(sql);
+      if (proof) await ensureCollectionDeliveryProofSchema(sql);
+      const sales = await sql`SELECT id, numero_factura, cliente_nombre, cliente_apellido, cliente_rif, cliente_telefono, condicion_pago, total_usd, pagos, estado
+        FROM sales_transactions WHERE id = ${saleId} LIMIT 1`;
+      const sale = sales[0] as SaleRow | undefined;
+      if (!sale || sale.condicion_pago !== 'credito' || sale.estado === 'anulada') return res.status(404).json({ error: 'No se encontró una factura a crédito válida.' });
+      const document = documentKey(sale.cliente_rif);
+      const balance = await currentBalance(sql, sale, await useCompanyVatLedger(sql,context));
+      if (balance.balance <= 0.01) return res.status(409).json({ error: 'La factura no tiene saldo pendiente y no requiere cobranza.' });
+      const [assignment] = await sql`SELECT collector_uid FROM nexoss_client_collection_assignments WHERE client_document = ${document} LIMIT 1`;
+      const collectorUid = assignment?.collector_uid || '';
+      const {dispatchedAt,dueAt,visitDueAt}=dates;
+      const args = [randomUUID(), sale.id, sale.numero_factura, document, displayName(sale), sale.cliente_telefono || '', collectorUid, dispatchedAt.toISOString(), dueAt.toISOString(), visitDueAt.toISOString()];
+      const insert = `INSERT INTO nexoss_dispatch_followups
+        (id, sale_id, invoice_number, client_document, client_name, client_address, client_phone, collector_uid, dispatched_at, due_at, visit_due_at)
+        SELECT $1,s.id,$3,$4,$5,COALESCE((SELECT client_address FROM nexoss_customer_addresses WHERE client_document=$4), (SELECT client_address FROM nexoss_client_collection_assignments WHERE client_document=$4), ''),$6,$7,$8,$9,$10
+        FROM sales_transactions s WHERE s.id=$2 AND s.condicion_pago='credito' AND COALESCE(s.estado,'completada')<>'anulada' FOR UPDATE OF s
+        ON CONFLICT (sale_id) DO NOTHING RETURNING sale_id`;
+      const written = proof
+        ? await sql.query(`WITH delivery AS (${insert})
+          INSERT INTO nexoss_collection_delivery_proofs(company_id,sale_id,mime,content,sha256,received_by_uid)
+          SELECT $11,sale_id,$12,decode($13,'base64'),$14,$15 FROM delivery RETURNING sale_id`,
+          [...args, context.companyId, proof.mime, proof.data, proof.hash, context.uid])
+        : await sql.query(insert,args);
+      if (!written.length) return res.status(409).json({error:'La factura ya tiene un despacho registrado o dejó de estar activa. No se modificó.'});
+      return res.status(201).json({ saved: true, dispatchedAt: dispatchedAt.toISOString(), dueAt: dueAt.toISOString(), visitDueAt: visitDueAt.toISOString(), proofSaved: Boolean(proof) });
+    } catch { return res.status(503).json({ error: 'No se pudo registrar la entrega. Actualiza para comprobar su estado.' }); }
+  });
+
+  app.post('/api/collections/dispatch/:saleId/proof', adminOnly, async (req,res) => {
+    const context=tenant(req); const sql=getNeonSql();
+    if (!context?.connectionString || !sql || context.companyId!==FITGURT_DELIVERY_COMPANY_ID || req.get('X-Company-Id')!==context.companyId) return res.status(409).json({error:'La empresa activa cambió.'});
+    const proof=readCollectionDeliveryProof(req.body?.deliveryProof);
+    if (!proof) return res.status(400).json({error:'Adjunta una foto JPG o PNG, o un PDF válido de hasta 5 MB.'});
+    try {
+      await ensureCollectionsSchema(sql);
+      await ensureCollectionDeliveryProofSchema(sql);
+      const saleId=req.params.saleId;
+      const [saved]=await sql`INSERT INTO nexoss_collection_delivery_proofs(company_id,sale_id,mime,content,sha256,received_by_uid)
+        SELECT ${context.companyId},f.sale_id,${proof.mime},decode(${proof.data},'base64'),${proof.hash},${context.uid}
+        FROM nexoss_dispatch_followups f JOIN sales_transactions s ON s.id=f.sale_id
+        WHERE f.sale_id=${saleId} AND f.status<>'cancelled' AND COALESCE(s.estado,'completada')<>'anulada'
+        ON CONFLICT(company_id,sale_id) DO NOTHING RETURNING sale_id`;
+      if (saved) return res.status(201).json({saved:true});
+      const [prior]=await sql`SELECT sha256 FROM nexoss_collection_delivery_proofs WHERE company_id=${context.companyId} AND sale_id=${saleId}`;
+      if (prior?.sha256===proof.hash) return res.json({saved:true});
+      return res.status(409).json({error:'La entrega no está registrada o ya tiene otro comprobante guardado.'});
+    } catch { return res.status(503).json({error:'No se pudo guardar el recibido.'}); }
+  });
+
+  app.get('/api/collections/dispatch/:saleId/proof', adminOnly, async (req,res) => {
+    const context=tenant(req); const sql=getNeonSql();
+    res.set('Cache-Control','private, no-store');
+    if (!context?.connectionString || !sql || context.companyId!==FITGURT_DELIVERY_COMPANY_ID || req.get('X-Company-Id')!==context.companyId) return res.status(409).end();
+    try {
+      await ensureCollectionsSchema(sql);
+      await ensureCollectionDeliveryProofSchema(sql);
+      const [row]=await sql`SELECT mime, encode(content,'base64') AS content FROM nexoss_collection_delivery_proofs
+        WHERE company_id=${context.companyId} AND sale_id=${req.params.saleId}`;
+      const extension=row?.mime==='application/pdf'?'pdf':row?.mime==='image/png'?'png':row?.mime==='image/jpeg'?'jpg':null;
+      if (!extension) return res.status(404).end();
+      res.set({'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox",'Cross-Origin-Resource-Policy':'same-origin'});
+      return res.type(row.mime).attachment(`recibido-entrega.${extension}`).send(Buffer.from(row.content,'base64'));
+    } catch { return res.status(503).end(); }
+  });
+
   app.get('/api/collections/tasks', async (req, res) => {
     const context = tenant(req); const sql = getNeonSql();
     if (!context || !sql) return res.status(503).json({ error: 'Base de datos no disponible.' });
@@ -438,13 +525,19 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
         ? await sql`SELECT * FROM nexoss_dispatch_followups WHERE collector_uid = ${context.platformUserId} AND ((status IN ('open','partial')) OR visit_completed_at IS NULL) ORDER BY due_at`
         : await sql`SELECT * FROM nexoss_dispatch_followups WHERE status IN ('open','partial') OR (status = 'paid' AND visit_completed_at IS NULL) ORDER BY due_at`;
       const withVat=await useCompanyVatLedger(sql,context);
+      const proofSales = new Set<string>();
+      if (context.connectionString && context.companyId===FITGURT_DELIVERY_COMPANY_ID && ['owner','admin'].includes(context.role) && rows.length) {
+        await ensureCollectionDeliveryProofSchema(sql);
+        const ids=rows.map((row: {sale_id:string})=>row.sale_id);
+        for (const proof of await sql`SELECT sale_id FROM nexoss_collection_delivery_proofs WHERE company_id=${context.companyId} AND sale_id=ANY(${ids}::text[])`) proofSales.add(proof.sale_id);
+      }
       const tasks = [];
       for (const row of rows as SaleRow[]) {
         const saleRows = await sql`SELECT id, total_usd, round(total_bs,2)::text AS total_bs, pagos FROM sales_transactions WHERE id = ${(row as any).sale_id} LIMIT 1`;
         if (!saleRows[0]) continue;
         const balance = await currentBalance(sql, { ...(row as any), ...(saleRows[0] as any) }, withVat);
         const paymentHistory = await sql`SELECT id, amount_usd, amount_bs, exchange_rate, method, reference, paid_at, recorded_by_uid FROM nexoss_collection_payments WHERE sale_id = ${(row as any).sale_id} ORDER BY paid_at ASC`;
-        tasks.push({ ...row, ...balance, ...(vatIntakeEnabled(context)?{totalBs:saleRows[0].total_bs}:{}), payments: paymentHistory });
+        tasks.push({ ...row, ...balance, hasDeliveryProof:proofSales.has((row as any).sale_id), ...(vatIntakeEnabled(context)?{totalBs:saleRows[0].total_bs}:{}), payments: paymentHistory });
       }
       return res.json({ tasks });
     } catch (error) { console.error('[Cobranza] Error cargando tareas:', { companyId: context.companyId, uid: context.uid, role: context.role, message: error instanceof Error ? error.message : String(error) }); return res.status(503).json({ error: 'No se pudieron cargar las tareas de cobranza.' }); }
