@@ -1,3 +1,5 @@
+import { sumDailySaleRevenue } from '../domain/saleRevenue';
+import { getTodayVenezuela } from '../utils/dateUtils';
 import { companyRoleDisplay } from '../domain/companyRoleDisplay';
 import React, { useState, useMemo } from 'react';
 import {
@@ -359,13 +361,9 @@ export const Header: React.FC<{
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 
-  // Live Revenue Calculation (Today's Sales)
-  const todayStr = new Date().toISOString().split('T')[0];
-  const liveRevenue = useMemo(() => {
-    return sales
-      .filter((s) => s.fecha.startsWith(todayStr))
-      .reduce((sum, s) => sum + (Number(s.total_usd) || 0), 0);
-  }, [sales, todayStr]);
+  // Gross invoiced sales for the Caracas business day, excluding annulled invoices.
+  const todayStr = getTodayVenezuela();
+  const liveRevenue = useMemo(() => sumDailySaleRevenue(sales, todayStr), [sales, todayStr]);
 
   const handleUpdateRate = (e: React.FormEvent) => {
     e.preventDefault();
