@@ -35,6 +35,8 @@ const CashClosure = lazy(() => import('./components/cash/CashClosure').then((m) 
 const ExpensesManager = lazy(() => import('./components/expenses/ExpensesManager').then((m) => ({ default: m.ExpensesManager })));
 const BankReconciliationView = lazy(() => import('./components/banking/BankReconciliationView').then((m) => ({ default: m.BankReconciliationView })));
 import { LayawaysManager } from './components/layaways/LayawaysManager';
+import { FITGURT_SHELF_COMPANY } from './domain/fitgurtShelfPilot';
+import { FitgurtShelfVisits } from './components/shelf/FitgurtShelfVisits';
 import { CustomerOrdersManager } from './components/orders/CustomerOrdersManager';
 const AccountingManager = lazy(() => import('./components/accounting/AccountingManager').then((m) => ({ default: m.AccountingManager })));
 const ReceiptScannerModal = lazy(() => import('./components/expenses/ReceiptScannerModal').then((m) => ({ default: m.ReceiptScannerModal })));
@@ -69,6 +71,17 @@ function AppContent() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const { userRole, currentUser, isAuthLoading, products, criticalStockProducts, logoutUserAction } = useStore();
   const isCompanyAdmin = companyRole === 'owner' || companyRole === 'admin';
+  const [shelfAvailability, setShelfAvailability] = useState('');
+  const canSeeShelf = activeCompanyId === FITGURT_SHELF_COMPANY && (isCompanyAdmin || (companyRole === 'collector' && shelfAvailability === activeCompanyId));
+  useEffect(() => {
+    if (activeCompanyId !== FITGURT_SHELF_COMPANY || companyRole !== 'collector') return;
+    const ctl = new AbortController();
+    fetch('/api/shelf-visits/availability', { signal: ctl.signal, headers: {'X-Company-Id':activeCompanyId} })
+      .then(async r => r.ok ? await r.json() : null)
+      .then(v => { if(!ctl.signal.aborted) setShelfAvailability(v?.enabled === true ? activeCompanyId : ''); })
+      .catch(()=>{if(!ctl.signal.aborted)setShelfAvailability('');});
+    return () => ctl.abort();
+  }, [activeCompanyId, companyRole, currentUser?.uid]);
   const canUseLexxCollections = isCompanyAdmin && Boolean(activeCompanyId);
   const lexxMode=companyIndustry==='health'?'clinic':companyIndustry==='food_manufacturing'&&activeCompanyId===FITGURT_DELIVERY_COMPANY_ID?'fitgurt':hasMakdCreditWorkspace(activeCompanyId,companyIndustry)?'makd':'commercial';
   useEffect(()=>{setLexxChatCompany('');setLexxGmailReturn(null);},[activeCompanyId,companyRole]);
@@ -174,6 +187,7 @@ function AppContent() {
         companyName={selectedCompanyName}
         isMakdCompany={isMakdCompany}
         customerOrders={showCustomerOrders}
+        shelfVisits={canSeeShelf}
       />
 
       {/* Main Content Area */}
@@ -212,6 +226,7 @@ function AppContent() {
             {activeTab === 'conciliacion' && <BankReconciliationView key={activeCompanyId} quotaPilot={isMakdCreditCompany} canLinkQuota={isMakdCreditCompany && isCompanyAdmin} />}
             {activeTab === 'contabilidad' && (companyIndustry === 'health' ? isCompanyAdmin : userRole === 'admin') && <AccountingManager />}
             {activeTab === 'admin' && isCompanyAdmin && <CompanyAdminPanel companyId={activeCompanyId} />}
+            {activeTab === 'shelfVisits' && canSeeShelf && <FitgurtShelfVisits key={activeCompanyId} companyId={activeCompanyId} />}
             {activeTab === 'collections' && !isMakdCompany && <CollectionsPanel key={activeCompanyId} companyId={activeCompanyId} role={companyRole} />}
             {activeTab === 'firmaContable' && isCompanyAdmin && !isMakdCompany && <AccountingFirmDashboard companyId={activeCompanyId} companyName={selectedCompanyName} onOpenBilling={() => setActiveTab('pos')} onOpenAccounting={() => setActiveTab('contabilidad')} />}
             {activeTab === 'fiscal' && <FiscalFolder key={activeCompanyId} companyId={activeCompanyId} companyName={selectedCompanyName} />}

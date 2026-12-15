@@ -2,7 +2,7 @@ import type { NavigationTab } from '../components/Navbar';
 
 const key = 'nexoss_resume_workspace_v1';
 const modules = new Set<string>(['pos','clinicBilling','health','inventory','credit','layaways','reports','cash',
-  'expenses','conciliacion','contabilidad','inventoryReport','fiscal','production','admin','firmaContable','collections']);
+  'expenses','conciliacion','contabilidad','inventoryReport','fiscal','production','admin','firmaContable','collections','shelfVisits']);
 type Resume = {uid:string;companyId:string;tab:NavigationTab};
 
 export function readWorkspaceResume(uid: string): Resume | null {
@@ -27,7 +27,7 @@ export function workspaceStartTab(
   const admin=role==='owner'||role==='admin';
   const makd=companyName.toLowerCase().includes('makd');
   const manufacturing=industry==='manufacturing'||industry==='food_manufacturing';
-  if (role==='collector') return !makd && !health ? 'collections' : 'pos';
+  if (role==='collector') return !makd && !health ? (requested==='shelfVisits' ? requested : 'collections') : 'pos';
   if (health && role==='doctor') return 'health';
   if (health && role==='cashier') return requested==='pos' ? 'pos' : 'clinicBilling';
   if (role==='cashier'||browserRole==='cajera') return !health && requested==='fiscal' ? 'fiscal' : 'pos';
