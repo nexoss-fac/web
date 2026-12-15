@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
-import { registerFitgurtShelfRoutes, validateShelfReview } from './fitgurtShelfRoutes.ts';
+import { registerFitgurtShelfRoutes, validateShelfReview, normalizeShelfBranch } from './fitgurtShelfRoutes.ts';
 import type { TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
 import { FITGURT_SHELF_COMPANY } from '../../src/domain/fitgurtShelfPilot.ts';
 
@@ -46,5 +46,41 @@ test('route fails closed for anonymous, another tenant and an unassigned collect
     assert.equal((await fetch(url,{headers:{'test-role':'collector','test-company':FITGURT_SHELF_COMPANY}})).status,403);
     assert.equal(called,0);
     assert.equal((await fetch(url,{headers:{'test-role':'owner','test-company':FITGURT_SHELF_COMPANY}})).status,200);
+  }finally{server.close();}
+});
+
+test('branch identity normalizes addresses without altering the displayed address',()=>{
+  const branch=normalizeShelfBranch({contactId:'cliente-zoco',name:'  Zoco   Centro ',address:' Av.  Principal, San Félix '});
+  assert.deepEqual(branch,{contactId:'cliente-zoco',name:'Zoco Centro',address:'Av. Principal, San Félix',addressKey:'avprincipalsanfelix'});
+  assert.equal(normalizeShelfBranch({name:'Zoco',address:'Centro'}),null);
+  assert.equal(normalizeShelfBranch({contactId:'zoco',name:'Zoco',address:' '}),null);
+});
+
+test('new visit uses the selected branch and refuses an invalid or missing branch',async()=>{
+  const app=express();app.use(express.json());
+  app.use((req,_res,next)=>{
+    (req as TenantAuthenticatedRequest).tenant={companyId:FITGURT_SHELF_COMPANY,uid:'test-owner',role:'owner',industryTemplate:'food_manufacturing'};
+    next();
+  });
+  const branch='83ded9b2-86b6-4791-8efb-2515672f25ab';
+  const id='074146b6-5906-4081-a7a9-0f952d6ea38c';
+  registerFitgurtShelfRoutes(app,()=>async (parts,...args)=>{
+    const sql=parts.join('?');
+    if(sql.includes('FROM shoe_products'))return [{id:'one'},{id:'two'}];
+    if(sql.includes('INSERT INTO nexoss_shelf_home_visits')){
+      assert.match(sql,/JOIN business_contacts/);
+      assert.deepEqual(args,[id,'test-owner',branch]);return [{id}];
+    }
+    return [];
+  });
+  const server=app.listen(0,'127.0.0.1');
+  try{
+    await new Promise<void>(r=>server.once('listening',()=>r()));
+    const {port}=server.address() as {port:number};
+    const send=(body:object)=>fetch('http://127.0.0.1:'+port+'/api/shelf-visits',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    assert.equal((await send({id})).status,400);
+    assert.equal((await send({id,branchId:'invalid'})).status,400);
+    const result=await send({id,branchId:branch});
+    assert.equal(result.status,200);assert.deepEqual(await result.json(),{id});
   }finally{server.close();}
 });
