@@ -11,9 +11,11 @@ const options = {
 
 type Review = {productId:string;units:number;price:number|null;currency:string|null;backroom:string;display:string;promo:string;issue:string;action:string;followUpDate:string|null;photo:string|null};
 type Product={id:string;nombre:string};
-type VisitRow={id:string;opened_at:string;closed_at:string|null;reviews_count:number};
-type View={branch:{id:string;name:string;address:string};products:Product[];visits:VisitRow[];canAttach:boolean};
-type Visit={id:string;closed_at:string|null;reviews:Record<string,Review>;editable:boolean};
+type Branch={id:string;contact_id:string;name:string;address:string};
+type Client={id:string;nombre:string;direccion:string|null};
+type VisitRow={id:string;branch_name:string;opened_at:string;closed_at:string|null;reviews_count:number};
+type View={branches:Branch[];products:Product[];visits:VisitRow[];canAttach:boolean;canAddBranch:boolean};
+type Visit={id:string;branch_name:string;closed_at:string|null;reviews:Record<string,Review>;editable:boolean};
 const API='/api/shelf-visits';
 const css={card:'rounded-2xl border border-violet-100 bg-white p-4 shadow-sm',btn:'min-h-11 rounded-xl border border-violet-200 px-4 font-semibold text-violet-900 hover:bg-violet-50 disabled:opacity-50',primary:'min-h-11 rounded-xl bg-orange-300 px-4 font-bold text-orange-950 hover:bg-orange-400 disabled:opacity-50',field:'w-full rounded-xl border border-violet-200 bg-white p-2.5 text-base',label:'block space-y-1 font-semibold'};
 const dateFmt=new Intl.DateTimeFormat('es-VE',{dateStyle:'medium',timeStyle:'short',timeZone:'America/Caracas'});
@@ -36,7 +38,12 @@ export function FitgurtShelfVisits({companyId}:{companyId:string}){
   const [info,setInfo]=useState<View|null>(null),[visit,setVisit]=useState<Visit|null>(null),[product,setProduct]=useState<Product|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const [units,setUnits]=useState(''),[action,setAction]=useState('ninguna'),[photo,setPhoto]=useState<string|null>(null);
-  const nextId=useRef<string|null>(null);
+  const nextId=useRef<{id:string;branchId:string}|null>(null);
+  const [branchId,setBranchId]=useState(''),[adding,setAdding]=useState(false);
+  const [query,setQuery]=useState(''),[clients,setClients]=useState<Client[]>([]);
+  const [client,setClient]=useState<Client|null>(null),[branchName,setBranchName]=useState(''),[address,setAddress]=useState('');
+  const [searchError,setSearchError]=useState(''),[searching,setSearching]=useState(false);
+  const selected=info?.branches.find(b=>b.id===branchId);
   async function request(path:string, init:RequestInit={}){
     const r=await fetch(API+path,{...init,headers:{'X-Company-Id':companyId,'Content-Type':'application/json'}});
     const body=await r.json().catch(()=>({}));
@@ -45,9 +52,38 @@ export function FitgurtShelfVisits({companyId}:{companyId:string}){
   }
   async function load(){setInfo(await request(''));}
   useEffect(()=>{void load().catch(e=>setError(e.message));},[companyId]);
+  useEffect(()=>{
+    if(!adding||client||query.trim().length<2){setSearching(false);setClients([]);setSearchError('');return;}
+    const controller=new AbortController();
+    setSearching(true);setClients([]);setSearchError('');
+    const timer=setTimeout(()=>{
+      void request('/clients?q='+encodeURIComponent(query.trim()),{signal:controller.signal})
+        .then(result=>{if(!controller.signal.aborted)setClients(result.clients);})
+        .catch(e=>{if(!controller.signal.aborted)setSearchError(e.message);})
+        .finally(()=>{if(!controller.signal.aborted)setSearching(false);});
+    },250);
+    return ()=>{clearTimeout(timer);controller.abort();};
+  },[adding,client,query,companyId]);
   async function run(op:()=>Promise<void>){setError('');setNotice('');setBusy(true);try{await op();}catch(e){setError(e instanceof Error?e.message:'No se pudo completar.');}finally{setBusy(false);}}
   async function open(id:string){setVisit(await request('/'+id));setProduct(null);}
-  async function begin(){const id=nextId.current??=crypto.randomUUID();await request('',{method:'POST',body:JSON.stringify({id})});await open(id);nextId.current=null;await load();}
+  async function begin(){
+    if(!selected)return;
+    if(nextId.current?.branchId!==selected.id)nextId.current={id:crypto.randomUUID(),branchId:selected.id};
+    const draft=nextId.current;
+    await request('',{method:'POST',body:JSON.stringify(draft)});await open(draft.id);nextId.current=null;await load();
+  }
+  function addBranch(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();if(!client||busy)return;
+    void run(async()=>{
+      const saved=await request('/branches',{method:'POST',body:JSON.stringify({contactId:client.id,name:branchName,address})});
+      await load();setBranchId(saved.id);setAdding(false);setClient(null);setQuery('');setBranchName('');setAddress('');
+      setNotice('Sucursal seleccionada. Ya puedes abrir la visita.');
+    });
+  }
+  function selectPhoto(input:HTMLInputElement){
+    const file=input.files?.[0];input.value='';
+    if(file)void run(async()=>setPhoto(await sizedPhoto(file)));
+  }
   function edit(p:Product){const old=visit?.reviews[p.id];setProduct(p);setUnits(old?String(old.units):'');setAction(old?.action||'ninguna');setPhoto(old?.photo||null);}
   const old=product&&visit?.reviews[product.id];const done=Object.keys(visit?.reviews||{}).length;
   const readonly=Boolean(visit?.closed_at||!visit?.editable);
@@ -63,14 +99,32 @@ export function FitgurtShelfVisits({companyId}:{companyId:string}){
     return <select name={field} className={css.field} defaultValue={initial}>{options[field].map(([k,v])=><option key={k} value={k}>{v}</option>)}</select>;
   };
   return <div className="mx-auto max-w-3xl space-y-4">
-    <header className="rounded-2xl bg-violet-950 p-5 text-white"><p className="font-semibold text-violet-200">FITGURT · PILOTO</p><h1 className="text-3xl font-black">Visitas de anaquel</h1><p className="mt-2">Registra hallazgos y próximas acciones. No mueve inventario ni registra ventas o cobros.</p></header>
+    <header className="rounded-2xl bg-violet-950 p-5 text-white"><p className="font-semibold text-violet-200">FITGURT</p><h1 className="text-3xl font-black">Visitas de anaquel</h1><p className="mt-2">Registra hallazgos y próximas acciones. No mueve inventario ni registra ventas o cobros.</p></header>
     {error&&<p role="alert" className="rounded-xl bg-red-50 p-3 font-semibold text-red-800">{error}</p>}
     {notice&&<p role="status" className="rounded-xl bg-green-50 p-3 font-semibold text-green-800">{notice}</p>}
-    {!info&&!error&&<p aria-live="polite">Cargando la sucursal…</p>}
-    {info&&!visit&&<><section className={css.card}><h2 className="text-xl font-bold">{info.branch.name}</h2><p className="my-2">{info.branch.address} · {info.products.length} presentaciones</p><button disabled={busy} className={css.primary} onClick={()=>void run(begin)}>Abrir nueva visita</button></section>
+    {!info&&!error&&<p aria-live="polite">Cargando sucursales…</p>}
+    {info&&!visit&&<><section className={css.card+' space-y-3'}><h2 className="text-xl font-bold">Nueva visita</h2>
+      <label className={css.label}>Supermercado o sucursal<select className={css.field} value={branchId} disabled={busy||adding} onChange={e=>setBranchId(e.target.value)}>
+        <option value="">Elige una sucursal</option>{info.branches.map(b=><option key={b.id} value={b.id}>{b.name} · {b.address}</option>)}
+      </select></label>
+      {selected&&!adding&&<p>{selected.address} · {info.products.length} presentaciones</p>}
+      {!adding&&<div className="flex flex-wrap gap-2"><button disabled={busy||!selected} className={css.primary} onClick={()=>void run(begin)}>Abrir nueva visita</button>
+        {info.canAddBranch&&<button disabled={busy} className={css.btn} onClick={()=>setAdding(true)}>Agregar sucursal</button>}</div>}
+      {adding&&<form onSubmit={addBranch} className="space-y-3">
+        {!client?<><label className={css.label}>Busca al cliente de Fitgurt<input className={css.field} value={query} onChange={e=>setQuery(e.target.value)} maxLength={100} placeholder="Ej.: Market VIP"/></label>
+          {searchError&&<p role="alert">{searchError}</p>}{searching&&<p role="status">Buscando clientes…</p>}
+          {!searching&&!searchError&&query.trim().length>=2&&!clients.length&&<p>No encontramos ese cliente. Si es nuevo, regístralo primero en Clientes.</p>}
+          {clients.map(c=><button key={c.id} type="button" className={css.btn+' block w-full text-left'} onClick={()=>{setClient(c);setBranchName(c.nombre.slice(0,120));setAddress((c.direccion||'').slice(0,240));}}>{c.nombre}{c.direccion?' · '+c.direccion:''}</button>)}</>:
+          <><p>Cliente: <strong>{client.nombre}</strong> <button type="button" disabled={busy} className={css.btn} onClick={()=>setClient(null)}>Cambiar cliente</button></p>
+          <label className={css.label}>Nombre de la sucursal<input className={css.field} value={branchName} onChange={e=>setBranchName(e.target.value)} maxLength={120} required disabled={busy}/></label>
+          <label className={css.label}>Dirección<input className={css.field} value={address} onChange={e=>setAddress(e.target.value)} maxLength={240} required disabled={busy}/></label></>}
+        <div className="flex flex-wrap gap-2"><button type="submit" className={css.primary} disabled={!client||busy}>Guardar sucursal</button>
+          <button type="button" disabled={busy} className={css.btn} onClick={()=>{setAdding(false);setClient(null);setQuery('');}}>Cancelar</button></div>
+      </form>}
+    </section>
       <section className={css.card}><h2 className="mb-3 text-xl font-bold">Historial de visitas</h2>{!info.visits.length&&<p>No hay visitas registradas.</p>}
-      {info.visits.map(v=><button key={v.id} disabled={busy} className={css.btn+' mb-2 w-full text-left'} onClick={()=>void run(()=>open(v.id))}>{dateFmt.format(new Date(v.opened_at))} · {v.closed_at?'Cerrada':'Borrador'} · {v.reviews_count}/{info.products.length}</button>)}</section></>}
-    {info&&visit&&!product&&<section className={css.card+' space-y-3'}><button className={css.btn} onClick={()=>setVisit(null)}>Volver al historial</button><h2 className="text-xl font-bold">{info.branch.name}</h2>
+      {info.visits.map(v=><button key={v.id} disabled={busy} className={css.btn+' mb-2 w-full text-left'} onClick={()=>void run(()=>open(v.id))}>{v.branch_name} · {dateFmt.format(new Date(v.opened_at))} · {v.closed_at?'Cerrada':'Borrador'} · {v.reviews_count}/{info.products.length}</button>)}</section></>}
+    {info&&visit&&!product&&<section className={css.card+' space-y-3'}><button className={css.btn} onClick={()=>setVisit(null)}>Volver al historial</button><h2 className="text-xl font-bold">{visit.branch_name}</h2>
       <p>{visit.closed_at?'Visita cerrada':done+' de '+info.products.length+' revisados'}</p>
       <progress className="w-full accent-violet-700" value={done} max={info.products.length} aria-label="Productos revisados"/>
       {info.products.map(p=><button key={p.id} className={css.btn+' block w-full text-left'} disabled={busy} onClick={()=>edit(p)}>{p.nombre} · {visit.reviews[p.id]?'Revisado':'Por revisar'}{visit.reviews[p.id]?.action&&visit.reviews[p.id].action!=='ninguna'?' · Con seguimiento':''}</button>)}
@@ -86,7 +140,12 @@ export function FitgurtShelfVisits({companyId}:{companyId:string}){
         <label className={css.label}>Incidencia{pick('issue',old?.issue||'ninguna')}</label>
         <label className={css.label}>Próximo paso<select className={css.field} value={action} onChange={e=>setAction(e.target.value)}>{options.action.map(([k,v])=><option value={k} key={k}>{v}</option>)}</select></label>
         {action!=='ninguna'&&<label className={css.label}>Fecha de seguimiento<input name="followUpDate" type="date" className={css.field} defaultValue={old?.followUpDate||''} required/></label>}
-        {info.canAttach&&!readonly&&<label className={css.label}>Evidencia fotográfica<input type="file" accept="image/*" capture="environment" className={css.field} onChange={e=>{const file=e.currentTarget.files?.[0];if(file)void run(async()=>setPhoto(await sizedPhoto(file)));}}/></label>}
+        {info.canAttach&&!readonly&&<div className="space-y-1"><p className="font-semibold">Evidencia fotográfica</p>
+          <div className="flex flex-wrap gap-2">{([['Tomar foto','environment'],['Elegir archivo',undefined]] as const).map(([label,capture])=>
+            <label key={label} className={css.btn+' relative inline-flex cursor-pointer items-center focus-within:ring-2 focus-within:ring-violet-700'}>
+              {label}<input aria-label={label} type="file" accept="image/*" capture={capture} className="absolute inset-0 h-full w-full cursor-pointer opacity-0" onChange={e=>selectPhoto(e.currentTarget)}/>
+            </label>)}</div><p className="text-sm text-slate-600">Puedes usar una imagen de tu galería o de tus archivos.</p>
+        </div>}
         {photo&&<><img src={photo} className="max-h-56 rounded-xl" alt="Foto guardada de anaquel"/>{!readonly&&<button type="button" className={css.btn} onClick={()=>setPhoto(null)}>Quitar foto</button>}</>}
         {!readonly&&<button type="submit" className={css.primary}>Guardar revisión</button>}
       </fieldset></form></section>}
