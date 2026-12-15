@@ -27,6 +27,7 @@ import { registerSalesRoutes } from './server/routes/salesRoutes.ts';
 import { registerPublicStorefrontRoutes } from './server/routes/publicStorefrontRoutes.ts';
 import { registerCollectionsRoutes } from './server/routes/collectionsRoutes.ts';
 import { registerCustomerOrderRoutes } from './server/routes/customerOrderRoutes.ts';
+import { registerFitgurtShelfRoutes } from './server/routes/fitgurtShelfRoutes.ts';
 import { registerPurchaseInvoiceRoutes } from './server/routes/purchaseInvoiceRoutes.ts';
 import { registerAccountingFirmRoutes } from './server/routes/accountingFirmRoutes.ts';
 import { registerSharedContactsRoutes } from './server/routes/sharedContactsRoutes.ts';
@@ -2676,6 +2677,7 @@ async function startServer() {
   });
 
   registerCustomerOrderRoutes(app, { getNeonSql, adminOnly });
+  registerFitgurtShelfRoutes(app, getNeonSql);
 
   registerCollectionsRoutes(app, {
     getNeonSql,

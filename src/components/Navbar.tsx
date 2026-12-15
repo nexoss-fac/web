@@ -40,7 +40,7 @@ import { MakdLogo } from './common/MakdLogo';
 import { UserWindowModal } from './common/UserWindowModal';
 import { CompanyProfileId, CompanyProfileSelector } from './companies/CompanyProfileSelector';
 
-export type NavigationTab = 'pos' | 'clinicBilling' | 'health' | 'inventory' | 'credit' | 'layaways' | 'reports' | 'cash' | 'expenses' | 'conciliacion' | 'contabilidad' | 'inventoryReport' | 'fiscal' | 'production' | 'admin' | 'firmaContable' | 'collections';
+export type NavigationTab = 'pos' | 'clinicBilling' | 'health' | 'inventory' | 'credit' | 'layaways' | 'reports' | 'cash' | 'expenses' | 'conciliacion' | 'contabilidad' | 'inventoryReport' | 'fiscal' | 'production' | 'admin' | 'firmaContable' | 'collections' | 'shelfVisits';
 
 interface NavbarProps {
   activeTab: NavigationTab;
@@ -61,7 +61,8 @@ export const Sidebar: React.FC<{
   companyName?: string;
   isMakdCompany?: boolean;
   customerOrders?: boolean;
-}> = ({ activeTab, setActiveTab, mobileOpen, setMobileOpen, isCompanyAdmin = false, isHealthIndustry = false, companyRole = '', isManufacturingIndustry = false, companyName = '', isMakdCompany = false, customerOrders = false }) => {
+  shelfVisits?: boolean;
+}> = ({ activeTab, setActiveTab, mobileOpen, setMobileOpen, isCompanyAdmin = false, isHealthIndustry = false, companyRole = '', isManufacturingIndustry = false, companyName = '', isMakdCompany = false, customerOrders = false, shelfVisits = false }) => {
   const { criticalStockProducts, userRole, layaways, logoutSession } = useStore();
   const roleDisplay = companyRoleDisplay(companyRole);
   const activeLayawaysCount = layaways ? layaways.filter((l) => l.estado === 'activo').length : 0;
@@ -75,6 +76,7 @@ export const Sidebar: React.FC<{
         ...(!isHealthIndustry && isCompanyAdmin ? [{id:'credit' as const,label:'Crédito',icon:BookmarkCheck,count:null}] : []),
         ...(!isMakdCompany ? [{ id: 'layaways' as const, label: customerOrders || companyName.toLowerCase().includes('macizo') ? 'Pedidos' : 'Apartados', icon: BookmarkCheck, count: activeLayawaysCount || null }] : []),
         ...(!isMakdCompany ? [{ id: 'collections' as const, label: 'Cobranza y anaqueles', icon: ClipboardList, count: null }] : []),
+        ...(shelfVisits ? [{ id:'shelfVisits' as const,label:'Visitas de anaquel',icon:ClipboardList,count:null }] : []),
         { id: 'cash' as const, label: 'Caja & Arqueo', icon: Wallet, count: null },
       ],
     },
@@ -109,7 +111,7 @@ export const Sidebar: React.FC<{
     ] },
   ];
   const visibleNavGroups = companyRole === 'collector' && !isMakdCompany
-    ? [{ id: 'collections', label: 'Cobranza', icon: ClipboardList, items: [{ id: 'collections' as const, label: 'Mis cobranzas', subtitle: 'Clientes asignados', icon: ClipboardList, count: null }] }]
+    ? [{ id: 'collections', label: 'Cobranza', icon: ClipboardList, items: [{ id: 'collections' as const, label: 'Mis cobranzas', subtitle: 'Clientes asignados', icon: ClipboardList, count: null }, ...(shelfVisits ? [{ id:'shelfVisits' as const,label:'Visitas de anaquel',icon:ClipboardList,count:null }] : [])] }]
     : isHealthIndustry && companyRole === 'doctor'
     ? healthNavGroups.slice(0, 1)
     : isHealthIndustry && companyRole === 'cashier'

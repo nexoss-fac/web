@@ -178,6 +178,7 @@ function checkTenantPermissions(
   let roleAllowed = isRoleAllowed(role, { method, route, readOnly, contactType });
   if (role === 'collector') {
     const p = collectorPermissions || DEFAULT_COLLECTOR_PERMISSIONS;
+    if (/^\/shelf-visits(?:\/|$)/.test(route)) roleAllowed = Boolean(p?.visitExecute && p?.shelfReview);
     if (route === '/collections/tasks') roleAllowed = Boolean(p?.collectionsPayments);
     if (route === '/collections/assignments') roleAllowed = Boolean(p?.collectionsPayments || p?.visitSchedule || p?.visitExecute || p?.shelfReview || p?.shelfPhotos || p?.shelfArrange);
     if (route === '/collections/visits') roleAllowed = Boolean(p?.visitSchedule || p?.visitExecute || p?.shelfReview || p?.shelfPhotos || p?.shelfArrange);
