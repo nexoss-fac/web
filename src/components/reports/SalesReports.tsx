@@ -51,6 +51,7 @@ import { Sale, ReportPeriod } from '../../types';
 import { ReceiptModal } from '../common/ReceiptModal';
 import { DailySalesChart } from './DailySalesChart';
 import { GoogleSheetsSyncModal } from '../common/GoogleSheetsSyncModal';
+import { countsTowardsSaleRevenue } from '../../domain/saleRevenue';
 import { getTodayVenezuela, getYesterdayVenezuela, getSaleDateKey } from '../../utils/dateUtils';
 
 export const SalesReports: React.FC = () => {
@@ -238,7 +239,7 @@ export const SalesReports: React.FC = () => {
   }, [sales, weeklyRangeType, weeklyCurrency, exchangeRate]);
 
   // Filter sales by selected period
-  const filteredSales = useMemo(() => {
+  const periodSales = useMemo(() => {
     const now = new Date();
     const todayStr = getTodayVenezuela();
     const yestStr = getYesterdayVenezuela();
@@ -286,6 +287,8 @@ export const SalesReports: React.FC = () => {
       return true;
     });
   }, [sales, period, customStartDate, customEndDate]);
+
+  const filteredSales = useMemo(() => periodSales.filter(countsTowardsSaleRevenue), [periodSales]);
 
   // Aggregate Metrics
   const totalRevenueUsd = useMemo(() => {
@@ -368,17 +371,17 @@ export const SalesReports: React.FC = () => {
 
   const displayedSales = useMemo(() => {
     if (paymentTypeFilter === 'cashea') {
-      return filteredSales.filter((s) =>
+      return periodSales.filter((s) =>
         s.pagos.some((p) => (p.cuenta || '').toLowerCase().includes('cashea'))
       );
     }
     if (paymentTypeFilter === 'direct') {
-      return filteredSales.filter(
+      return periodSales.filter(
         (s) => !s.pagos.some((p) => (p.cuenta || '').toLowerCase().includes('cashea'))
       );
     }
-    return filteredSales;
-  }, [filteredSales, paymentTypeFilter]);
+    return periodSales;
+  }, [periodSales, paymentTypeFilter]);
 
   // Breakdown by Size (Curva de Tallas)
   const sizeDistribution = useMemo(() => {
@@ -453,8 +456,9 @@ export const SalesReports: React.FC = () => {
     const wb = XLSX.utils.book_new();
 
     // Sheet 1: Sales Detail
-    const salesData = filteredSales.map((s) => ({
+    const salesData = periodSales.map((s) => ({
       Factura: s.numero_factura,
+      Estado: s.estado === 'anulada' ? 'ANULADA (fuera del total)' : (s.estado || 'completada'),
       Fecha: new Date(s.fecha).toLocaleString('es-VE'),
       Cliente: `${s.cliente_nombre} ${s.cliente_apellido || ''}`,
       RIF: s.cliente_rif || 'N/A',
@@ -510,7 +514,7 @@ export const SalesReports: React.FC = () => {
     if (!w) { alert('Permite las ventanas emergentes para generar el PDF.'); return; }
     const escPdf = (value: unknown) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     const moneyPdf = (value: unknown) => Number(value || 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    const salesRows = filteredSales.map(s => `<tr><td>${escPdf(s.numero_factura)}</td><td>${escPdf(new Date(s.fecha).toLocaleDateString('es-VE'))}</td><td>${escPdf(`${s.cliente_nombre || ''} ${s.cliente_apellido || ''}`.trim() || 'Consumidor final')}</td><td>${escPdf(s.cliente_rif || 'N/A')}</td><td class="num">${s.items.reduce((acc, it) => acc + Number(it.cantidad || 0), 0)}</td><td class="num">${moneyPdf(s.subtotal_usd)}</td><td class="num">${moneyPdf(s.iva_monto_usd)}</td><td class="num">${moneyPdf(s.total_usd)}</td><td class="num">${moneyPdf(s.total_bs)}</td><td>${escPdf((s.pagos || []).map(p => `${salePaymentLabel(p)}: ${p.monto} ${p.moneda}`).join(' · '))}</td></tr>`).join('');
+    const salesRows = periodSales.map(s => `<tr><td>${escPdf(s.numero_factura)}${s.estado === 'anulada' ? '<br>ANULADA (fuera del total)' : ''}</td><td>${escPdf(new Date(s.fecha).toLocaleDateString('es-VE'))}</td><td>${escPdf(`${s.cliente_nombre || ''} ${s.cliente_apellido || ''}`.trim() || 'Consumidor final')}</td><td>${escPdf(s.cliente_rif || 'N/A')}</td><td class="num">${s.items.reduce((acc, it) => acc + Number(it.cantidad || 0), 0)}</td><td class="num">${moneyPdf(s.subtotal_usd)}</td><td class="num">${moneyPdf(s.iva_monto_usd)}</td><td class="num">${moneyPdf(s.total_usd)}</td><td class="num">${moneyPdf(s.total_bs)}</td><td>${escPdf((s.pagos || []).map(p => `${salePaymentLabel(p)}: ${p.monto} ${p.moneda}`).join(' · '))}</td></tr>`).join('');
     w.document.write(`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Libro de Ventas NEXOSS</title><style>@page{size:A4 landscape;margin:10mm}*{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#111;font-size:9px}.letterhead{display:flex;align-items:center;gap:15px;border-bottom:3px solid #111;padding-bottom:9px;margin-bottom:12px}.letterhead img{width:100px;height:68px;object-fit:contain}.brand h1{font-size:18px;margin:0 0 3px}.brand p{margin:2px 0}.title{text-align:center;font-size:15px;font-weight:800;margin:10px 0 3px;text-transform:uppercase}.subtitle{text-align:center;margin:0 0 12px;color:#444}.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0}.kpi{border:1px solid #555;padding:8px}.kpi b{display:block;margin-bottom:4px}.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}table{width:100%;border-collapse:collapse}th,td{border:1px solid #555;padding:4px;vertical-align:top}th{background:#e9edf3;text-align:left;font-size:8px}.foot{border-top:1px solid #777;margin-top:12px;padding-top:6px;display:flex;justify-content:space-between;font-size:8px}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}</style></head><body><header class="letterhead"><img src="${window.location.origin}/logo-nexoss.svg" alt="Logo NEXOSS"><div class="brand"><h1>NEXOSS</h1><p><b>EMPRESA DE DEMOSTRACIÓN</b></p><p>Libro de Ventas · Reporte administrativo</p><p>Fecha de emisión: ${escPdf(new Date().toLocaleString('es-VE'))}</p></div></header><h2 class="title">Libro de Ventas</h2><p class="subtitle">Período: ${escPdf(period.replace(/_/g, ' ').toUpperCase())}${period === 'personalizado' ? ` · ${escPdf(customStartDate || 'inicio')} al ${escPdf(customEndDate || 'actual')}` : ''}</p><section class="kpis"><div class="kpi"><b>Ventas totales USD</b>$${moneyPdf(totalRevenueUsd)}</div><div class="kpi"><b>Ventas totales Bs</b>${moneyPdf(totalRevenueBs)} Bs</div><div class="kpi"><b>Ganancia neta USD</b>$${moneyPdf(netProfitUsd)}</div><div class="kpi"><b>Operaciones registradas</b>${filteredSales.length}</div></section><table><thead><tr><th>Factura</th><th>Fecha</th><th>Cliente</th><th>RIF</th><th class="num">Pares</th><th class="num">Subtotal USD</th><th class="num">IVA USD</th><th class="num">Total USD</th><th class="num">Total Bs</th><th>Método(s) de pago</th></tr></thead><tbody>${salesRows || '<tr><td colspan="10">No hay ventas para el período seleccionado.</td></tr>'}</tbody><tfoot><tr><th colspan="4">TOTALES DEL REPORTE</th><th class="num">${totalPairsSold}</th><th class="num">—</th><th class="num">—</th><th class="num">$${moneyPdf(totalRevenueUsd)}</th><th class="num">${moneyPdf(totalRevenueBs)} Bs</th><th></th></tr></tfoot></table><footer class="foot"><span>NEXOSS · EMPRESA DE DEMOSTRACIÓN</span><span>Reporte generado desde el sistema administrativo</span></footer><script>window.onload=()=>setTimeout(()=>window.print(),350)</script></body></html>`);
     w.document.close();
   };
@@ -1567,7 +1571,7 @@ export const SalesReports: React.FC = () => {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Todas ({filteredSales.length})
+              Todas ({periodSales.length})
             </button>
             <button
               onClick={() => setPaymentTypeFilter('cashea')}
@@ -1595,7 +1599,7 @@ export const SalesReports: React.FC = () => {
           </div>
 
           <span className="text-xs text-slate-500">
-            Total recaudado: <span className="font-bold text-indigo-600 font-mono">${totalRevenueUsd.toFixed(2)}</span>
+            Total facturado válido: <span className="font-bold text-indigo-600 font-mono">${totalRevenueUsd.toFixed(2)}</span>
           </span>
         </div>
 
