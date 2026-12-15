@@ -145,6 +145,23 @@ function AppContent() {
     if (activeTab === 'health' && companyIndustry === 'health' && !isClinicStaff) setActiveTabState('pos');
   }, [userRole, companyRole, isCompanyAdmin, isClinicStaff, canUseClinicBilling, isManufacturingIndustry, companyIndustry, activeTab, isMakdCompany]);
   const uid = currentUser?.uid || '';
+  const [lexxVisibility, setLexxVisibility] = useState<{uid:string;hidden:boolean}|null>(null);
+  const lexxPreferenceKey = 'nexoss:lexx-launcher:hidden:' + uid;
+  const lexxHidden = lexxVisibility?.uid === uid ? lexxVisibility.hidden : (() => {
+    if (!uid) return false;
+    try { return localStorage.getItem(lexxPreferenceKey) === '1'; } catch { return false; }
+  })();
+  const canSeeLexx = companyIndustry !== 'health' || isCompanyAdmin;
+  function setLexxHidden(hidden:boolean) {
+    setIsAleMenuOpen(false);
+    setLexxVisibility({uid,hidden});
+    if (uid) {
+      try {
+        if (hidden) localStorage.setItem(lexxPreferenceKey, '1');
+        else localStorage.removeItem(lexxPreferenceKey);
+      } catch { /* Keep the preference for this session when storage is unavailable. */ }
+    }
+  }
   const setActiveTab = (tab: NavigationTab) => {
     const allowed = workspaceStartTab(companyIndustry, companyRole, selectedCompanyName, userRole, tab);
     setActiveTabState(tab);
@@ -188,6 +205,7 @@ function AppContent() {
         isMakdCompany={isMakdCompany}
         customerOrders={showCustomerOrders}
         shelfVisits={canSeeShelf}
+        onShowLexx={canSeeLexx && lexxHidden ? () => setLexxHidden(false) : undefined}
       />
 
       {/* Main Content Area */}
@@ -236,7 +254,7 @@ function AppContent() {
         </main>
 
         {/* Lexx · centro de herramientas inteligentes */}
-        {!(companyIndustry === 'health' && !isCompanyAdmin) && <div className="pointer-events-none fixed inset-x-0 bottom-24 z-[80] flex min-w-0 flex-col items-end gap-3 pl-[calc(1rem+env(safe-area-inset-left,0px))] pr-[calc(1rem+env(safe-area-inset-right,0px))] lg:inset-x-auto lg:right-5 lg:bottom-7 lg:w-[21rem] lg:p-0">
+        {canSeeLexx && !lexxHidden && <div className="pointer-events-none fixed inset-x-0 bottom-24 z-[80] flex min-w-0 flex-col items-end gap-3 pl-[calc(1rem+env(safe-area-inset-left,0px))] pr-[calc(1rem+env(safe-area-inset-right,0px))] lg:inset-x-auto lg:right-5 lg:bottom-7 lg:w-[21rem] lg:p-0">
           {isAleMenuOpen && <section role="menu" aria-label="Herramientas de Lexx" className="pointer-events-auto w-full max-w-[21rem] rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl shadow-slate-900/20">
             <div className="flex items-center justify-between px-1 pb-2">
               <div>
@@ -268,6 +286,18 @@ function AppContent() {
               </button>
             </div>
           </section>}
+          <div className="flex items-start gap-1">
+          <button
+            type="button"
+            onClick={() => setLexxHidden(true)}
+            aria-label="Ocultar Lexx"
+            title="Ocultar Lexx. Puedes volver a mostrarlo desde el menú."
+            className="pointer-events-auto grid h-11 w-11 place-items-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
+          >
+            <span className="grid h-7 w-7 place-items-center rounded-full border border-slate-300 bg-white text-slate-700 shadow hover:bg-slate-100">
+              <X aria-hidden="true" className="h-4 w-4" />
+            </span>
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -284,6 +314,7 @@ function AppContent() {
             <span className="relative text-[10px] font-extrabold tracking-[0.18em] text-slate-700 drop-shadow-sm">Lexx</span>
             {!isAleMenuOpen && <span className="absolute top-0 right-0 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-white" />}
           </button>
+          </div>
         </div>}
         {canUseLexxCollections&&lexxChatCompany===activeCompanyId&&<Suspense fallback={null}><LexxCollectionsDialog key={activeCompanyId} companyId={activeCompanyId} companyName={selectedCompanyName} mode={lexxMode} gmailCallback={lexxGmailReturn?.companyId===activeCompanyId?lexxGmailReturn.callback:null} onOpenLedger={(cashea)=>{setLexxChatCompany('');setActiveTab(cashea?'conciliacion':lexxMode==='clinic'?'clinicBilling':lexxMode==='fitgurt'?'collections':'credit');}} onClose={()=>{setLexxChatCompany('');setLexxGmailReturn(null);}}/></Suspense>}
         {!(companyIndustry === 'health' && !isCompanyAdmin) && <AleInventoryAssistant

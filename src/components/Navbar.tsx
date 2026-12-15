@@ -33,7 +33,8 @@ import {
   ChevronRight,
   HeartPulse,
   Factory,
-  Building2
+  Building2,
+  Bot
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { MakdLogo } from './common/MakdLogo';
@@ -62,7 +63,8 @@ export const Sidebar: React.FC<{
   isMakdCompany?: boolean;
   customerOrders?: boolean;
   shelfVisits?: boolean;
-}> = ({ activeTab, setActiveTab, mobileOpen, setMobileOpen, isCompanyAdmin = false, isHealthIndustry = false, companyRole = '', isManufacturingIndustry = false, companyName = '', isMakdCompany = false, customerOrders = false, shelfVisits = false }) => {
+  onShowLexx?: () => void;
+}> = ({ activeTab, setActiveTab, mobileOpen, setMobileOpen, isCompanyAdmin = false, isHealthIndustry = false, companyRole = '', isManufacturingIndustry = false, companyName = '', isMakdCompany = false, customerOrders = false, shelfVisits = false, onShowLexx }) => {
   const { criticalStockProducts, userRole, layaways, logoutSession } = useStore();
   const roleDisplay = companyRoleDisplay(companyRole);
   const activeLayawaysCount = layaways ? layaways.filter((l) => l.estado === 'activo').length : 0;
@@ -173,6 +175,13 @@ export const Sidebar: React.FC<{
           <div className="px-2 pb-2 text-[10px] uppercase font-bold tracking-wider text-slate-500">
             Navegación Principal
           </div>
+          {onShowLexx && (
+            <button type="button" onClick={() => { onShowLexx(); setMobileOpen(false); }}
+              className="mb-2 flex min-h-11 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-sm font-semibold text-cyan-200 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400">
+              <Bot className="h-4 w-4 shrink-0" aria-hidden="true" />
+              Mostrar Lexx
+            </button>
+          )}
           {visibleNavGroups.map((group) => {
             const GroupIcon = group.icon;
             const isExpanded = expandedGroup === group.id;
