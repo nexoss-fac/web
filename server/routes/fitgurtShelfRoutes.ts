@@ -35,11 +35,14 @@ async function schema(sql: Sql) {
   await sql`CREATE TABLE IF NOT EXISTS nexoss_shelf_home_visits (
     id uuid PRIMARY KEY, actor_uid text NOT NULL, branch_id text NOT NULL,
     reviews jsonb NOT NULL DEFAULT '{}'::jsonb, opened_at timestamptz NOT NULL DEFAULT now(),
-    closed_at timestamptz, updated_at timestamptz NOT NULL DEFAULT now()
+    closed_at timestamptz, discarded_at timestamptz, updated_at timestamptz NOT NULL DEFAULT now()
   )`;
   await sql`DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='nexoss_shelf_home_visits'::regclass AND conname='nexoss_shelf_home_visits_branch_id_check')
     THEN ALTER TABLE nexoss_shelf_home_visits DROP CONSTRAINT IF EXISTS nexoss_shelf_home_visits_branch_id_check;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='nexoss_shelf_home_visits'::regclass AND attname='discarded_at' AND NOT attisdropped)
+    THEN ALTER TABLE nexoss_shelf_home_visits ADD COLUMN IF NOT EXISTS discarded_at timestamptz;
     END IF;
   END $$`;
   await sql`CREATE TABLE IF NOT EXISTS nexoss_shelf_branches (
@@ -88,7 +91,7 @@ export function registerFitgurtShelfRoutes(app: Express, getSql: () => Sql | nul
       const visits=await c.sql`SELECT v.id,v.branch_id,b.name AS branch_name,v.opened_at,v.closed_at,counts.reviews_count
          FROM nexoss_shelf_home_visits v JOIN nexoss_shelf_branches b ON v.branch_id=b.id
          CROSS JOIN LATERAL (SELECT count(*)::int AS reviews_count FROM jsonb_object_keys(v.reviews)) counts
-         WHERE (${c.admin} OR v.actor_uid=${c.t.uid}) ORDER BY v.opened_at DESC LIMIT 50`;
+         WHERE v.discarded_at IS NULL AND (${c.admin} OR v.actor_uid=${c.t.uid}) ORDER BY v.opened_at DESC LIMIT 50`;
       return res.json({branches, products, visits, canAttach:c.photos, canAddBranch:c.admin});
     } catch {return res.status(503).json({error:'No se pudieron cargar las visitas.'});}
   });
@@ -127,7 +130,7 @@ export function registerFitgurtShelfRoutes(app: Express, getSql: () => Sql | nul
         SELECT ${id},${c.t.uid},b.id FROM nexoss_shelf_branches b
         JOIN business_contacts bc ON bc.id=b.contact_id AND bc.tipo='cliente' WHERE b.id=${branchId}
         ON CONFLICT (id) DO UPDATE SET id=EXCLUDED.id WHERE nexoss_shelf_home_visits.actor_uid=EXCLUDED.actor_uid
-          AND nexoss_shelf_home_visits.branch_id=EXCLUDED.branch_id RETURNING id`;
+          AND nexoss_shelf_home_visits.branch_id=EXCLUDED.branch_id AND nexoss_shelf_home_visits.discarded_at IS NULL RETURNING id`;
       if(!own.length)return res.status(404).json({error:'Visita o sucursal no disponible.'});
       return res.json({id});
     } catch {return res.status(503).json({error:'No se pudo abrir la visita. Puedes reintentar.'});}
@@ -137,9 +140,9 @@ export function registerFitgurtShelfRoutes(app: Express, getSql: () => Sql | nul
     if(!uuid.test(req.params.id))return res.status(404).json({error:'Visita no disponible.'});
     try {
       await schema(c.sql);
-      const rows=await c.sql`SELECT v.id,v.closed_at,v.reviews,b.name AS branch_name,(v.actor_uid=${c.t.uid}) AS editable
+      const rows=await c.sql`SELECT v.id,v.opened_at,v.closed_at,v.reviews,b.name AS branch_name,(v.actor_uid=${c.t.uid}) AS editable
         FROM nexoss_shelf_home_visits v JOIN nexoss_shelf_branches b ON v.branch_id=b.id
-        WHERE v.id=${req.params.id} AND (${c.admin} OR v.actor_uid=${c.t.uid})`;
+        WHERE v.id=${req.params.id} AND v.discarded_at IS NULL AND (${c.admin} OR v.actor_uid=${c.t.uid})`;
       if(!rows.length)return res.status(404).json({error:'Visita no disponible.'});
       if(!c.photos) for(const review of Object.values(rows[0].reviews) as any[]) delete review.photo;
       return res.json(rows[0]);
@@ -149,20 +152,33 @@ export function registerFitgurtShelfRoutes(app: Express, getSql: () => Sql | nul
     const c=access(req,res); if(!c)return;
     const review=validateShelfReview(req.body,c.photos); if(!review||!uuid.test(req.params.id))return res.status(400).json({error:'Revisa los datos del producto, seguimiento y foto.'});
     try{
+      await schema(c.sql);
       const rows=await c.sql`UPDATE nexoss_shelf_home_visits
          SET reviews=jsonb_set(reviews,ARRAY[${review.productId}::text],CASE WHEN ${c.photos} THEN ${JSON.stringify(review)}::jsonb
            ELSE ${JSON.stringify(review)}::jsonb || jsonb_build_object('photo', reviews -> ${review.productId}::text -> 'photo')
            END,true),updated_at=now()
-         WHERE id=${req.params.id} AND actor_uid=${c.t.uid} AND closed_at IS NULL RETURNING id`;
+         WHERE id=${req.params.id} AND actor_uid=${c.t.uid} AND closed_at IS NULL AND discarded_at IS NULL RETURNING id`;
       return rows.length?res.json({ok:true}):res.status(409).json({error:'La visita está cerrada o no te pertenece.'});
     }catch{return res.status(503).json({error:'No se pudo guardar la revisión.'});}
+  });
+  app.delete(base+'/:id',async(req,res)=>{
+    const c=access(req,res); if(!c)return;
+    if(!uuid.test(req.params.id))return res.status(404).json({error:'Visita no disponible.'});
+    try{
+      await schema(c.sql);
+      const rows=await c.sql`UPDATE nexoss_shelf_home_visits
+        SET discarded_at=COALESCE(discarded_at,now()),updated_at=now()
+        WHERE id=${req.params.id} AND actor_uid=${c.t.uid} AND closed_at IS NULL RETURNING id`;
+      return rows.length?res.json({ok:true}):res.status(409).json({error:'Solo puedes descartar tus visitas en borrador.'});
+    }catch{return res.status(503).json({error:'No se pudo descartar el borrador.'});}
   });
   app.post(base+'/:id/close',async(req,res)=>{
     const c=access(req,res); if(!c)return;
     if(!uuid.test(req.params.id))return res.status(404).json({error:'Visita no disponible.'});
     try{
+      await schema(c.sql);
       const rows=await c.sql`UPDATE nexoss_shelf_home_visits SET closed_at=COALESCE(closed_at,now()),updated_at=now()
-        WHERE id=${req.params.id} AND actor_uid=${c.t.uid} AND reviews ? ${ids[0]} AND reviews ? ${ids[1]}
+        WHERE id=${req.params.id} AND actor_uid=${c.t.uid} AND discarded_at IS NULL AND reviews ? ${ids[0]} AND reviews ? ${ids[1]}
         RETURNING closed_at`;
       return rows.length?res.json(rows[0]):res.status(409).json({error:'Completa las dos presentaciones antes de cerrar.'});
     }catch{return res.status(503).json({error:'No se pudo cerrar la visita.'});}
