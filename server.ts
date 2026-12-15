@@ -555,12 +555,30 @@ async function startServer() {
       const sql = getNeonSql();
       if (!sql) throw new Error('Tenant database unavailable');
       return (await sql`SELECT id, nombre, marca, modelo, tipo, categoria, color, genero, talla,
-        sku, precio, stock, imagen_url, descripcion, updated_at
+        sku, precio, stock,
+        CASE WHEN imagen_url ~* '^data:image/(jpeg|png|webp);base64,' THEN 'nexoss-inline-photo' ELSE imagen_url END AS imagen_url,
+        updated_at
         FROM shoe_products
-        WHERE stock > 0
+        WHERE stock > 0 AND precio > 0
           AND COALESCE(clasificacion_inventario, 'Mercancía') = 'Mercancía'
         ORDER BY nombre ASC, talla ASC, color ASC
-        LIMIT 1000`) as unknown as import('./server/routes/publicStorefrontRoutes.ts').StorefrontProductRow[];
+        LIMIT 5000`) as unknown as import('./server/routes/publicStorefrontRoutes.ts').StorefrontProductRow[];
+    }),
+    loadProductImage: async (tenant, connectionString, id) => tenantStorageContext.run({
+      companyId: tenant.companyId,
+      uid: 'makd-shop-storefront',
+      role: 'auditor',
+      industryTemplate: 'footwear',
+      connectionString,
+    }, async () => {
+      const sql = getNeonSql();
+      if (!sql) throw new Error('Tenant database unavailable');
+      const [row] = await sql`SELECT imagen_url FROM shoe_products
+        WHERE id = ${id} AND stock > 0 AND precio > 0
+          AND COALESCE(clasificacion_inventario, 'Mercancía') = 'Mercancía'
+          AND length(imagen_url) <= ${4 * 1024 * 1024 + 40}
+        LIMIT 1`;
+      return typeof row?.imagen_url === 'string' ? row.imagen_url : null;
     }),
   });
 
