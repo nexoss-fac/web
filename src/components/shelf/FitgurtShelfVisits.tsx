@@ -15,10 +15,34 @@ type Branch={id:string;contact_id:string;name:string;address:string};
 type Client={id:string;nombre:string;direccion:string|null};
 type VisitRow={id:string;branch_name:string;opened_at:string;closed_at:string|null;reviews_count:number};
 type View={branches:Branch[];products:Product[];visits:VisitRow[];canAttach:boolean;canAddBranch:boolean};
-type Visit={id:string;branch_name:string;closed_at:string|null;reviews:Record<string,Review>;editable:boolean};
+type Visit={id:string;branch_name:string;opened_at:string;closed_at:string|null;reviews:Record<string,Review>;editable:boolean};
 const API='/api/shelf-visits';
 const css={card:'rounded-2xl border border-violet-100 bg-white p-4 shadow-sm',btn:'min-h-11 rounded-xl border border-violet-200 px-4 font-semibold text-violet-900 hover:bg-violet-50 disabled:opacity-50',primary:'min-h-11 rounded-xl bg-orange-300 px-4 font-bold text-orange-950 hover:bg-orange-400 disabled:opacity-50',field:'w-full rounded-xl border border-violet-200 bg-white p-2.5 text-base',label:'block space-y-1 font-semibold'};
 const dateFmt=new Intl.DateTimeFormat('es-VE',{dateStyle:'medium',timeStyle:'short',timeZone:'America/Caracas'});
+
+const followUpFmt=new Intl.DateTimeFormat('es-VE',{dateStyle:'medium',timeZone:'UTC'});
+const labelOf=(key:keyof typeof options,value:string)=>options[key].find(([id])=>id===value)?.[1]??'No registrado';
+const subtitle='text-sm text-slate-600';
+
+export function ShelfReviewSummary({review, productName}:{review:Review;productName:string}){
+  const price = review.price!=null && review.currency
+    ? new Intl.NumberFormat('es-VE',{style:'currency',currency:review.currency,currencyDisplay:'code'}).format(review.price)
+    : 'Sin precio registrado';
+  const facts=[['Unidades en anaquel',review.units],['Precio visible',price],
+    ['Exhibición',labelOf('display',review.display)],['Promoción',labelOf('promo',review.promo)],
+    ...(review.units===0?[['Depósito',labelOf('backroom',review.backroom)]]:[]),
+    ['Incidencia',labelOf('issue',review.issue)],['Próximo paso',labelOf('action',review.action)],
+    ...(review.followUpDate?[['Fecha de seguimiento',followUpFmt.format(new Date(review.followUpDate+'T00:00:00Z'))]]:[])];
+  return <>
+    <dl className="grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-3">
+      {facts.map(([label,value])=><div key={label}><dt className={subtitle}>{label}</dt><dd className="font-semibold">{value}</dd></div>)}
+    </dl>
+    {review.photo&&<details className="rounded-xl border border-violet-100 p-2" open>
+      <summary className="cursor-pointer text-sm font-semibold">Foto de anaquel guardada</summary>
+      <img src={review.photo} className="mt-2 max-h-72 w-full rounded-lg object-contain" alt={'Foto de anaquel de '+productName}/>
+    </details>}
+  </>;
+}
 
 async function sizedPhoto(file:File) {
   if (file.size>15_000_000) throw Error('La foto supera 15 MB.');
@@ -43,6 +67,7 @@ export function FitgurtShelfVisits({companyId}:{companyId:string}){
   const [query,setQuery]=useState(''),[clients,setClients]=useState<Client[]>([]);
   const [client,setClient]=useState<Client|null>(null),[branchName,setBranchName]=useState(''),[address,setAddress]=useState('');
   const [searchError,setSearchError]=useState(''),[searching,setSearching]=useState(false);
+  const [discardConfirm,setDiscardConfirm]=useState(false);
   const selected=info?.branches.find(b=>b.id===branchId);
   async function request(path:string, init:RequestInit={}){
     const r=await fetch(API+path,{...init,headers:{'X-Company-Id':companyId,'Content-Type':'application/json'}});
@@ -65,7 +90,7 @@ export function FitgurtShelfVisits({companyId}:{companyId:string}){
     return ()=>{clearTimeout(timer);controller.abort();};
   },[adding,client,query,companyId]);
   async function run(op:()=>Promise<void>){setError('');setNotice('');setBusy(true);try{await op();}catch(e){setError(e instanceof Error?e.message:'No se pudo completar.');}finally{setBusy(false);}}
-  async function open(id:string){setVisit(await request('/'+id));setProduct(null);}
+  async function open(id:string){setVisit(await request('/'+id));setProduct(null);setDiscardConfirm(false);}
   async function begin(){
     if(!selected)return;
     if(nextId.current?.branchId!==selected.id)nextId.current={id:crypto.randomUUID(),branchId:selected.id};
@@ -83,6 +108,13 @@ export function FitgurtShelfVisits({companyId}:{companyId:string}){
   function selectPhoto(input:HTMLInputElement){
     const file=input.files?.[0];input.value='';
     if(file)void run(async()=>setPhoto(await sizedPhoto(file)));
+  }
+  function discard(){
+    if(!visit||!visit.editable||visit.closed_at||!discardConfirm||busy)return;
+    void run(async()=>{
+      await request('/'+visit.id,{method:'DELETE'});
+      setVisit(null);setProduct(null);setDiscardConfirm(false);await load();setNotice('Borrador descartado.');
+    });
   }
   function edit(p:Product){const old=visit?.reviews[p.id];setProduct(p);setUnits(old?String(old.units):'');setAction(old?.action||'ninguna');setPhoto(old?.photo||null);}
   const old=product&&visit?.reviews[product.id];const done=Object.keys(visit?.reviews||{}).length;
@@ -125,10 +157,24 @@ export function FitgurtShelfVisits({companyId}:{companyId:string}){
       <section className={css.card}><h2 className="mb-3 text-xl font-bold">Historial de visitas</h2>{!info.visits.length&&<p>No hay visitas registradas.</p>}
       {info.visits.map(v=><button key={v.id} disabled={busy} className={css.btn+' mb-2 w-full text-left'} onClick={()=>void run(()=>open(v.id))}>{v.branch_name} · {dateFmt.format(new Date(v.opened_at))} · {v.closed_at?'Cerrada':'Borrador'} · {v.reviews_count}/{info.products.length}</button>)}</section></>}
     {info&&visit&&!product&&<section className={css.card+' space-y-3'}><button className={css.btn} onClick={()=>setVisit(null)}>Volver al historial</button><h2 className="text-xl font-bold">{visit.branch_name}</h2>
+      <p className={subtitle}>{dateFmt.format(new Date(visit.opened_at))} · {visit.closed_at?'Cerrada':'Borrador'}</p>
       <p>{visit.closed_at?'Visita cerrada':done+' de '+info.products.length+' revisados'}</p>
       <progress className="w-full accent-violet-700" value={done} max={info.products.length} aria-label="Productos revisados"/>
-      {info.products.map(p=><button key={p.id} className={css.btn+' block w-full text-left'} disabled={busy} onClick={()=>edit(p)}>{p.nombre} · {visit.reviews[p.id]?'Revisado':'Por revisar'}{visit.reviews[p.id]?.action&&visit.reviews[p.id].action!=='ninguna'?' · Con seguimiento':''}</button>)}
-      {!readonly&&<button className={css.primary} disabled={busy||done!==info.products.length} onClick={()=>void run(async()=>{await request('/'+visit.id+'/close',{method:'POST'});await open(visit.id);await load();setNotice('Visita cerrada.');})}>Cerrar visita</button>}
+      {info.products.map(p=>{
+        const review=visit.reviews[p.id];
+        return <article key={p.id} className="space-y-3 rounded-xl border border-violet-100 p-3">
+          <h3 className="font-bold">{p.nombre}</h3>
+          {review?<ShelfReviewSummary review={review} productName={p.nombre}/>:<p className={subtitle}>Por revisar</p>}
+          {!readonly&&<button type="button" className={css.btn} disabled={busy||discardConfirm} onClick={()=>edit(p)}>{review?'Editar revisión':'Registrar revisión'}</button>}
+        </article>;
+      })}
+      {!readonly&&<button className={css.primary} disabled={busy||discardConfirm||done!==info.products.length} onClick={()=>void run(async()=>{await request('/'+visit.id+'/close',{method:'POST'});await open(visit.id);await load();setNotice('Visita cerrada.');})}>Cerrar visita</button>}
+      {!readonly&&(discardConfirm?
+        <div className="space-y-2 rounded-xl border border-red-200 bg-red-50 p-3">
+          <p role="status">¿Descartar esta visita en borrador de {visit.branch_name}? Se quitará del historial y no se tocarán las visitas cerradas.</p>
+          <div className="flex flex-wrap gap-2"><button type="button" disabled={busy} className={css.btn} onClick={()=>setDiscardConfirm(false)}>Conservar borrador</button>
+            <button type="button" disabled={busy} className="min-h-11 rounded-xl bg-red-700 px-4 font-semibold text-white disabled:opacity-50" onClick={discard}>Sí, descartar borrador</button></div>
+        </div>:<button type="button" disabled={busy} className={css.btn+' text-red-800'} onClick={()=>setDiscardConfirm(true)}>Descartar borrador</button>)}
     </section>}
     {info&&visit&&product&&<section className={css.card}><button className={css.btn} disabled={busy} onClick={()=>setProduct(null)}>Volver a la visita</button><h2 className="my-3 text-xl font-bold">{product.nombre}</h2>
       <form onSubmit={submit} key={product.id}><fieldset disabled={busy||readonly} className="space-y-4">
