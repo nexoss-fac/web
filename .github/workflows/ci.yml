@@ -60,6 +60,8 @@ jobs:
         run: node --experimental-strip-types --test src/domain/universalCatalog.test.ts src/domain/industryVocabulary.test.ts server/routes/catalogWrite.test.ts server/routes/catalogPersistence.test.ts src/domain/sectorSchema.test.ts src/domain/catalogFormProfile.test.ts
       - name: PostgreSQL integration tests
         run: npm run test:multiempresa:postgres
+      - name: Intermed Recepción concurrency
+        run: node --experimental-strip-types --test server/routes/clinicReception.test.ts server/routes/clinicReception.postgres.test.ts
       - name: Production build
         run: npm run build
 
