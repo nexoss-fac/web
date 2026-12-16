@@ -1,3 +1,4 @@
+import { invoicePageCss, parseInvoicePrintLayout, type InvoicePrintBrand } from '../../domain/invoicePrintLayout';
 import { ProfessionalFees } from './ProfessionalFees';
 import React, { useEffect, useRef, useState } from 'react';
 import { CreditCard,CreditFilters,type CreditStatus } from '../credit/CreditListParts';
@@ -149,18 +150,55 @@ export function ClinicBilling({companyId,canConfigure}:{companyId:string;canConf
   }catch(e){if(!signal.aborted)setError((e as Error).message);}
   finally{if(!signal.aborted)setBusy(false);}
  };
- const print=(c:Charge)=>{
-  const w=window.open('about:blank','_blank','popup,width=800,height=650');if(!w){setError('Permite ventanas emergentes para imprimir.');return;}
-  w.opener=null;
-  const d=w.document;d.title='Cuenta de cobro interna';d.body.style.cssText='font:15px system-ui;max-width:720px;margin:35px auto;padding:0 20px;color:#142334';
-  const add=(tag:string,text:string)=>{const el=d.createElement(tag);el.textContent=text;d.body.appendChild(el);};
-  add('h1',brand.companyId===companyId&&brand.companyName?brand.companyName:'Clínica');
-  add('h2','Cuenta de cobro interna '+c.bill_number);add('p','Documento de control interno. No sustituye una factura fiscal.');
-  add('p','Paciente: '+c.patient_name+(c.patient_document?' · '+c.patient_document:''));
-  if(c.fiscal_reference)add('p','Referencia fiscal externa: '+c.fiscal_reference);
-  for(const line of c.lines)add('p',line.quantity+' × '+line.service+' · '+clinicMoney(line.totalCents,c.currency));
-  add('p','Total: '+clinicMoney(c.total_cents,c.currency));add('p','Pagado: '+clinicMoney(c.paid_cents,c.currency));add('p','Saldo: '+clinicMoney(c.total_cents-c.paid_cents,c.currency));
-  w.focus();w.print();
+ const print=async(c:Charge)=>{
+  const signal=scope.current?.signal;
+  if(!signal||signal.aborted)return;
+  const w=window.open('about:blank','_blank','popup,width=800,height=650');
+  if(!w){setError('Permite ventanas emergentes para imprimir.');return;}
+  w.opener=null;setError('');
+  try{
+   w.document.body.textContent='Cargando el formato de la empresa…';
+   const response=await fetch('/api/company/invoice-layout',{headers:{'X-Company-Id':companyId},cache:'no-store',signal});
+   if(!response.ok)throw new Error('No se pudo verificar la plantilla de impresión de esta empresa.');
+   const settings=await response.json();
+   const layout=parseInvoicePrintLayout(settings?.layout);
+   if(settings?.companyId!==companyId||!layout)throw new Error('No se pudo verificar la plantilla de impresión de esta empresa.');
+   if(w.closed||signal.aborted){if(!w.closed)w.close();return;}
+   const d=w.document;d.title='Cuenta de cobro interna';d.documentElement.lang='es';
+   d.body.replaceChildren();
+   if(layout.selected==='current'){
+    d.body.style.cssText='font:15px system-ui;max-width:720px;margin:35px auto;padding:0 20px;color:#142334';
+   }else{
+    const style=d.createElement('style');
+    style.textContent=invoicePageCss(layout.selected,layout)+' body{font:10pt Arial,sans-serif;margin:0;color:#142334;overflow-wrap:anywhere} h1{font-size:16pt;margin:4px 0} h2{font-size:13pt;margin:9px 0} p{margin:4px 0} h1,h2{break-after:avoid} img{max-width:35mm;max-height:18mm;object-fit:contain} @media screen{body{margin:20px}}';
+    d.head.append(style);
+   }
+   const add=(tag:string,text:string)=>{const el=d.createElement(tag);el.textContent=text;d.body.appendChild(el);};
+   const invoiceBrand:Partial<InvoicePrintBrand>=settings.brand&&typeof settings.brand==='object'?settings.brand:{};
+   const fallbackName=brand.companyId===companyId&&brand.companyName?brand.companyName:'Clínica';
+   if(layout.selected!=='current'&&invoiceBrand.logoUrl){
+    const logo=d.createElement('img');logo.src=invoiceBrand.logoUrl;logo.alt='Logo de la empresa';d.body.appendChild(logo);
+   }
+   add('h1',layout.selected==='current'?fallbackName:(invoiceBrand.legalName||invoiceBrand.tradeName||fallbackName));
+   if(layout.selected!=='current'){
+    if(invoiceBrand.taxId)add('p','RIF: '+invoiceBrand.taxId);
+    if(invoiceBrand.address)add('p',invoiceBrand.address);
+   }
+   add('h2','Cuenta de cobro interna '+c.bill_number);
+   add('p','Documento de control interno. No sustituye una factura fiscal.');
+   add('p','Paciente: '+c.patient_name+(c.patient_document?' · '+c.patient_document:''));
+   if(c.fiscal_reference)add('p','Referencia fiscal externa: '+c.fiscal_reference);
+   for(const line of c.lines)add('p',line.quantity+' × '+line.service+' · '+clinicMoney(line.totalCents,c.currency));
+   add('p','Total: '+clinicMoney(c.total_cents,c.currency));
+   add('p','Pagado: '+clinicMoney(c.paid_cents,c.currency));
+   add('p','Saldo: '+clinicMoney(c.total_cents-c.paid_cents,c.currency));
+   await Promise.race([Promise.all(Array.from(d.images).map(image=>image.decode().catch(()=>undefined))),new Promise(resolve=>window.setTimeout(resolve,2000))]);
+   if(signal.aborted){if(!w.closed)w.close();return;}
+   if(!w.closed){w.focus();w.print();}
+  }catch(e){
+   if(!w.closed)w.close();
+   if(!signal.aborted)setError(e instanceof Error?e.message:'No se pudo imprimir la cuenta.');
+  }
  };
  return <div className="mx-auto max-w-5xl space-y-4 p-3 sm:p-6">
   <header><h1 className="text-2xl font-semibold">Facturación clínica</h1><p className="text-sm text-slate-600">Presupuestos, cuentas de cobro internas y abonos. La factura fiscal se emite por el medio autorizado de la clínica.</p></header>
@@ -191,7 +229,7 @@ export function ClinicBilling({companyId,canConfigure}:{companyId:string;canConf
     total={clinicMoney(c.total_cents,c.currency)} paid={c.bill_number?clinicMoney(c.paid_cents,c.currency):undefined}
     balance={c.bill_number?clinicMoney(c.total_cents-c.paid_cents,c.currency):undefined}
     actions={<><button disabled={busy} className={secondary} aria-expanded={open===c.id} onClick={()=>{setOpen(open===c.id?'':c.id);setProfessional('');setFeeOptionsReady(false);setFiscal('');setAmount('');}}>{view==='pending'?'Revisar y emitir':'Abonos y detalle'}</button>
-     {c.bill_number&&<button className={secondary} onClick={()=>print(c)}>Imprimir cuenta</button>}</>}>
+     {c.bill_number&&<button className={secondary} onClick={()=>void print(c)}>Imprimir cuenta</button>}</>}>
     <ul className="text-sm text-slate-700">{c.lines.map((line,i)=><li key={i}>{line.quantity} × {line.service} · {clinicMoney(line.totalCents,c.currency)}</li>)}</ul>
     {open===c.id&&view==='pending'&&<form className="space-y-2 border-t pt-2" onSubmit={e=>{e.preventDefault();void transact('/charges/'+c.id+'/issue',{fiscalReference:fiscal,professionalId:professional},'Cuenta emitida. Aparece en Emitidas y abonos.');}}>
      <label className="grid gap-1 text-sm">Número fiscal externo (opcional)<input maxLength={65} value={fiscal} disabled={busy} className={control} onChange={e=>setFiscal(e.target.value)}/></label>
