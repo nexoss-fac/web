@@ -1,4 +1,5 @@
 import { BANK_TRANSFER, buildSaleTransfer, emptySaleTransfer, salePaymentLabel, validateSaleTransfers } from '../../domain/saleBankTransfer';
+import { isPointOfSaleAccount, normalizePointOfSaleReference, validatePointOfSaleReferences } from '../../domain/pointOfSaleReference';
 import { expenseTransferBankOptions } from '../../domain/expenseTransfer';
 import { SaleBankTransferFields } from './SaleBankTransferFields';
 import React, { useState, useMemo, useRef } from 'react';
@@ -72,6 +73,17 @@ const CatalogPhoto = ({ src, alt, footwear, compact }: { src?: string; alt: stri
 
 const normalizedType = (value: string) => value.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 const matchesType = (type: string, selected: string) => selected === 'Todos' || normalizedType(type || '') === normalizedType(selected);
+
+const VoucherReferenceInput = ({ value, onChange }: { value: string; onChange: (value: string) => void }) => (
+  <label className="grid min-w-0 gap-1 text-xs font-bold sm:col-span-2">
+    Referencia del voucher *
+    <input type="text" value={value} onChange={event => onChange(event.target.value)}
+      maxLength={40} autoComplete="off" spellCheck={false} required
+      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+      placeholder="Referencia de la operación" />
+    <span className="font-normal text-slate-600">Copia la referencia del voucher individual, no el lote ni el número de tarjeta.</span>
+  </label>
+);
 
 export interface CartItem {
   product: ShoeProduct;
@@ -193,6 +205,11 @@ export const PointOfSale: React.FC<{
   // Payment State (Mixed payments)
   const [isMixedPaymentOpen, setIsMixedPaymentOpen] = useState(false);
   const [singlePaymentAccount, setSinglePaymentAccount] = useState('Efectivo USD');
+  const [singleVoucher, setSingleVoucher] = useState('');
+  const [mixedVoucher, setMixedVoucher] = useState('');
+  const [casheaVoucher, setCasheaVoucher] = useState('');
+  const [mixedAccount, setMixedAccount] = useState('');
+  const selectedMixedAccount = accounts.some(account => account.nombre === mixedAccount) ? mixedAccount : accounts[0]?.nombre || '';
   const [mixedTransferOpen, setMixedTransferOpen] = useState(false);
   const [transfer, setTransfer] = useState(emptySaleTransfer);
   const [transferAmount, setTransferAmount] = useState('');
@@ -611,6 +628,10 @@ export const PointOfSale: React.FC<{
     setApplyIva(false);
     setIvaIncluded(true);
     setMixedPayments([]);
+    setSingleVoucher('');
+    setMixedVoucher('');
+    setCasheaVoucher('');
+    setMixedAccount('');
     setCasheaInitialMode('percent');
     setCasheaInitialUsd('');
     setBdvVerifiedData(null);
@@ -629,7 +650,7 @@ export const PointOfSale: React.FC<{
 
   const remainingToPayUsd = Math.max(0, totalUsd - totalPaidUsd);
 
-  const handleAddMixedPayment = (accountName: string, amountInput: number, ref?: string) => {
+  const handleAddMixedPayment = (accountName: string, amountInput: number, ref?: string, voucher?: string) => {
     const acc = accounts.find((a) => a.nombre === accountName);
     if (!acc || amountInput <= 0) return;
 
@@ -648,6 +669,7 @@ export const PointOfSale: React.FC<{
       tasa: acc.moneda === 'Bs' ? effectiveExchangeRate : 1,
       monto_equivalente_usd: eqUsd,
       referencia: ref || undefined,
+      referencia_pos: voucher,
     };
 
     setMixedPayments((prev) => [...prev, newPayment]);
@@ -667,7 +689,9 @@ export const PointOfSale: React.FC<{
   const appliedCasheaUsd = appliedCasheaPayments.reduce((sum, payment) => sum + payment.monto_equivalente_usd, 0);
   const appliedInitialUsd = mixedPayments.filter((payment) => !payment.cuenta.toLowerCase().includes('cashea'))
     .reduce((sum, payment) => sum + payment.monto_equivalente_usd, 0);
-  const casheaCanApply = !!casheaSplit && (casheaSplit.initialUsd === 0 || !!selectedDownAccount);
+  const casheaNeedsVoucher = !!casheaSplit?.initialUsd && isPointOfSaleAccount(selectedDownAccount?.nombre);
+  const casheaCanApply = !!casheaSplit && (casheaSplit.initialUsd === 0 || !!selectedDownAccount)
+    && (!casheaNeedsVoucher || !!normalizePointOfSaleReference(casheaVoucher));
 
   // The actual payment amounts use the same split shown in the preview.
   const handleApplyCasheaPlan = () => {
@@ -685,6 +709,7 @@ export const PointOfSale: React.FC<{
       tasa: isDownBs ? effectiveExchangeRate : 1,
       monto_equivalente_usd: downUsd,
       referencia: casheaInitialMode === 'usd' ? `Inicial $${downUsd.toFixed(2)} USD Cashea` : `Inicial ${initialPercent}% Cashea`,
+      referencia_pos: casheaNeedsVoucher ? normalizePointOfSaleReference(casheaVoucher) || undefined : undefined,
       estado_liquidacion: 'conciliado_en_banco',
     } : null;
 
@@ -703,6 +728,7 @@ export const PointOfSale: React.FC<{
     };
 
     setMixedPayments(initialPay ? [initialPay, casheaPay] : [casheaPay]);
+    setCasheaVoucher('');
     setIsMixedPaymentOpen(true);
     setIsCasheaSplitOpen(false);
   };
@@ -815,10 +841,14 @@ export const PointOfSale: React.FC<{
           monto: isBs ? totalBs : totalUsd,
           tasa: isBs ? effectiveExchangeRate : 1,
           monto_equivalente_usd: totalUsd,
+          referencia_pos: isPointOfSaleAccount(singlePaymentAccount) ? normalizePointOfSaleReference(singleVoucher) || undefined : undefined,
           referencia: (singlePaymentAccount || '').includes('Pago Móvil') && bdvVerifiedData ? bdvVerifiedData.referencia : undefined,
         },
       ];
     }
+
+    const voucherError = validatePointOfSaleReferences(finalPayments);
+    if (voucherError) { alert(voucherError); return; }
 
     const saleCondition = finalPayments.some(p => p.cuenta.toLowerCase().includes('cashea')) ? 'credito' : paymentCondition;
     const transferError = validateSaleTransfers(finalPayments, totalUsd, effectiveExchangeRate, saleCondition);
@@ -2017,7 +2047,7 @@ export const PointOfSale: React.FC<{
                           <button
                             key={acc.id ? `acc-${acc.id}-${idx}` : `acc-${acc.nombre}-${idx}`}
                             type="button"
-                            onClick={() => setSinglePaymentAccount(acc.nombre)}
+                            onClick={() => { if (singlePaymentAccount !== acc.nombre) setSingleVoucher(''); setSinglePaymentAccount(acc.nombre); }}
                             className={`p-3 rounded-xl text-left border transition text-xs sm:text-sm flex items-center justify-between cursor-pointer ${
                               singlePaymentAccount === acc.nombre
                                 ? 'bg-indigo-50 border-indigo-600 text-indigo-900 font-black ring-2 ring-indigo-500/20 shadow-2xs'
@@ -2030,9 +2060,10 @@ export const PointOfSale: React.FC<{
                         ))}
                         <button type="button" aria-pressed={singlePaymentAccount === BANK_TRANSFER}
                           className={`rounded-xl border p-3 text-left text-xs font-bold ${singlePaymentAccount === BANK_TRANSFER ? 'border-indigo-600 bg-indigo-50 text-indigo-900' : 'border-slate-200 text-slate-700'}`}
-                          onClick={() => { setTransfer(emptySaleTransfer); setSinglePaymentAccount(BANK_TRANSFER); }}>
+                          onClick={() => { setTransfer(emptySaleTransfer); setSingleVoucher(''); setSinglePaymentAccount(BANK_TRANSFER); }}>
                           {BANK_TRANSFER}
                         </button>
+                        {isPointOfSaleAccount(singlePaymentAccount) && <VoucherReferenceInput value={singleVoucher} onChange={setSingleVoucher} />}
                         {singlePaymentAccount === BANK_TRANSFER && <div className="sm:col-span-2">
                           <SaleBankTransferFields value={transfer} onChange={setTransfer} banks={transferBanks} />
                         </div>}
@@ -2069,6 +2100,7 @@ export const PointOfSale: React.FC<{
                           >
                             <div>
                               <span className="font-bold text-slate-900">{salePaymentLabel(pay)}:</span>{' '}
+                              {pay.referencia_pos && <span className="mr-2 text-slate-600">Ref. {pay.referencia_pos}</span>}
                               <span className="font-mono text-indigo-700 font-black">
                                 {pay.moneda === 'Bs' ? `${pay.monto.toFixed(2)} Bs` : `$${pay.monto.toFixed(2)}`}
                               </span>
@@ -2090,6 +2122,8 @@ export const PointOfSale: React.FC<{
                         <div className="flex flex-col sm:flex-row gap-2 pt-1">
                           <select
                             id="mixed-pay-account"
+                            value={selectedMixedAccount}
+                            onChange={event => { setMixedAccount(event.target.value); setMixedVoucher(''); }}
                             className="flex-1 min-w-[130px] px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-800 font-semibold"
                           >
                             {accounts.map((a, idx) => (
@@ -2108,10 +2142,13 @@ export const PointOfSale: React.FC<{
                           <button
                             type="button"
                             onClick={() => {
-                              const selAcc = (document.getElementById('mixed-pay-account') as HTMLSelectElement).value;
+                              const selAcc = selectedMixedAccount;
                               const amt = parseFloat((document.getElementById('mixed-pay-amount') as HTMLInputElement).value);
                               if (amt > 0) {
-                                handleAddMixedPayment(selAcc, amt);
+                                const voucher = isPointOfSaleAccount(selAcc) ? normalizePointOfSaleReference(mixedVoucher) : null;
+                                if (isPointOfSaleAccount(selAcc) && !voucher) { alert('Ingresa la referencia válida del voucher del punto de venta.'); return; }
+                                handleAddMixedPayment(selAcc, amt, undefined, voucher || undefined);
+                                setMixedVoucher('');
                                 (document.getElementById('mixed-pay-amount') as HTMLInputElement).value = '';
                               }
                             }}
@@ -2120,6 +2157,8 @@ export const PointOfSale: React.FC<{
                             <span>+ Cobrar</span>
                           </button>
                         </div>
+
+                        {isPointOfSaleAccount(selectedMixedAccount) && <VoucherReferenceInput value={mixedVoucher} onChange={setMixedVoucher} />}
 
                         <button type="button" aria-expanded={mixedTransferOpen}
                           className="font-bold text-indigo-700 underline"
@@ -2273,7 +2312,7 @@ export const PointOfSale: React.FC<{
                             </label>
                             <select
                               value={selectedDownAccount?.nombre ?? ''}
-                              onChange={(e) => setCasheaDownAccount(e.target.value)}
+                              onChange={(e) => { setCasheaDownAccount(e.target.value); setCasheaVoucher(''); }}
                               className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm font-bold text-slate-800"
                             >
                               {casheaDownAccounts
@@ -2284,6 +2323,8 @@ export const PointOfSale: React.FC<{
                                 ))}
                             </select>
                           </div>
+
+                          {casheaNeedsVoucher && <VoucherReferenceInput value={casheaVoucher} onChange={setCasheaVoucher} />}
 
                           {casheaSplit && (
                           <div className="p-3 bg-white rounded-xl border border-amber-200 text-xs sm:text-sm space-y-1.5 font-mono">
