@@ -60,7 +60,10 @@ export function OrderCustomerPicker({ companyId, name, document, selectedId, dis
       if (data?.customer?.id !== suggestion.id || typeof data.customer.name !== 'string' ||
           typeof data.customer.document !== 'string' || typeof data.customer.phone !== 'string' ||
           typeof data.customer.address !== 'string') throw new Error('Respuesta inválida');
-      if (!abort.signal.aborted) onSelect(data.customer);
+      if (!abort.signal.aborted) onSelect({
+        ...data.customer,
+        branches: Array.isArray(data.customer.branches) ? data.customer.branches.filter((x: any)=>x && typeof x.id==='string' && typeof x.name==='string' && typeof x.address==='string') : undefined,
+      });
     } catch {
       if (!abort.signal.aborted) setSelectError(true);
     } finally {
@@ -128,7 +131,7 @@ export function OrderCustomerPicker({ companyId, name, document, selectedId, dis
       : selectError
         ? <p role="status" className="sm:col-span-2 text-xs text-rose-700">No se pudo completar el cliente; intenta de nuevo o continúa a mano.</p>
         : selectedId
-          ? <p role="status" className="sm:col-span-2 text-xs text-slate-600">Cliente guardado seleccionado. Los datos son editables para este pedido. Indica la sucursal por separado.</p>
+          ? <p role="status" className="sm:col-span-2 text-xs text-slate-600">Cliente guardado seleccionado. Confirma la dirección principal y elige la sucursal si la entrega es en otra sede.</p>
           : null}
   </>;
 }

@@ -1,8 +1,9 @@
 export type OrderCustomerSuggestion = { id: string; name: string; document: string };
-export type OrderCustomerDetails = OrderCustomerSuggestion & { phone: string; address: string };
+export type OrderCustomerBranch = { id: string; name: string; address: string };
+export type OrderCustomerDetails = OrderCustomerSuggestion & { phone: string; address: string; branches?: OrderCustomerBranch[] };
 export type OrderCustomerDraft = {
   selectedId: string; name: string; document: string; phone: string; address: string;
-  branch: string; branchAddress: string;
+  branch: string; branchAddress: string; branches?: OrderCustomerBranch[];
 };
 
 export const emptyOrderCustomer: OrderCustomerDraft = {
@@ -14,6 +15,7 @@ export function selectOrderCustomer(draft: OrderCustomerDraft, details: OrderCus
   return {
     selectedId: details.id, name: details.name, document: details.document,
     phone: details.phone, address: details.address,
+    ...(details.branches?.length ? { branches: details.branches } : {}),
     // A fiscal address is not a shipping destination; no branch is inferred.
     branch: sameCustomer ? draft.branch : '',
     branchAddress: sameCustomer ? draft.branchAddress : '',

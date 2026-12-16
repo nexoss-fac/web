@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { tenantStorageContext } from '../multiempresa/companyAccess.ts';
 import { logger } from '../logger.ts';
+import { enrichOrderCustomerFromTenant, type OrderCustomerTenantSql } from './orderCustomerTenantAddress.ts';
 import { queryOrderCustomerDetails, queryOrderCustomerSuggestions } from './orderCustomerLookup.ts';
 
 type ContactType = 'cliente' | 'proveedor';
@@ -73,7 +74,7 @@ async function audit(client: any, uid: string, companyId: string, action: string
   );
 }
 
-export interface SharedContactsRouteDependencies { controlPlane?: () => Pick<Pool, 'connect'>; orderPickersEnabled?: (companyId: string) => boolean; }
+export interface SharedContactsRouteDependencies { controlPlane?: () => Pick<Pool, 'connect'>; orderPickersEnabled?: (companyId: string) => boolean; orderCustomerTenantSql?: () => OrderCustomerTenantSql | null; }
 
 export function registerSharedContactsRoutes(app: Express, dependencies: SharedContactsRouteDependencies = {}): void {
   const getControlPlane = dependencies.controlPlane ?? controlPlane;
@@ -94,7 +95,10 @@ export function registerSharedContactsRoutes(app: Express, dependencies: SharedC
         const read = async (sql: string, values: unknown[]) => (await client.query(sql, values)).rows;
         if (detail) {
           const customer = await queryOrderCustomerDetails(read, scope.companyId, req.params.contactId);
-          return customer ? res.json({ customer }) : res.status(404).json({ error: 'Cliente no disponible para esta empresa.' });
+          if (!customer) return res.status(404).json({ error: 'Cliente no disponible para esta empresa.' });
+          const sql = dependencies.orderCustomerTenantSql ? dependencies.orderCustomerTenantSql() : getNeonSql();
+          const completeCustomer = sql ? await enrichOrderCustomerFromTenant(sql, customer).catch(() => customer) : customer;
+          return res.json({ customer: completeCustomer });
         }
         const customers = await queryOrderCustomerSuggestions(read, scope.companyId, req.query.q);
         return res.json({ customers });

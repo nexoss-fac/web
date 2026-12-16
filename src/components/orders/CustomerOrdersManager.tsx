@@ -97,6 +97,19 @@ export const CustomerOrdersManager: React.FC<{ companyId: string; companyName: s
         </>}
         <input value={customer.phone} onChange={e=>setCustomer(old=>({...old,phone:e.target.value}))} placeholder="Teléfono" className="rounded-lg border p-3 text-sm"/>
         <input value={customer.address} onChange={e=>setCustomer(old=>({...old,address:e.target.value}))} placeholder="Dirección principal del cliente" className="rounded-lg border p-3 text-sm"/>
+        {!!customer.branches?.length && <label className="text-xs text-slate-600 sm:col-span-2">Sucursal guardada (opcional)
+          <select value={customer.branches.find(branch=>branch.name===customer.branch&&branch.address===customer.branchAddress)?.id??''}
+            onChange={e=>{
+              const id=e.target.value;
+              setCustomer(old=>{
+                const branch=old.branches?.find(option=>option.id===id);
+                return branch?{...old,branch:branch.name,branchAddress:branch.address}:{...old,branch:'',branchAddress:''};
+              });
+            }} className="mt-1 w-full rounded-lg border p-3 text-base">
+            <option value="">Selecciona si la entrega es en una sucursal</option>
+            {customer.branches.map(option=><option key={option.id} value={option.id}>{option.name} · {option.address}</option>)}
+          </select>
+        </label>}
         <input value={customer.branch} onChange={e=>setCustomer(old=>({...old,branch:e.target.value}))} placeholder="Nombre de sucursal / anaquel" className="rounded-lg border p-3 text-sm"/>
         <input value={customer.branchAddress} onChange={e=>setCustomer(old=>({...old,branchAddress:e.target.value}))} placeholder="Dirección de la sucursal" className="rounded-lg border p-3 text-sm"/>
         <label className="text-xs text-slate-600">Fecha solicitada de entrega<input type="date" value={deliveryDate} onChange={e=>setDeliveryDate(e.target.value)} className="mt-1 w-full rounded-lg border p-3 text-sm"/></label>
