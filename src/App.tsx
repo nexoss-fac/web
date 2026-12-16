@@ -95,6 +95,18 @@ function AppContent() {
   const isMakdCompany = selectedCompanyName.toLowerCase().includes('makd');
   const isMakdCreditCompany = hasMakdCreditWorkspace(activeCompanyId, companyIndustry);
   const canUseClinicBilling = companyIndustry === 'health' && (isCompanyAdmin || companyRole === 'cashier');
+  const [receptionScope,setReceptionScope]=useState('');
+  const receptionUnified=Boolean(activeCompanyId)&&receptionScope===activeCompanyId&&canUseClinicBilling;
+  useEffect(()=>{
+    if(!activeCompanyId||!canUseClinicBilling||!currentUser?.uid)return;
+    const ctrl=new AbortController();
+    setReceptionScope('');
+    void fetch('/api/health/billing/reception-availability',{signal:ctrl.signal,headers:{'X-Company-Id':activeCompanyId}})
+      .then(async res=>res.ok?await res.json():null)
+      .then(result=>{if(!ctrl.signal.aborted&&result?.enabled===true)setReceptionScope(activeCompanyId);})
+      .catch(()=>{});
+    return ()=>ctrl.abort();
+  },[activeCompanyId,canUseClinicBilling,currentUser?.uid]);
   const isClinicStaff = isCompanyAdmin || companyRole === 'doctor';
   // Producción y trazabilidad solo corresponden a empresas que transforman/fabrican productos.
   const isManufacturingIndustry = companyIndustry === 'manufacturing' || companyIndustry === 'food_manufacturing';
@@ -248,8 +260,8 @@ function AppContent() {
             {activeTab === 'collections' && !isMakdCompany && <CollectionsPanel key={activeCompanyId} companyId={activeCompanyId} role={companyRole} />}
             {activeTab === 'firmaContable' && isCompanyAdmin && !isMakdCompany && <AccountingFirmDashboard companyId={activeCompanyId} companyName={selectedCompanyName} onOpenBilling={() => setActiveTab('pos')} onOpenAccounting={() => setActiveTab('contabilidad')} />}
             {activeTab === 'fiscal' && <FiscalFolder key={activeCompanyId} companyId={activeCompanyId} companyName={selectedCompanyName} />}
-            {activeTab === 'clinicBilling' && canUseClinicBilling && activeCompanyId && <ClinicBilling key={activeCompanyId} companyId={activeCompanyId} canConfigure={isCompanyAdmin} />}
-            {activeTab === 'health' && companyIndustry === 'health' && isClinicStaff && <HealthWorkspace key={activeCompanyId} canManagePayments={isCompanyAdmin} canManageInventory={isCompanyAdmin} companyName={selectedCompanyName} companyId={activeCompanyId} isDoctor={companyRole === 'doctor'} />}
+            {activeTab === 'clinicBilling' && canUseClinicBilling && activeCompanyId && <ClinicBilling key={activeCompanyId} companyId={activeCompanyId} canConfigure={isCompanyAdmin} receptionUnified={receptionUnified} />}
+            {activeTab === 'health' && companyIndustry === 'health' && isClinicStaff && <HealthWorkspace key={activeCompanyId} canManagePayments={isCompanyAdmin&&!receptionUnified} canManageInventory={isCompanyAdmin} companyName={selectedCompanyName} companyId={activeCompanyId} isDoctor={companyRole === 'doctor'} />}
           </Suspense>
         </main>
 

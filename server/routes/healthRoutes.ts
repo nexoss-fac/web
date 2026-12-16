@@ -1,3 +1,4 @@
+import { unifiedReceptionEnabled } from './clinicReceptionScope.ts';
 import { professionalRegistryForWorkspace, projectProfessionalRegistry } from '../../src/domain/doctorProfessionalProfile.ts';
 import {actaStatus,companySigningKey,credentials,issueActa,readSignedActa,revokeActa} from './dentalActaSigningStore.ts';
 import {createActaSnapshot,renderSignedActa} from './dentalActaSnapshot.ts';
@@ -370,6 +371,7 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler, ac
   }));
 
   app.post('/api/health/payments/:paymentId/installments', ...route(async (req, res, sql) => {
+    if (unifiedReceptionEnabled(clinicalTenant(req))) return res.status(409).json({error:'Los cobros de esta empresa se registran en Recepción.'});
     const paymentId=text(req.params.paymentId,64), amount=Number(req.body?.amount);
     if (!Number.isFinite(amount) || amount<=0) return res.status(400).json({ error: 'El monto del abono debe ser mayor que cero.' });
     const payment=await sql`SELECT id,amount,currency FROM health_payments WHERE id=${paymentId} LIMIT 1`;
@@ -484,6 +486,7 @@ export function registerHealthRoutes(app: Express, ownerOnly: RequestHandler, ac
   }, ['doctor']));
 
   app.post('/api/health/patients/:patientId/payments', ...route(async (req, res, sql) => {
+    if (unifiedReceptionEnabled(clinicalTenant(req))) return res.status(409).json({error:'Los cobros de esta empresa se registran en Recepción.'});
     const patientId = text(req.params.patientId, 64); const concept = text(req.body?.concept, 240); const amount = Number(req.body?.amount);
     if (!concept || !Number.isFinite(amount) || amount < 0) return res.status(400).json({ error: 'Indica concepto y monto válido.' });
     const id = randomUUID();

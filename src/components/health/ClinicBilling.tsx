@@ -1,4 +1,5 @@
 import { ProfessionalFees } from './ProfessionalFees';
+import { ReceptionHistory } from './ReceptionHistory';
 import React, { useEffect, useRef, useState } from 'react';
 import { CreditCard,CreditFilters,type CreditStatus } from '../credit/CreditListParts';
 import { CLINIC_BILLING, clinicChargeLines, clinicCurrencies, clinicMoney, clinicPaymentMethods, type ClinicCurrency } from '../../domain/clinicBilling';
@@ -88,8 +89,22 @@ export function ClinicQuoteEditor({companyId,patient,services}:{companyId:string
  </section>;
 }
 
-export function ClinicBilling({companyId,canConfigure}:{companyId:string;canConfigure:boolean}) {
- const [view,setView]=useState<'pending'|'issued'|'settings'|'professionalFees'>('pending');
+export function ClinicBilling({companyId,canConfigure,receptionUnified=false}:{companyId:string;canConfigure:boolean;receptionUnified?:boolean}) {
+ const [view,setView]=useState<'pending'|'issued'|'settings'|'professionalFees'|'legacy'|'patient'>('pending');
+ type Patient={id:string;name:string;document:string|null};
+ const [patientQuery,setPatientQuery]=useState('');
+ const [patient,setPatient]=useState<Patient|null>(null);
+ const [people,setPeople]=useState<Patient[]>([]);
+ const [patientError,setPatientError]=useState('');
+ useEffect(()=>{
+  setPeople([]);setPatientError('');
+  if(!receptionUnified||view!=='patient'||patient||patientQuery.trim().length<2)return;
+  const c=new AbortController();
+  const timeout=setTimeout(()=>{void billingRequest<{patients:Patient[]}>(companyId,'/reception-patients?'+new URLSearchParams({q:patientQuery}),{signal:c.signal})
+   .then(r=>{if(!c.signal.aborted)setPeople(r.patients);})
+   .catch(e=>{if(!c.signal.aborted)setPatientError(e.message);});},250);
+  return ()=>{clearTimeout(timeout);c.abort();};
+ },[companyId,receptionUnified,view,patientQuery,patient]);
  const [query,setQuery]=useState('');const [creditStatus,setCreditStatus]=useState<CreditStatus>('all');
  const [rows,setRows]=useState<Charge[]>([]);
  const [page,setPage]=useState(0);const [next,setNext]=useState<number|null>(null);
@@ -112,21 +127,21 @@ export function ClinicBilling({companyId,canConfigure}:{companyId:string;canConf
  useEffect(()=>{const c=new AbortController();scope.current=c;return()=>c.abort();},[]);
  useEffect(()=>{
   const c=new AbortController();setLoading(true);setError('');setOpen('');
-  if(view==='professionalFees'){setLoading(false);return ()=>c.abort();}
+  if(view==='professionalFees'||view==='legacy'||(view==='patient'&&!patient)){setLoading(false);return ()=>c.abort();}
   if(view==='settings'){
    void billingRequest<{settings:Settings}>(companyId,'/settings',{signal:c.signal}).then(({settings:s})=>{
     if(!c.signal.aborted){setSettings(s);setTariffs(s.tariffs.map(t=>({...t,price:(t.unitCents/100).toFixed(2)})));}
    }).catch(e=>{if(!c.signal.aborted)setError(e.message);}).finally(()=>{if(!c.signal.aborted)setLoading(false);});
   }else{
    setRows([]);
-   void billingRequest<{charges:Charge[];nextOffset:number|null}>(companyId,'/queue?'+new URLSearchParams({state:view,offset:String(page),...(view==='issued'?{q:query,balance:creditStatus}:{})}),{signal:c.signal})
+   void billingRequest<{charges:Charge[];nextOffset:number|null}>(companyId,'/queue?'+new URLSearchParams({state:view,offset:String(page),...(view==='issued'?{q:query,balance:creditStatus}:view==='patient'&&patient?{state:'issued',patientId:patient.id}:{})}),{signal:c.signal})
    .then(r=>{if(!c.signal.aborted){setRows(r.charges);setNext(r.nextOffset);}})
    .catch(e=>{if(!c.signal.aborted)setError(e.message);}).finally(()=>{if(!c.signal.aborted)setLoading(false);});
   }
   return()=>c.abort();
- },[companyId,view,page,refresh,query,creditStatus]);
+ },[companyId,view,page,refresh,query,creditStatus,patient]);
  useEffect(()=>{
-  if(view!=='issued'||!open)return;
+  if((view!=='issued'&&view!=='patient')||!open)return;
   const c=new AbortController();setReceipts([]);
   void billingRequest<{receipts:Receipt[]}>(companyId,'/charges/'+open+'/receipts',{signal:c.signal})
   .then(r=>{if(!c.signal.aborted)setReceipts(r.receipts);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});
@@ -163,13 +178,21 @@ export function ClinicBilling({companyId,canConfigure}:{companyId:string;canConf
   w.focus();w.print();
  };
  return <div className="mx-auto max-w-5xl space-y-4 p-3 sm:p-6">
-  <header><h1 className="text-2xl font-semibold">Facturación clínica</h1><p className="text-sm text-slate-600">Presupuestos, cuentas de cobro internas y abonos. La factura fiscal se emite por el medio autorizado de la clínica.</p></header>
-  <nav aria-label="Facturación clínica" className="flex flex-wrap gap-2">{(['pending','issued',...(canConfigure?['settings','professionalFees']:[])] as typeof view[]).map(v=><button key={v} disabled={busy} aria-pressed={view===v} className={view===v?primary:secondary} onClick={()=>{setPage(0);setNotice('');setView(v);}}>{v==='pending'?'Pendientes':v==='issued'?'Emitidas y abonos':v==='professionalFees'?'Honorarios':'Tarifas y numeración'}</button>)}</nav>
+  <header><h1 className="text-2xl font-semibold">{receptionUnified?'Recepción':'Facturación clínica'}</h1><p className="text-sm text-slate-600">Presupuestos, cuentas de cobro internas y abonos. La factura fiscal se emite por el medio autorizado de la clínica.</p></header>
+  <nav aria-label="Facturación clínica" className="flex flex-wrap gap-2">{(['pending','issued',...(receptionUnified?['patient','legacy']:[]),...(canConfigure?['settings','professionalFees']:[])] as typeof view[]).map(v=><button key={v} disabled={busy} aria-pressed={view===v} className={view===v?primary:secondary} onClick={()=>{setPage(0);setNotice('');setView(v);}}>{v==='pending'?'Pendientes':v==='issued'?'Emitidas y abonos':v==='patient'?'Historial por paciente':v==='legacy'?'Pagos anteriores':v==='professionalFees'?'Honorarios':'Tarifas y numeración'}</button>)}</nav>
+  {view==='patient'&&<section className="space-y-2 rounded-xl border p-3" aria-label="Buscar paciente">
+   <label className="grid gap-1 text-sm sm:max-w-md">Busca por nombre o cédula
+    <input className={control} disabled={busy} maxLength={120} value={patientQuery} onChange={e=>{setPatient(null);setPatientQuery(e.target.value);setPage(0);setNotice('');setOpen('');}}/>
+   </label>
+   {patientError&&<p role="alert" className="text-sm text-rose-700">{patientError}</p>}
+   {!patient&&people.length>0&&<ul className="flex flex-wrap gap-2">{people.map(p=><li key={p.id}><button type="button" className={secondary} onClick={()=>{setPatient(p);setPatientQuery(p.name);setPage(0);}}>{p.name}{p.document?' · '+p.document:' · Sin cédula registrada'}</button></li>)}</ul>}
+   {patient&&<p className="text-sm"><strong>{patient.name}</strong>{patient.document?' · '+patient.document:''}</p>}
+  </section>}
   {view==='issued'&&<CreditFilters entity="Cuenta o paciente" query={query} status={creditStatus} allowAll disabled={busy}
    onQuery={value=>{setQuery(value);setPage(0);}} onStatus={value=>{setCreditStatus(value);setPage(0);}}/>}
   {error&&<p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
   {notice&&<p role="status" className="rounded-lg bg-teal-50 p-3 text-sm text-teal-900">{notice}</p>}
-  {view==='professionalFees'&&canConfigure?<ProfessionalFees companyId={companyId} request={billingRequest}/>:loading?<p role="status" className="text-sm">Cargando…</p>:view==='settings'&&canConfigure?<form className="space-y-3 rounded-xl border border-slate-200 bg-white p-4" onSubmit={e=>{e.preventDefault();void transact('/settings',{prefix:settings.prefix,nextNumber:settings.next_number,tariffs},'Configuración guardada.','PUT');}}>
+  {view==='professionalFees'&&canConfigure?<ProfessionalFees companyId={companyId} request={billingRequest}/>:view==='patient'&&!patient?<p className="text-sm text-slate-600">Selecciona al paciente para ver sus cuentas, abonos y saldos.</p>:view==='legacy'&&receptionUnified?<ReceptionHistory companyId={companyId}/>:loading?<p role="status" className="text-sm">Cargando…</p>:view==='settings'&&canConfigure?<form className="space-y-3 rounded-xl border border-slate-200 bg-white p-4" onSubmit={e=>{e.preventDefault();void transact('/settings',{prefix:settings.prefix,nextNumber:settings.next_number,tariffs},'Configuración guardada.','PUT');}}>
    <p className="text-sm">La numeración interna se fija antes de emitir la primera cuenta. Cambiar una tarifa no modifica presupuestos guardados.</p>
    <div className="flex flex-wrap gap-3">
     <label className="grid gap-1 text-sm">Prefijo interno <input maxLength={12} required className={control} disabled={busy||settings.issued_count>0} value={settings.prefix} onChange={e=>setSettings({...settings,prefix:e.target.value.toUpperCase()})}/></label>
@@ -184,6 +207,7 @@ export function ClinicBilling({companyId,canConfigure}:{companyId:string;canConf
    <button type="button" className={secondary} disabled={busy||tariffs.length>=80} onClick={()=>setTariffs(old=>[...old,{service:'',currency:'USD',price:''}])}>Añadir tarifa</button>{' '}
    <button className={primary} disabled={busy}>Guardar configuración</button>
   </form>:<>
+   {view==='patient'&&<h2 className="font-semibold">Cuentas emitidas, abonos y saldos</h2>}
    {!rows.length&&<p className="text-sm text-slate-600">{view==='pending'?'No hay presupuestos pendientes.':'No hay cuentas emitidas que coincidan con el filtro.'}</p>}
    {rows.map(c=><CreditCard key={c.id}
     heading={c.bill_number?`${c.bill_number} · ${c.patient_name}`:c.patient_name}
@@ -191,8 +215,8 @@ export function ClinicBilling({companyId,canConfigure}:{companyId:string;canConf
     total={clinicMoney(c.total_cents,c.currency)} paid={c.bill_number?clinicMoney(c.paid_cents,c.currency):undefined}
     balance={c.bill_number?clinicMoney(c.total_cents-c.paid_cents,c.currency):undefined}
     actions={<><button disabled={busy} className={secondary} aria-expanded={open===c.id} onClick={()=>{setOpen(open===c.id?'':c.id);setProfessional('');setFeeOptionsReady(false);setFiscal('');setAmount('');}}>{view==='pending'?'Revisar y emitir':'Abonos y detalle'}</button>
-     {c.bill_number&&<button className={secondary} onClick={()=>print(c)}>Imprimir cuenta</button>}</>}>
-    <ul className="text-sm text-slate-700">{c.lines.map((line,i)=><li key={i}>{line.quantity} × {line.service} · {clinicMoney(line.totalCents,c.currency)}</li>)}</ul>
+     {c.bill_number&&view!=='patient'&&<button className={secondary} onClick={()=>print(c)}>Imprimir cuenta</button>}</>}>
+    {view!=='patient'&&<ul className="text-sm text-slate-700">{c.lines.map((line,i)=><li key={i}>{line.quantity} × {line.service} · {clinicMoney(line.totalCents,c.currency)}</li>)}</ul>}
     {open===c.id&&view==='pending'&&<form className="space-y-2 border-t pt-2" onSubmit={e=>{e.preventDefault();void transact('/charges/'+c.id+'/issue',{fiscalReference:fiscal,professionalId:professional},'Cuenta emitida. Aparece en Emitidas y abonos.');}}>
      <label className="grid gap-1 text-sm">Número fiscal externo (opcional)<input maxLength={65} value={fiscal} disabled={busy} className={control} onChange={e=>setFiscal(e.target.value)}/></label>
      {feeOptionsError&&<p role="alert" className="text-sm text-rose-800">No se pudo consultar Profesionales. Cierra y vuelve a abrir el presupuesto.</p>}
@@ -204,7 +228,7 @@ export function ClinicBilling({companyId,canConfigure}:{companyId:string;canConf
      </label>}
      <button className={primary} disabled={busy||!feeOptionsReady}>Confirmar cuenta de cobro interna</button>
     </form>}
-    {open===c.id&&view==='issued'&&<>
+    {open===c.id&&(view==='issued'||view==='patient')&&<>
      <ul className="text-sm">{receipts.map(r=><li key={r.id}>{clinicMoney(r.amount_cents,c.currency)} · {r.method} · {new Date(r.created_at).toLocaleDateString('es-VE')}</li>)}</ul>
      {c.paid_cents<c.total_cents&&<form className="flex flex-wrap items-end gap-2 border-t pt-2" onSubmit={e=>{e.preventDefault();
       const signature=JSON.stringify([c.id,amount,method]);const requestId=request.current?.signature===signature?request.current.id:crypto.randomUUID();
@@ -219,5 +243,6 @@ export function ClinicBilling({companyId,canConfigure}:{companyId:string;canConf
    </CreditCard>)}
    <div className="flex gap-2">{page>0&&<button disabled={busy} className={secondary} onClick={()=>setPage(Math.max(0,page-30))}>Anterior</button>}{next!==null&&<button disabled={busy} className={secondary} onClick={()=>setPage(next)}>Siguiente</button>}</div>
   </>}
+  {view==='patient'&&patient&&<section className="space-y-2"><h2 className="font-semibold">Pagos y créditos anteriores</h2><ReceptionHistory key={patient.id} companyId={companyId} patientId={patient.id}/></section>}
  </div>;
 }

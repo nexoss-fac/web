@@ -64,6 +64,8 @@ jobs:
         run: node --experimental-strip-types --test server/routes/professionalFees.postgres.test.ts
       - name: Invoice print formats (PostgreSQL)
         run: node --experimental-strip-types --test server/routes/invoicePrintLayout.postgres.test.ts
+      - name: Intermed Recepción concurrency
+        run: node --experimental-strip-types --test server/routes/clinicReception.test.ts server/routes/clinicReception.postgres.test.ts
       - name: Production build
         run: npm run build
 

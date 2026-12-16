@@ -1,3 +1,4 @@
+import { unifiedReceptionEnabled } from './clinicReceptionScope.ts';
 import type { Express, Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { CLINIC_BILLING, clinicChargeLines, clinicCurrencies, clinicMinorUnits, clinicPaymentMethods } from '../../src/domain/clinicBilling.ts';
@@ -71,6 +72,75 @@ export function registerClinicBillingRoutes(app: Express, deps: {getNeonSql:type
       }
     };
 
+  // Legacy records stay in their original ledger; this bridge never issues or recopies a payment.
+  const legacy = (handler:Parameters<typeof withRole>[1]) => withRole(billing, async (req,res,sql,t) => {
+    if (!unifiedReceptionEnabled(t)) return res.status(404).json({error:'Historial de Recepción no habilitado.'});
+    return handler(req,res,sql,t);
+  });
+  app.get(CLINIC_BILLING + '/reception-availability',withRole(billing,async(_req,res,_sql,t)=>{
+    return res.json({enabled:unifiedReceptionEnabled(t)});
+  }));
+  app.get(CLINIC_BILLING + '/reception-patients',legacy(async(req,res,sql,t)=>{
+    const q=safe(req.query.q,120);
+    if(q.length<2)return res.json({patients:[]});
+    const patients=await sql`SELECT p.id,trim(concat_ws(' ',p.first_name,p.last_name)) AS name,p.national_id AS document
+      FROM health_patients p
+      WHERE position(lower(${q}) IN lower(concat_ws(' ',p.first_name,p.last_name,p.national_id)))>0
+      AND (EXISTS(SELECT 1 FROM health_payments h WHERE h.patient_id=p.id)
+        OR EXISTS(SELECT 1 FROM health_billing_charges c WHERE c.company_id=${t.companyId} AND c.patient_id=p.id AND c.billed_at IS NOT NULL))
+      ORDER BY p.last_name,p.first_name,p.id LIMIT 15`;
+    return res.json({patients});
+  }));
+  app.get(CLINIC_BILLING + '/prior-payments',legacy(async(req,res,sql)=>{
+    const q = safe(req.query.q,120);
+    const patientId=req.query.patientId===undefined?'':req.query.patientId;
+    if(patientId!==''&&!validId(patientId))return res.status(400).json({error:'Paciente no válido.'});
+    const offset = Number(req.query.offset ?? 0);
+    if (!Number.isInteger(offset)||offset<0||offset>20000) return res.status(400).json({error:'Página no válida.'});
+    const rows=await sql`SELECT h.id,h.invoice_number,h.status,h.method,h.currency,h.amount,h.created_at,h.paid_at,
+      trim(concat_ws(' ', p.first_name,p.last_name)) AS patient_name,
+      COALESCE(a.total,0) AS installments, nullif(trim(h.sale_id),'') IS NOT NULL AS linked_sale
+      FROM health_payments h JOIN health_patients p ON p.id=h.patient_id
+      LEFT JOIN LATERAL (SELECT sum(i.amount) AS total FROM health_payment_installments i WHERE i.payment_id=h.id) a ON true
+      WHERE (${patientId}='' OR h.patient_id=${patientId})
+      AND position(lower(${q}) IN lower(concat_ws(' ',p.first_name,p.last_name,h.invoice_number)))>0
+      ORDER BY h.created_at DESC,h.id DESC LIMIT 31 OFFSET ${offset}`;
+    return res.json({items:rows.slice(0,30),nextOffset:rows.length>30?offset+30:null});
+  }));
+  app.get(CLINIC_BILLING + '/prior-payments/:id/receipts',legacy(async(req,res,sql)=>{
+    if(!validId(req.params.id))return res.status(400).json({error:'Cuenta no válida.'});
+    const items=await sql`SELECT id,amount,method,paid_at,reference FROM health_payment_installments
+      WHERE payment_id=${req.params.id} ORDER BY paid_at DESC,id DESC LIMIT 100`;
+    return res.json({items});
+  }));
+  app.post(CLINIC_BILLING + '/prior-payments/:id/receipts',legacy(async(req,res,sql,t)=>{
+    const id=req.params.id, requestId=req.body?.requestId;
+    const cents=clinicMinorUnits(req.body?.amount);
+    const method=clinicPaymentMethods.find(m=>m===req.body?.method);
+    const ref=safe(req.body?.reference,120);
+    if(!validId(id)||!isUUID(requestId)||cents===null||!method||(req.body?.reference&&!ref)
+       || (['Pago móvil','Transferencia','Tarjeta'].includes(method)&&!ref))
+      return res.status(400).json({error:'Completa monto, método y referencia para el pago electrónico.'});
+    const amount=(cents/100).toFixed(2);
+    // The second statement takes a fresh snapshot after the per-account lock.
+    // Do not collect here if the legacy row points to a sales invoice.
+    const [,registered]=await sql.transaction([
+      sql`SELECT id FROM health_payments WHERE id=${id} FOR UPDATE`,
+      sql`INSERT INTO health_payment_installments(id,payment_id,amount,method,reference,created_by)
+        SELECT ${requestId},h.id,${amount}::numeric,${method},${ref||null},${t.uid}
+        FROM health_payments h WHERE h.id=${id} AND h.status='pending' AND nullif(trim(h.sale_id),'') IS NULL
+        AND h.amount-COALESCE((SELECT sum(i.amount) FROM health_payment_installments i WHERE i.payment_id=h.id),0)>=${amount}::numeric
+        AND NOT EXISTS (SELECT 1 FROM health_payment_installments i
+          WHERE i.payment_id=h.id AND ${ref}<>'' AND lower(trim(i.reference))=lower(${ref}))
+        ON CONFLICT (id) DO NOTHING RETURNING id`,
+    ], {isolationLevel:'ReadCommitted'});
+    if (registered.length) return res.status(201).json({recorded:true});
+    const [prior]=await sql`SELECT id FROM health_payment_installments WHERE id=${requestId}
+      AND payment_id=${id} AND amount=${amount}::numeric AND method=${method}
+      AND reference IS NOT DISTINCT FROM ${ref||null}::text AND created_by=${t.uid}`;
+    return prior ? res.json({recorded:true}) : res.status(409).json({error:'La cuenta no admite el abono, ya existe la referencia o el monto supera el saldo. Actualiza el historial.'});
+  }));
+
   app.get(CLINIC_BILLING + '/settings',withRole([...billing,'doctor'],async(_req,res,sql,t)=>{
     const [settings] = await sql`SELECT prefix,next_number,issued_count,tariffs FROM health_billing_settings WHERE company_id = ${t.companyId}`;
     return res.json({settings:settings || {prefix:'CL',next_number:1,issued_count:0,tariffs:[]}});
@@ -113,15 +183,18 @@ export function registerClinicBillingRoutes(app: Express, deps: {getNeonSql:type
 
   app.get(CLINIC_BILLING + '/queue', withRole(billing,async(req,res,sql,t)=>{
     const issued = req.query.state === 'issued';
+    const patientId=req.query.patientId===undefined?'':req.query.patientId;
+    if(patientId!==''&&(!issued||!validId(patientId)||!unifiedReceptionEnabled(t)))return res.status(400).json({error:'Filtro de paciente no disponible.'});
     const search=issued&&typeof req.query.q==='string'?req.query.q.trim().slice(0,120):'';
     const balance=issued&&(req.query.balance==='open'||req.query.balance==='paid')?req.query.balance:'all';
 
     const offset=req.query.offset===undefined?0:Number(req.query.offset);
     if (!Number.isInteger(offset)||offset<0||offset>20000) return res.status(400).json({error:'Página no válida.'});
-    const rows=await sql`SELECT c.id,c.lines,c.currency,c.total_cents,c.paid_cents,c.created_at,c.billed_at,c.bill_number,c.fiscal_reference,
+    const rows=await sql`SELECT c.id,CASE WHEN ${patientId}='' THEN c.lines ELSE '[]'::jsonb END AS lines,c.currency,c.total_cents,c.paid_cents,c.created_at,c.billed_at,c.bill_number,c.fiscal_reference,
       coalesce(c.bill_name,trim(concat_ws(' ',p.first_name,p.last_name))) AS patient_name,
       coalesce(c.bill_document,p.national_id) AS patient_document
       FROM health_billing_charges c JOIN health_patients p ON p.id=c.patient_id WHERE c.company_id=${t.companyId} AND (c.billed_at IS NOT NULL)=${issued}
+      AND (${patientId}='' OR c.patient_id=${patientId})
       AND position(lower(${search}) IN lower(concat_ws(' ',c.bill_number,c.fiscal_reference,
         coalesce(c.bill_name,trim(concat_ws(' ',p.first_name,p.last_name))))))>0
       AND CASE ${balance} WHEN 'open' THEN c.total_cents>c.paid_cents WHEN 'paid' THEN c.total_cents<=c.paid_cents ELSE true END
