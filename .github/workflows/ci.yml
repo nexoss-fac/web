@@ -63,7 +63,7 @@ jobs:
       - name: Professional fee modes (PostgreSQL)
         run: node --experimental-strip-types --test server/routes/professionalFees.postgres.test.ts
       - name: Invoice print formats (PostgreSQL)
-        run: node --experimental-strip-types --test server/routes/invoicePrintLayout.postgres.test.ts
+        run: node --import tsx --test server/routes/invoicePrintLayout.postgres.test.ts
       - name: Production build
         run: npm run build
 
