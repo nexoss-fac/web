@@ -1,3 +1,5 @@
+import { FITGURT_ORDER_PICKER_COMPANY_ID } from '../../src/domain/orderProducts.ts';
+
 type LookupRow = { id?: unknown; name?: unknown; document?: unknown; phone?: unknown; address?: unknown };
 type Read = (sql: string, values: unknown[]) => Promise<LookupRow[]>;
 
@@ -10,6 +12,10 @@ const nameSelect = `COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.name, NULLIF(c.surname
 const foldInSql = (expression: string) =>
   `translate(lower(${expression}), 'áàäâãåéèëêíìïîóòöôõúùüûñç', 'aaaaaaeeeeiiiiooooouuuunc')`;
 const fullName = foldInSql(`CONCAT_WS(' ', c.name, c.surname, c.trade_name)`);
+const displayedDocument = `COALESCE(NULLIF(btrim(c.document_display), ''), NULLIF(btrim(c.document_normalized), ''), '')`;
+const onlyValidSantoTome = (companyId: string) => companyId === FITGURT_ORDER_PICKER_COMPANY_ID
+  ? `AND (strpos(regexp_replace(${fullName}, '[^a-z0-9]+', ' ', 'g'), 'santo tome') = 0 OR ${displayedDocument} <> '')`
+  : '';
 
 export function normalizeOrderCustomerSearch(value: unknown) {
   if (typeof value !== 'string') return null;
@@ -30,8 +36,8 @@ export async function queryOrderCustomerSuggestions(read: Read, companyId: strin
   const search = normalizeOrderCustomerSearch(rawSearch);
   if (!search) return [];
   const rows = await read(
-    `SELECT c.id, ${nameSelect}, c.document_display AS document
-     ${FROM_CUSTOMERS}
+    `SELECT c.id, ${nameSelect}, ${displayedDocument} AS document
+     ${FROM_CUSTOMERS} ${onlyValidSantoTome(companyId)}
      AND (strpos(${fullName}, $2) > 0 OR ($3 <> '' AND strpos(c.document_normalized, $3) > 0))
      ORDER BY CASE WHEN $3 <> '' AND c.document_normalized = $3 THEN 0
                    WHEN strpos(${fullName}, $2) = 1 THEN 1 ELSE 2 END,
@@ -46,9 +52,9 @@ export async function queryOrderCustomerDetails(read: Read, companyId: string, r
   const id = trimField(rawId,80);
   if (id !== rawId || !/^[A-Za-z0-9-]{1,80}$/.test(id)) return null;
   const [row] = await read(
-    `SELECT c.id, ${nameSelect}, c.document_display AS document, c.phone,
+    `SELECT c.id, ${nameSelect}, ${displayedDocument} AS document, c.phone,
        c.fiscal_address AS address
-     ${FROM_CUSTOMERS} AND c.id = $2
+     ${FROM_CUSTOMERS} ${onlyValidSantoTome(companyId)} AND c.id = $2
      LIMIT 1`,
     [companyId,id],
   );
