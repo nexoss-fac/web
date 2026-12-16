@@ -42,7 +42,7 @@ import { COMPANY_INDUSTRIES, resolveIndustryTemplate } from '../../domain/compan
 interface ProductFormModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (productData: Omit<ShoeProduct, 'id' | 'created_at'>) => void;
+  onSave: (productData: Omit<ShoeProduct, 'id' | 'created_at'>) => void | Promise<boolean>;
   onSaveBulk?: (productsData: Omit<ShoeProduct, 'id' | 'created_at'>[]) => void;
   editingProduct?: ShoeProduct | null;
   isDuplicating?: boolean;
@@ -167,6 +167,13 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
   // Image Compression State (ensures images stay < 500KB with high clarity)
   const [isCompressingImage, setIsCompressingImage] = useState(false);
+  const [isSavingProduct, setIsSavingProduct] = useState(false);
+  const [productSaveError, setProductSaveError] = useState('');
+  const savingProductRef = useRef(false);
+  const singlePhotoOnly = Boolean(editingProduct && !isDuplicating);
+  useEffect(() => {
+    if (isOpen) setProductSaveError('');
+  }, [isOpen, editingProduct?.id]);
   const [compressionInfo, setCompressionInfo] = useState<CompressionResult | null>(null);
 
   // AI Recognition State
@@ -741,8 +748,24 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
-    void handleMultipleImageFiles(files);
+    void handleSelectedImageFiles(files);
     e.target.value = '';
+  };
+
+  const handleSelectedImageFiles = async (files: File[]) => {
+    if (savingProductRef.current || isCompressingImage) return;
+    setProductSaveError('');
+    if (!singlePhotoOnly) return handleMultipleImageFiles(files);
+    if (files.length !== 1) {
+      setProductSaveError('Selecciona una sola foto para esta ficha.');
+      return;
+    }
+    try {
+      await processImageFile(files[0]);
+      setColorImages([]);
+    } catch {
+      setProductSaveError('No se pudo abrir la foto. Prueba con un archivo JPG, PNG o WebP.');
+    }
   };
 
   const handleMultipleImageFiles = async (files: File[]) => {
@@ -826,7 +849,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     e.preventDefault();
     setIsDraggingFile(false);
     const files = Array.from(e.dataTransfer.files || []);
-    if (files.length) void handleMultipleImageFiles(files);
+    if (files.length) void handleSelectedImageFiles(files);
   };
 
   const updateColorImage = (id: string, patch: Partial<ColorImageItem>) => {
@@ -843,6 +866,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   };
 
   const handleCloseModal = () => {
+    if (savingProductRef.current) return;
     stopCamera();
     onClose();
   };
@@ -915,6 +939,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isCompressingImage || savingProductRef.current) return;
+    setProductSaveError('');
     const aiBatchMode = entryMode === 'multi' && colorImages.length > 0 && !editingProduct;
     if (!aiBatchMode && (!nombre.trim() || !sku.trim())) {
       alert('Por favor ingresa el nombre y código SKU del producto, o carga una foto para que la IA complete la ficha y el sistema genere un SKU provisional.');
@@ -926,152 +952,176 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       return;
     }
 
-    stopCamera();
-
-    // Verify and compress image data URL before saving to guarantee low storage weight
-    let finalImagen = imagen.trim();
-    if (finalImagen.startsWith('data:image/')) {
-      try {
-        const compressed = await compressImageDataUrl(finalImagen, {
-          maxDimension: 1280,
-          quality: 0.82,
-          maxSizeBytes: 500 * 1024,
-        });
-        finalImagen = compressed.dataUrl;
-      } catch (err) {
-        console.warn('Image verification on submit:', err);
-      }
+    const savingSingle = entryMode !== 'multi' || Boolean(editingProduct);
+    if (savingSingle) {
+      savingProductRef.current = true;
+      setIsSavingProduct(true);
     }
+    try {
+      stopCamera();
 
-    const baseProductData = {
-      nombre: nombre.trim(),
-      categoria,
-      clasificacion_inventario: clasificacionInventario,
-      marca: marca.trim() || 'Genérica',
-      modelo: modeloFabricante.trim() || undefined,
-      tipo,
-      color: color.trim() || 'Estándar',
-      moneda: 'USD' as const,
-      costo: parsedCosto,
-      precio: parsedPrecio,
-      stock_minimo: parseCatalogQuantity(stockMinimo, 2),
-      activo: true,
-      descripcion: descripcion.trim() || undefined,
-      genero: genero.trim() || undefined,
-      es_original: esOriginal,
-      codigo_barras: codigoBarras.replace(/\s+/g, '').trim() || undefined,
-      imagen:
-        finalImagen ||
-        (categoria === 'Gorras'
-          ? '/shoe-placeholder.svg'
-          : categoria === 'Medias'
-          ? '/shoe-placeholder.svg'
-          : categoria === 'Accesorios'
-          ? '/shoe-placeholder.svg'
-          : '/shoe-placeholder.svg'),
-    };
-
-    if (entryMode === 'multi' && !editingProduct) {
-      // Si hay varias fotos, cada foto representa un producto independiente.
-      // En este modo cada tarjeta trae su propia talla y stock, por lo que no exigimos la tabla de tallas compartidas.
-      // Comparten costo/precio del formulario, pero pueden tener nombre, SKU, color, talla y stock propios.
-      if (colorImages.length > 1) {
-        const itemsToCreate = colorImages.map((item, index) => {
-          const variantSku = item.sku?.trim().toUpperCase() || `AUTO-${Date.now().toString().slice(-8)}-${String(index + 1).padStart(2,'0')}`;
-          return {
-          ...baseProductData,
-          costo: Number(item.costo ?? parsedCosto),
-          precio: Number(item.precio ?? parsedPrecio),
-          nombre: item.nombre?.trim() || `${nombre.trim() || 'Producto por identificar'} ${index + 1}`,
-          sku: variantSku,
-          codigo_barras: undefined,
-          marca: item.marca?.trim() || baseProductData.marca,
-          tipo: item.tipo || baseProductData.tipo,
-          genero: item.genero || baseProductData.genero,
-          descripcion: item.descripcion?.trim() || baseProductData.descripcion,
-          color: item.color?.trim() || 'Estándar',
-          imagen: item.imagen,
-          talla: item.talla?.trim() || singleTalla,
-          stock: Number(item.stock ?? 0),
-          };
-        });
-        if (onSaveBulk) onSaveBulk(itemsToCreate); else itemsToCreate.forEach((item) => onSave(item));
-        onClose();
-        return;
+      // Verify and compress image data URL before saving to guarantee low storage weight
+      let finalImagen = imagen.trim();
+      if (finalImagen.startsWith('data:image/') && finalImagen !== editingProduct?.imagen) {
+        try {
+          const compressed = await compressImageDataUrl(finalImagen, {
+            maxDimension: 1280,
+            quality: 0.82,
+            maxSizeBytes: 500 * 1024,
+          });
+          if (!compressed.width || !compressed.height || compressed.compressedSize > 500 * 1024) {
+            setProductSaveError('No se pudo preparar la foto. Prueba con un JPG, PNG o WebP de menor tamaño.');
+            return;
+          }
+          finalImagen = compressed.dataUrl;
+        } catch (err) {
+          console.warn('Image verification on submit:', err);
+          setProductSaveError('No se pudo preparar la foto para guardarla.');
+          return;
+        }
       }
 
-      if (activeSizes.length === 0) {
-        alert('Debes seleccionar al menos una talla para el modelo.');
-        return;
-      }
+      const baseProductData = {
+        nombre: nombre.trim(),
+        categoria,
+        clasificacion_inventario: clasificacionInventario,
+        marca: marca.trim() || 'Genérica',
+        modelo: modeloFabricante.trim() || undefined,
+        tipo,
+        color: color.trim() || 'Estándar',
+        moneda: 'USD' as const,
+        costo: parsedCosto,
+        precio: parsedPrecio,
+        stock_minimo: parseCatalogQuantity(stockMinimo, 2),
+        activo: true,
+        descripcion: descripcion.trim() || undefined,
+        genero: genero.trim() || undefined,
+        es_original: esOriginal,
+        codigo_barras: codigoBarras.replace(/\s+/g, '').trim() || undefined,
+        imagen:
+          finalImagen ||
+          (categoria === 'Gorras'
+            ? '/shoe-placeholder.svg'
+            : categoria === 'Medias'
+            ? '/shoe-placeholder.svg'
+            : categoria === 'Accesorios'
+            ? '/shoe-placeholder.svg'
+            : '/shoe-placeholder.svg'),
+      };
 
-      // Check if user specified multiple colors (e.g. "Negro, Blanco")
-      const colorTokens = color
-        .split(/[,/;]/)
-        .map((c) => c.trim())
-        .filter(Boolean);
+      if (entryMode === 'multi' && !editingProduct) {
+        // Si hay varias fotos, cada foto representa un producto independiente.
+        // En este modo cada tarjeta trae su propia talla y stock, por lo que no exigimos la tabla de tallas compartidas.
+        // Comparten costo/precio del formulario, pero pueden tener nombre, SKU, color, talla y stock propios.
+        if (colorImages.length > 1) {
+          const itemsToCreate = colorImages.map((item, index) => {
+            const variantSku = item.sku?.trim().toUpperCase() || `AUTO-${Date.now().toString().slice(-8)}-${String(index + 1).padStart(2,'0')}`;
+            return {
+            ...baseProductData,
+            costo: Number(item.costo ?? parsedCosto),
+            precio: Number(item.precio ?? parsedPrecio),
+            nombre: item.nombre?.trim() || `${nombre.trim() || 'Producto por identificar'} ${index + 1}`,
+            sku: variantSku,
+            codigo_barras: undefined,
+            marca: item.marca?.trim() || baseProductData.marca,
+            tipo: item.tipo || baseProductData.tipo,
+            genero: item.genero || baseProductData.genero,
+            descripcion: item.descripcion?.trim() || baseProductData.descripcion,
+            color: item.color?.trim() || 'Estándar',
+            imagen: item.imagen,
+            talla: item.talla?.trim() || singleTalla,
+            stock: Number(item.stock ?? 0),
+            };
+          });
+          if (onSaveBulk) onSaveBulk(itemsToCreate); else itemsToCreate.forEach((item) => onSave(item));
+          onClose();
+          return;
+        }
 
-      const itemsToCreate: Omit<ShoeProduct, 'id' | 'created_at'>[] = [];
-      // Si se cargaron varias fotos, cada foto es una variante de color.
-      // Todas comparten costo, precio, marca, modelo y tallas; solo cambia color/imagen/SKU.
-      const colorVariants = colorImages.length > 0
-        ? colorImages.map((v) => ({ color: v.color.trim() || 'Estándar', imagen: v.imagen }))
-        : colorTokens.map((c) => ({ color: c, imagen: finalImagen }));
+        if (activeSizes.length === 0) {
+          alert('Debes seleccionar al menos una talla para el modelo.');
+          return;
+        }
 
-      if (colorVariants.length > 1 && activeSizes.some((size) => size.codigo_barras?.trim())) {
-        alert('Has escaneado códigos EAN/UPC por talla, pero hay varios colores. Para no asignar un código de fabricante al color incorrecto, registra cada color por separado o edita cada variante después de guardarla.');
-        return;
-      }
+        // Check if user specified multiple colors (e.g. "Negro, Blanco")
+        const colorTokens = color
+          .split(/[,/;]/)
+          .map((c) => c.trim())
+          .filter(Boolean);
 
-      if (colorVariants.length > 1) {
-        colorVariants.forEach((variant) => {
+        const itemsToCreate: Omit<ShoeProduct, 'id' | 'created_at'>[] = [];
+        // Si se cargaron varias fotos, cada foto es una variante de color.
+        // Todas comparten costo, precio, marca, modelo y tallas; solo cambia color/imagen/SKU.
+        const colorVariants = colorImages.length > 0
+          ? colorImages.map((v) => ({ color: v.color.trim() || 'Estándar', imagen: v.imagen }))
+          : colorTokens.map((c) => ({ color: c, imagen: finalImagen }));
+
+        if (colorVariants.length > 1 && activeSizes.some((size) => size.codigo_barras?.trim())) {
+          alert('Has escaneado códigos EAN/UPC por talla, pero hay varios colores. Para no asignar un código de fabricante al color incorrecto, registra cada color por separado o edita cada variante después de guardarla.');
+          return;
+        }
+
+        if (colorVariants.length > 1) {
+          colorVariants.forEach((variant) => {
+            activeSizes.forEach((s) => {
+              const formattedTalla = s.talla.replace(/\s+/g, '');
+              const colorCode = variant.color.substring(0, 3).replace(/[^A-Za-z0-9]/g, '').toUpperCase() || 'COL';
+              itemsToCreate.push({
+                ...baseProductData,
+                color: variant.color,
+                imagen: variant.imagen,
+                sku: `${sku.trim().toUpperCase()}-${colorCode}-${formattedTalla}`,
+                codigo_barras: undefined,
+                talla: s.talla,
+                stock: s.stock,
+              });
+            });
+          });
+        } else {
+          const variant = colorVariants[0] || { color: color.trim() || 'Estándar', imagen: finalImagen };
           activeSizes.forEach((s) => {
             const formattedTalla = s.talla.replace(/\s+/g, '');
-            const colorCode = variant.color.substring(0, 3).replace(/[^A-Za-z0-9]/g, '').toUpperCase() || 'COL';
             itemsToCreate.push({
               ...baseProductData,
               color: variant.color,
               imagen: variant.imagen,
-              sku: `${sku.trim().toUpperCase()}-${colorCode}-${formattedTalla}`,
-              codigo_barras: undefined,
+              sku: `${sku.trim().toUpperCase()}-${formattedTalla}`,
+              codigo_barras: s.codigo_barras?.trim() || undefined,
               talla: s.talla,
               stock: s.stock,
             });
           });
-        });
+        }
+
+        if (onSaveBulk) {
+          onSaveBulk(itemsToCreate);
+        } else {
+          itemsToCreate.forEach((item) => onSave(item));
+        }
       } else {
-        const variant = colorVariants[0] || { color: color.trim() || 'Estándar', imagen: finalImagen };
-        activeSizes.forEach((s) => {
-          const formattedTalla = s.talla.replace(/\s+/g, '');
-          itemsToCreate.push({
-            ...baseProductData,
-            color: variant.color,
-            imagen: variant.imagen,
-            sku: `${sku.trim().toUpperCase()}-${formattedTalla}`,
-            codigo_barras: s.codigo_barras?.trim() || undefined,
-            talla: s.talla,
-            stock: s.stock,
-          });
+        // Keep the draft and its photo until the server confirms the save.
+        const saved = await onSave({
+          ...baseProductData,
+          sku: sku.trim().toUpperCase(),
+          codigo_barras: codigoBarras.replace(/\s+/g, '').trim() || (isFootwear ? undefined : legacyInternalBarcodeForSku(sku)),
+          talla: singleTalla,
+          stock: parseCatalogQuantity(singleStock),
         });
+        if (saved === false) {
+          setProductSaveError('No se confirmó el guardado. La foto sigue aquí; vuelve a intentarlo.');
+          return;
+        }
       }
 
-      if (onSaveBulk) {
-        onSaveBulk(itemsToCreate);
-      } else {
-        itemsToCreate.forEach((item) => onSave(item));
+      onClose();
+    } catch {
+      setProductSaveError('No se pudo guardar el producto. La ficha sigue abierta para que puedas reintentar.');
+    } finally {
+      if (savingSingle) {
+        savingProductRef.current = false;
+        setIsSavingProduct(false);
       }
-    } else {
-      // Single Item
-      onSave({
-        ...baseProductData,
-        sku: sku.trim().toUpperCase(),
-        codigo_barras: codigoBarras.replace(/\s+/g, '').trim() || (isFootwear ? undefined : legacyInternalBarcodeForSku(sku)),
-        talla: singleTalla,
-        stock: parseCatalogQuantity(singleStock),
-      });
     }
-
-    onClose();
   };
 
   const footwearCategories: { key: ProductCategory; label: string; icon: string }[] = [
@@ -1900,14 +1950,14 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               >
                 <Upload className="w-6 h-6 text-slate-400" />
                 <p className="font-semibold text-slate-700 text-xs">
-                  Haz clic o arrastra varias imágenes aquí
+                  {singlePhotoOnly ? 'Elige o arrastra una foto' : 'Haz clic o arrastra varias imágenes aquí'}
                 </p>
-                <p className="text-[10px] text-slate-400">JPG, PNG o WebP • varias a la vez • cada foto puede ser un color</p>
+                <p className="text-[10px] text-slate-400">JPG, PNG o WebP{!singlePhotoOnly && ' • varias a la vez • cada foto puede ser un color'}</p>
               </div>
             )}
 
             {/* MULTI-COLOR IMAGE VARIANTS */}
-            {colorImages.length > 0 && (
+            {!singlePhotoOnly && colorImages.length > 0 && (
               <div className="space-y-2 p-3 bg-indigo-50/60 border border-indigo-200 rounded-xl">
                 <div className="flex items-center justify-between gap-2">
                   <div>
@@ -1958,7 +2008,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               ref={fileInputRef}
               type="file"
               accept="image/*"
-              multiple
+              multiple={!singlePhotoOnly}
               onChange={handleFileChange}
               className="hidden"
             />
@@ -2086,6 +2136,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             )}
           </div>
 
+          {productSaveError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-800">{productSaveError}</p>}
           {/* Footer Actions */}
           <div className="pt-4 border-t border-slate-200 flex items-center justify-between gap-3">
             <button
@@ -2098,11 +2149,12 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
             <button
               type="submit"
-              className="px-4 py-2 sm:px-5 sm:py-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold text-xs rounded-xl shadow-xs flex items-center gap-2 transition cursor-pointer whitespace-nowrap"
+              disabled={isCompressingImage || isSavingProduct}
+              className="disabled:opacity-50 px-4 py-2 sm:px-5 sm:py-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold text-xs rounded-xl shadow-xs flex items-center gap-2 transition cursor-pointer whitespace-nowrap"
             >
               <Check className="w-4 h-4 shrink-0" />
               <span>
-                {editingProduct
+                {isSavingProduct ? 'Guardando…' : editingProduct
                   ? 'Guardar Cambios'
                   : entryMode === 'multi'
                   ? `Guardar Modelo (${activeSizes.length} Tallas, ${totalPairsCount} pares)`
@@ -2116,3 +2168,4 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     </div>
   );
 };
+
