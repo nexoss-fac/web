@@ -98,7 +98,7 @@ const ROLE_POLICY: Record<MembershipRole, RolePolicy> = {
   },
   cashier: {
     allow: [
-      { methods: ['GET'], route: /^\/health\/billing\/(?:queue|charges\/[^/]+\/receipts)$/ },
+      { methods: ['GET'], route: /^\/health\/billing\/(?:queue|fee-professional-options|charges\/[^/]+\/receipts)$/ },
       { methods: ['POST'], route: /^\/health\/billing\/charges\/[^/]+\/(?:issue|receipts)$/ },
       { methods: 'read', route: /^\/pos\/(?:state|version)$/ },
       { methods: ['GET','PUT'], route: /^\/pos\/vat-agent$/ },
