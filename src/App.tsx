@@ -1,3 +1,4 @@
+import {allowsLexxWorkspace} from './domain/lexxWorkspace';
 import { FITGURT_DELIVERY_COMPANY_ID } from './domain/commercialDeliveryDate';
 import { hasOrderPickers, isOrderManufacturing } from './domain/orderProducts';
 /**
@@ -57,7 +58,7 @@ function ViewFallback() {
 function AppContent() {
   const [activeTab, setActiveTabState] = useState<NavigationTab>(() => localStorage.getItem('nexoss_active_company_industry') === 'health' ? 'health' : 'pos');
   // Escáner de gastos con cámara: se abre desde la barra inferior del teléfono.
-  const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [scannerSource, setScannerSource] = useState<'mobile'|'lexx'|null>(null);
   const [isGlobalAleOpen, setIsGlobalAleOpen] = useState(false);
   const [isAleMenuOpen, setIsAleMenuOpen] = useState(false);
   const [lexxChatCompany,setLexxChatCompany]=useState('');
@@ -82,14 +83,21 @@ function AppContent() {
       .catch(()=>{if(!ctl.signal.aborted)setShelfAvailability('');});
     return () => ctl.abort();
   }, [activeCompanyId, companyRole, currentUser?.uid]);
+  const allowsLexxHere=allowsLexxWorkspace(activeTab);
+  useEffect(()=>{
+    if(allowsLexxHere)return;
+    setIsAleMenuOpen(false);
+    setIsGlobalAleOpen(false);
+    setScannerSource(source=>source==='lexx'?null:source);
+  },[allowsLexxHere]);
   const canUseLexxCollections = isCompanyAdmin && Boolean(activeCompanyId);
   const lexxMode=companyIndustry==='health'?'clinic':companyIndustry==='food_manufacturing'&&activeCompanyId===FITGURT_DELIVERY_COMPANY_ID?'fitgurt':hasMakdCreditWorkspace(activeCompanyId,companyIndustry)?'makd':'commercial';
   useEffect(()=>{setLexxChatCompany('');setLexxGmailReturn(null);},[activeCompanyId,companyRole]);
   useEffect(()=>{
-    if(isAuthLoading||!currentUser||companyRole!=='owner'||!activeCompanyId)return;
+    if(!allowsLexxHere||isAuthLoading||!currentUser||companyRole!=='owner'||!activeCompanyId)return;
     const callback=takeGmailCallback(activeCompanyId);
     if(callback){setLexxGmailReturn({companyId:activeCompanyId,callback});setLexxChatCompany(activeCompanyId);}
-  },[activeCompanyId,companyRole,isAuthLoading,currentUser]);
+  },[activeCompanyId,companyRole,isAuthLoading,currentUser,allowsLexxHere]);
   // MAKD SHOP no utiliza el flujo de cobranza/supervisión de anaqueles.
   // La restricción es de presentación y navegación para esta empresa únicamente.
   const isMakdCompany = selectedCompanyName.toLowerCase().includes('makd');
@@ -151,7 +159,7 @@ function AppContent() {
     if (!uid) return false;
     try { return localStorage.getItem(lexxPreferenceKey) === '1'; } catch { return false; }
   })();
-  const canSeeLexx = companyIndustry !== 'health' || isCompanyAdmin;
+  const canSeeLexx = allowsLexxHere && (companyIndustry !== 'health' || isCompanyAdmin);
   function setLexxHidden(hidden:boolean) {
     setIsAleMenuOpen(false);
     setLexxVisibility({uid,hidden});
@@ -268,7 +276,7 @@ function AppContent() {
                 <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-50 text-cyan-800"><Bot className="h-5 w-5"/></span>
                 <span><span className="block text-sm font-bold text-slate-800">Hablar con Lexx</span><span className="block text-[11px] text-slate-500">Consultar facturas y adjuntar comprobantes de pago</span></span>
               </button>}
-              <button role="menuitem" type="button" onClick={() => { setIsAleMenuOpen(false); setIsScannerOpen(true); }} className="flex w-full items-center gap-3 rounded-xl p-3 text-left hover:bg-indigo-50 transition">
+              <button role="menuitem" type="button" onClick={() => { setIsAleMenuOpen(false); setScannerSource('lexx'); }} className="flex w-full items-center gap-3 rounded-xl p-3 text-left hover:bg-indigo-50 transition">
                 <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-50 text-rose-600"><ReceiptText className="h-5 w-5" /></span>
                 <span className="min-w-0 flex-1"><span className="block text-sm font-bold text-slate-800">Registrar gasto con IA</span><span className="block text-[11px] text-slate-500">Leer factura o comprobante y preparar el gasto</span></span>
               </button>
@@ -316,10 +324,10 @@ function AppContent() {
           </button>
           </div>
         </div>}
-        {canUseLexxCollections&&lexxChatCompany===activeCompanyId&&<Suspense fallback={null}><LexxCollectionsDialog key={activeCompanyId} companyId={activeCompanyId} companyName={selectedCompanyName} mode={lexxMode} gmailCallback={lexxGmailReturn?.companyId===activeCompanyId?lexxGmailReturn.callback:null} onOpenLedger={(cashea)=>{setLexxChatCompany('');setActiveTab(cashea?'conciliacion':lexxMode==='clinic'?'clinicBilling':lexxMode==='fitgurt'?'collections':'credit');}} onClose={()=>{setLexxChatCompany('');setLexxGmailReturn(null);}}/></Suspense>}
+        {canUseLexxCollections&&lexxChatCompany===activeCompanyId&&<Suspense fallback={null}><LexxCollectionsDialog key={activeCompanyId} companyId={activeCompanyId} companyName={selectedCompanyName} mode={lexxMode} visible={allowsLexxHere} gmailCallback={lexxGmailReturn?.companyId===activeCompanyId?lexxGmailReturn.callback:null} onOpenLedger={(cashea)=>{setLexxChatCompany('');setActiveTab(cashea?'conciliacion':lexxMode==='clinic'?'clinicBilling':lexxMode==='fitgurt'?'collections':'credit');}} onClose={()=>{setLexxChatCompany('');setLexxGmailReturn(null);}}/></Suspense>}
         {!(companyIndustry === 'health' && !isCompanyAdmin) && <AleInventoryAssistant
           key={activeCompanyId}
-          isOpen={isGlobalAleOpen}
+          isOpen={allowsLexxHere && isGlobalAleOpen}
           onClose={() => setIsGlobalAleOpen(false)}
           products={products}
           industry={companyIndustry}
@@ -384,7 +392,7 @@ function AppContent() {
           </button>}
 
           {userRole !== 'cajera' && <button
-            onClick={() => setIsScannerOpen(true)}
+            onClick={() => setScannerSource('mobile')}
             aria-label="Registrar gasto con la cámara"
             className="flex min-w-0 flex-1 flex-col items-center justify-center rounded-xl px-1 py-1 text-slate-500 transition cursor-pointer"
           >
@@ -417,7 +425,7 @@ function AppContent() {
           </button>}
         </nav>
 
-        {isScannerOpen && <Suspense fallback={null}><ReceiptScannerModal isOpen={isScannerOpen} onClose={() => setIsScannerOpen(false)} /></Suspense>}
+        {(scannerSource==='mobile'||(scannerSource==='lexx'&&allowsLexxHere)) && <Suspense fallback={null}><ReceiptScannerModal isOpen onClose={() => setScannerSource(null)} /></Suspense>}
 
         {/* High Density Sub-Footer (matching Design HTML) */}
         <footer className="hidden lg:flex h-10 bg-slate-50 border-t border-slate-200 items-center justify-between px-4 sm:px-6 text-[10px] text-slate-400 shrink-0">

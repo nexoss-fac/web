@@ -8,7 +8,7 @@ import {lookupLexxCredit,type LexxMode} from './lexxCreditLookup';
 import {LexxGmailInbox,type GmailCallback} from './LexxGmailInbox';
 
 const money=(n:number,currency='USD')=>new Intl.NumberFormat('es-VE',{style:'currency',currency}).format(n);
-export function LexxCollectionsDialog({companyId,companyName,mode='fitgurt',gmailCallback,onOpenLedger,onClose}:{companyId:string;companyName:string;mode?:LexxMode;gmailCallback?:GmailCallback|null;onOpenLedger?:(cashea?:boolean)=>void;onClose:()=>void}){
+export function LexxCollectionsDialog({companyId,companyName,mode='fitgurt',visible=true,gmailCallback,onOpenLedger,onClose}:{companyId:string;companyName:string;mode?:LexxMode;visible?:boolean;gmailCallback?:GmailCallback|null;onOpenLedger?:(cashea?:boolean)=>void;onClose:()=>void}){
   const dialog=useRef<HTMLDialogElement>(null),upload=useRef<HTMLInputElement>(null);
   const active=useRef<AbortController|null>(null),running=useRef(false);
   const [text,setText]=useState('');
@@ -21,9 +21,11 @@ export function LexxCollectionsDialog({companyId,companyName,mode='fitgurt',gmai
   const [cashea,setCashea]=useState(false);
   const [error,setError]=useState('');
   useEffect(()=>{
-    dialog.current?.showModal();
-    return ()=>active.current?.abort();
-  },[]);
+    const element=dialog.current;
+    if(visible&&!element?.open)element?.showModal();
+    if(!visible&&element?.open)element.close();
+  },[visible]);
+  useEffect(()=>()=>active.current?.abort(),[]);
   const say=(message:string)=>setEntries(rows=>[...rows.slice(-17),{who:'Lexx',message}]);
   const choose=(invoice:LexxInvoice)=>{
     setSelected(invoice);setMatches([]);
