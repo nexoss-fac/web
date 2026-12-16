@@ -1573,6 +1573,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // This prevents a Cashea sale from looking successful while Neon rejected the inventory update.
     let lastError = '';
     let serverSaved = false;
+    let rejected: Record<string, unknown> = {};
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
         const response = await fetch('/api/sales', {
@@ -1581,31 +1582,40 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           body: JSON.stringify(completedSale),
         });
         const result = await response.json().catch(() => ({}));
-        if (response.ok && result.saved === true) {
+        const officialNumber = String(result.numero_factura || '').trim();
+        if (response.ok && result.saved === true && officialNumber) {
+          if (result.alreadySaved && result.sale?.id === saleId) {
+            // Do not apply local stock, movements or bank balances twice.
+            void syncFromServer(false).catch(console.error);
+            return { ...result.sale, numero_factura: officialNumber } as Sale;
+          }
+          completedSale.numero_factura = officialNumber;
           serverSaved = true;
-          console.log('Venta guardada correctamente en Neon:', completedSale.id, result);
           break;
         }
         lastError = result.error || `HTTP ${response.status}`;
-        console.error(`Error guardando venta en servidor (intento ${attempt}/3):`, result);
+        rejected = result;
+        if (response.status >= 400 && response.status < 500) break;
         if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 700 * attempt));
       } catch (error) {
         lastError = error instanceof Error ? error.message : String(error);
-        console.error(`Error de conexión guardando venta (intento ${attempt}/3):`, error);
         if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 700 * attempt));
       }
     }
 
     if (!serverSaved) {
-      addNotification(
-        'VENTA NO REGISTRADA',
-        `La venta NO fue confirmada por Neon y no se descontó el inventario. ${lastError}`,
-        'critical'
-      );
-      throw new Error(`No se pudo registrar la venta en Neon: ${lastError}`);
+      addNotification('FACTURA NO CONFIRMADA', lastError, 'critical');
+      throw Object.assign(new Error(lastError || 'No se pudo confirmar la factura.'), {
+        recovery: rejected.recovery,
+        checkoutChanged: rejected.checkoutChanged === true,
+      });
     }
 
-    // Neon confirmed the atomic transaction: now commit the same state locally.
+    // Only number journal movements with the official committed invoice.
+    for (const movement of saleMovements) {
+      movement.motivo = `Venta Factura #${completedSale.numero_factura}`;
+      movement.documento = `Factura ${completedSale.numero_factura}`;
+    }
     setProducts(updatedProducts);
     safeLocalStorageSet(`${STORAGE_KEY}_products`, JSON.stringify(updatedProducts));
 

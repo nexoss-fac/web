@@ -2694,14 +2694,15 @@ async function startServer() {
     },
   });
 
-  // Apartar o liberar no consume el correlativo; solo la emisión lo confirma.
+  // Solo la emisión asigna un número nuevo; una reserva anterior se puede consultar o liberar.
   app.post('/api/invoices/next', async (req, res) => {
-    const { prefix, draftId, action = 'hold', invoice } = req.body || {};
+    const { prefix, draftId, action = 'status', invoice } = req.body || {};
+    if (action === 'hold') return res.status(409).json({ error: 'Actualiza Facturación. El número se asigna solo al guardar la venta.' });
     const role = tenantStorageContext.getStore()?.role;
     const canRecover = role === 'owner' || role === 'admin';
     if (action === 'recover' && !canRecover) return res.status(403).json({ error: 'Solo Administración puede liberar el número de otra caja.' });
     if ((prefix !== 'MK' && prefix !== 'MN')
-      || !['preview', 'status', 'hold', 'release', 'recover'].includes(action)
+      || !['preview', 'status', 'release', 'recover'].includes(action)
       || (action !== 'preview' && !(action === 'recover'
         ? /^[0-9a-f]{32}$/.test(String(draftId))
         : INVOICE_CHECKOUT_UUID.test(String(draftId))))) {

@@ -207,32 +207,79 @@ test('una transferencia válida queda en factura, sin sumar saldo a caja ni simu
   assert.equal(getStore().products[0].stock, 3);
 });
 
-test('la caja no registra una venta nueva sin número fijado por el flujo actual', async () => {
+test('la caja no emite sin un identificador estable para reintentar', async () => {
   const postgres = async () => [];
   const { routes, getStore } = setup({ requireInvoiceCheckout: true, getNeonSql: () => postgres });
-  const result = await call(routes.get('POST /api/sales')!, { body: sale({ numero_factura: 'MK-000105' }) });
+  const result = await call(routes.get('POST /api/sales')!, { body: sale({ numero_factura: '' }) });
   assert.equal(result.status, 409);
   assert.equal(getStore().sales.length, 0);
   assert.equal(getStore().products[0].stock, 5);
 });
 
-test('el consumo de correlativo va dentro de la misma transacción que la venta', async () => {
+test('la asignación ocurre dentro del INSERT; factura, inventario y aviso ven el mismo número', async () => {
   const id = '00000000-0000-4000-a000-000000000001';
-  const calls: string[][] = [];
-  const postgres = Object.assign((parts: TemplateStringsArray) => {
-    const query = parts.join('?').trim();
-    if (/^SELECT (id FROM|numero_factura FROM|1 FROM)/.test(query)) return Promise.resolve([]);
+  const calls: string[][] = [], notices: string[] = [];
+  const postgres = Object.assign((parts: TemplateStringsArray, ...values: unknown[]) => {
+    const query = parts.reduce((s, piece, n) => s + (n > 0 ? String(values[n - 1] ?? 'NULL') : '') + piece, '').trim();
+    if (/^SELECT (id FROM|\* FROM|1 FROM)/.test(query)) return Promise.resolve([]);
     return query;
   }, {
-    transaction: async (statements: string[]) => { calls.push(statements); return []; },
+    transaction: async (statements: string[]) => { calls.push(statements); return [[{ numero_factura: 'MK-000105' }]]; },
   });
-  const ctx = setup({ requireInvoiceCheckout: true, getNeonSql: () => postgres });
-  const response = await call(ctx.routes.get('POST /api/sales')!, { body: sale({ id, numero_factura: 'MK-000105' }) });
+  const ctx = setup({ requireInvoiceCheckout: true, getNeonSql: () => postgres, onSaleRegistered: value => notices.push(value.numero_factura) });
+  const response = await call(ctx.routes.get('POST /api/sales')!, { body: sale({ id, numero_factura: '' }) });
   assert.equal(response.body.saved, true);
+  assert.equal(response.body.numero_factura, 'MK-000105');
+  assert.equal(ctx.getStore().sales[0].numero_factura, 'MK-000105');
+  assert.deepEqual(notices, ['MK-000105']);
   assert.equal(calls.length, 1);
-  assert.match(calls[0][0], /nexoss_invoice_checkout/);
-  assert.match(calls[0][1], /INSERT INTO sales_transactions/);
+  assert.match(calls[0][0], /INSERT INTO sales_transactions/);
+  assert.match(calls[0][0], /nexoss_invoice_checkout.*issue-direct/);
   assert.match(calls[0].join('\n'), /UPDATE shoe_products/);
+});
+
+test('mismo UUID tras fallo concurrente devuelve comprobante anterior sin tocar inventario local', async () => {
+  const id = '00000000-0000-4000-a000-000000000002';
+  const actual = sale({ id, numero_factura: 'MK-000108' });
+  let committed = false;
+  const postgres = Object.assign((parts: TemplateStringsArray) => {
+    const query = parts.join('?').trim();
+    if (/^SELECT (\* FROM|1 FROM)/.test(query)) return Promise.resolve(committed ? [actual] : []);
+    return query;
+  }, {
+    transaction: async () => { committed = true; throw Object.assign(new Error('duplicate id'), { code: '23505' }); },
+  });
+  const ctx = setup({
+    requireInvoiceCheckout: true, getNeonSql: () => postgres,
+    writeServerStore: () => assert.fail('No debe volver a aplicar efectos locales'),
+    onSaleRegistered: () => assert.fail('No debe reenviar aviso'),
+  });
+  const response = await call(ctx.routes.get('POST /api/sales')!, { body: sale({ id, numero_factura: '' }) });
+  assert.equal(response.body.alreadySaved, true);
+  assert.equal(response.body.numero_factura, 'MK-000108');
+  assert.deepEqual(response.body.sale, actual);
+  assert.equal(ctx.getStore().products[0].stock, 5);
+});
+
+test('reserva histórica ajena se conserva, administración recibe opción de recuperación', async () => {
+  const id = '00000000-0000-4000-a000-000000000003';
+  const hold = { numero_factura: 'MK-094660', revision: 'abc' };
+  const postgres = Object.assign((parts: TemplateStringsArray) => {
+    const query = parts.join('?').trim();
+    if (/^SELECT (\* FROM|1 FROM)/.test(query)) return Promise.resolve([]);
+    if (/^SELECT checkout_invoice/.test(query)) return Promise.resolve([hold]);
+    return query;
+  }, { transaction: async () => { throw Object.assign(new Error('reserva histórica'), { code: 'P0101' }); } });
+  const ctx = setup({ requireInvoiceCheckout: true, getNeonSql: () => postgres, writeServerStore: () => assert.fail('No se debe guardar') });
+  const request = { body: sale({ id, numero_factura: '' }) };
+  const handler = ctx.routes.get('POST /api/sales')!;
+  const owner = await tenantStorageContext.run({ companyId: MAKD_CREDIT_COMPANY_ID, role: 'owner', uid: 'qa' } as any, () => call(handler, request));
+  assert.equal(owner.status, 409);
+  assert.deepEqual(owner.body.recovery, hold);
+  const cashier = await tenantStorageContext.run({ companyId: MAKD_CREDIT_COMPANY_ID, role: 'cashier', uid: 'qa' } as any, () => call(handler, request));
+  assert.equal(cashier.status, 409);
+  assert.equal(cashier.body.recovery, undefined);
+  assert.equal(ctx.getStore().sales.length, 0);
 });
 
 test('POST /api/sales conserva el voucher del punto y no descuenta stock si falta', async () => {
