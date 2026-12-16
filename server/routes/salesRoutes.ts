@@ -2,7 +2,9 @@ import { INVOICE_CHECKOUT_UUID } from '../sales/invoiceCheckout.ts';
 import { validateSaleTransfers } from '../../src/domain/saleBankTransfer.ts';
 import type { Express } from 'express';
 import { hasMakdCreditWorkspace } from '../../src/domain/makdCreditCompany.ts';
-import { tenantStorageContext } from '../multiempresa/companyAccess.ts';
+import { defaultInvoicePrintLayout, parseInvoicePrintLayout } from '../../src/domain/invoicePrintLayout.ts';
+import { normalizeCompanyDocumentLogo } from '../../src/domain/companyDocumentBrand.ts';
+import { tenantStorageContext, type TenantAuthenticatedRequest } from '../multiempresa/companyAccess.ts';
 import { logger } from '../logger.ts';
 import { validateSaleTotals } from '../sales/saleTotals.ts';
 import { applySaleToStore, pickUpdatableSaleFields, voidSaleInStore } from '../sales/localSales.ts';
@@ -22,11 +24,40 @@ export interface SalesRouteDeps {
   /** Se llama una sola vez cuando una venta NUEVA quedó guardada (no al reenviar una ya registrada). */
   requireInvoiceCheckout?: boolean;
   onSaleRegistered?: (sale: any) => void;
-  getCompanyProfile?: () => Promise<InvoicePdfCompany | null>;
+  getCompanyProfile?: () => Promise<(InvoicePdfCompany & {logoUrl?:string}) | null>;
+  initInvoicePrintSchema?: () => Promise<void>;
 }
 
 export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
   const { readServerStore, writeServerStore, readLocalSales, getNeonSql, normalizeSales, updateSale, voidSale } = deps;
+
+  app.get('/api/company/invoice-layout', async (req, res) => {
+    res.set('Cache-Control','private, no-store');
+    const tenant=(req as TenantAuthenticatedRequest).tenant;
+    if(!tenant?.uid||!['owner','admin','cashier','supervisor'].includes(tenant.role))return res.status(403).json({error:'No tienes acceso al formato de impresión.'});
+    try{
+      const sql=getNeonSql();
+      if(sql)await deps.initInvoicePrintSchema?.();
+      const [stored]=sql?await sql`SELECT layout FROM sales_invoice_print_settings WHERE company_id=${tenant.companyId}`:[];
+      const p=await deps.getCompanyProfile?.();
+      return res.json({companyId:tenant.companyId,layout:parseInvoicePrintLayout(stored?.layout)??defaultInvoicePrintLayout(),
+        brand:{legalName:p?.legalName||'',tradeName:p?.tradeName||'',taxId:p?.taxId||'',address:p?.address||p?.mainBranchAddress||'',logoUrl:normalizeCompanyDocumentLogo(p?.logoUrl)}});
+    }catch{return res.status(503).json({error:'No se pudo consultar el formato de factura de esta empresa.'});}
+  });
+  app.put('/api/company/invoice-layout', async (req,res)=>{
+    const tenant=(req as TenantAuthenticatedRequest).tenant;
+    if(!tenant?.uid||!['owner','admin'].includes(tenant.role))return res.status(403).json({error:'Solo Administración puede guardar el formato de factura.'});
+    const layout=parseInvoicePrintLayout(req.body);
+    if(!layout)return res.status(400).json({error:'Elige un formato válido y márgenes de 5 a 30 mm.'});
+    try{
+      const sql=getNeonSql();
+      if(!sql)return res.status(503).json({error:'El almacenamiento de esta empresa no está disponible.'});
+      await deps.initInvoicePrintSchema?.();
+      await sql`INSERT INTO sales_invoice_print_settings(company_id,layout) VALUES (${tenant.companyId},${JSON.stringify(layout)}::jsonb)
+        ON CONFLICT(company_id) DO UPDATE SET layout=EXCLUDED.layout,updated_at=now()`;
+      return res.json({companyId:tenant.companyId,layout});
+    }catch{return res.status(503).json({error:'No se pudo guardar el formato de factura.'});}
+  });
 
   app.get('/api/sales', async (req, res) => {
     const sql = getNeonSql();

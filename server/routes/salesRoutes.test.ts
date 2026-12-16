@@ -9,7 +9,7 @@ type Handler = (req: any, res: any) => Promise<void> | void;
 function setup(overrides: Partial<SalesRouteDeps> = {}) {
   const routes = new Map<string, Handler>();
   const app: any = {};
-  for (const method of ['get', 'post', 'patch']) app[method] = (path: string, handler: Handler) => routes.set(`${method.toUpperCase()} ${path}`, handler);
+  for (const method of ['get', 'post', 'patch', 'put']) app[method] = (path: string, handler: Handler) => routes.set(`${method.toUpperCase()} ${path}`, handler);
   let store: any = {
     sales: [],
     products: [{ id: 'p1', sku: 'S1', nombre: 'Zapato', talla: '40', stock: 5 }],

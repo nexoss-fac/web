@@ -6,9 +6,10 @@ import {
 } from 'lucide-react';
 import { COMPANY_INDUSTRIES, INDUSTRY_WORKFLOWS, resolveIndustryTemplate, type IndustryTemplate } from '../../domain/companyIndustries';
 import { CompanyNoticeScheduleSettings } from './CompanyNoticeScheduleSettings';
+import { CompanyInvoicePrintSettings } from './CompanyInvoicePrintSettings';
 import { PushNotificationSettings } from '../common/PushNotificationSettings';
 
-type AdminTab = 'company' | 'team' | 'categories' | 'notifications' | 'collections';
+type AdminTab = 'company' | 'team' | 'categories' | 'notifications' | 'collections' | 'invoicing';
 type CompanyProfile = {
   legalName: string; tradeName: string; taxId: string; activity: string; address: string;
   phone: string; email: string; industryTemplate: IndustryTemplate; logoUrl: string;
@@ -296,6 +297,7 @@ export const CompanyAdminPanel: React.FC<{ companyId: string }> = ({ companyId }
     { id: 'company', label: 'Empresa y rubro', Icon: Building2 },
     { id: 'team', label: 'Equipo y roles', Icon: Users },
     { id: 'categories', label: 'Categorías', Icon: ClipboardList },
+    { id: 'invoicing', label: 'Facturación', Icon: ClipboardList },
     { id: 'notifications', label: 'Notificaciones', Icon: Activity },
   ];
   const IndustryIcon = activeIndustry.Icon;
@@ -533,6 +535,7 @@ export const CompanyAdminPanel: React.FC<{ companyId: string }> = ({ companyId }
         </div>
       )}
 
+      {tab === 'invoicing' && <CompanyInvoicePrintSettings key={companyId} companyId={companyId} />}
       {tab === 'notifications' && (
         <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div><h3 className="text-lg font-bold text-slate-900">Notificaciones de esta empresa</h3><p className="mt-1 text-sm text-slate-500">Activa cada dispositivo, envía una prueba y desactívalo desde aquí cuando quieras.</p></div>
