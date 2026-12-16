@@ -59,13 +59,15 @@ export function ReceptionHistory({companyId}:{companyId:string}){
   {loading?<p role="status">Cargando historial…</p>:!rows.length&&!error?<p>No hay pagos anteriores que coincidan.</p>:null}
   {rows.map(p=>{
    const total=cents(p.amount), partial=cents(p.installments);
+   const hasExcess=partial>total;
    const active=p.status==='pending'||p.status==='paid';
    const balance=p.status==='pending'?Math.max(0,total-partial):0;
    const state=p.linked_sale?'Vinculado a una venta':!active?(p.status==='refunded'?'Reembolsado':'Anulado'):!balance?'Pagado':partial>0?'Parcial':'Pendiente';
    return <article key={p.id} className="space-y-2 rounded-xl border border-slate-200 bg-white p-4">
     <h3 className="font-semibold">{p.patient_name}{p.invoice_number?' · '+p.invoice_number:''}</h3>
     <p className="text-sm">{date(p.created_at)} · {state} · Importe original {clinicMoney(total,p.currency)}</p>
-    {active&&!p.linked_sale&&<p className="text-sm">Pagado: {clinicMoney(p.status==='paid'?total:Math.min(total,partial),p.currency)} · Saldo: {clinicMoney(balance,p.currency)}</p>}
+    {hasExcess&&<p className="rounded-lg bg-amber-50 p-2 text-sm font-semibold text-amber-900" role="note">Revisar abonos: el historial suma {clinicMoney(partial,p.currency)} y excede el importe original por {clinicMoney(partial-total,p.currency)}. No se ajustó ningún pago.</p>}
+    {active&&!p.linked_sale&&!hasExcess&&<p className="text-sm">Pagado: {clinicMoney(p.status==='paid'?total:Math.min(total,partial),p.currency)} · Saldo: {clinicMoney(balance,p.currency)}</p>}
     {p.paid_at&&p.method&&<p className="text-sm">Pago original: {date(p.paid_at)} · {p.method}</p>}
     {p.linked_sale&&<p className="text-sm">Consulta el saldo y cobra en la factura original. Aquí solo se muestra el historial.</p>}
     <button className={action} type="button" disabled={busy} aria-expanded={open===p.id} onClick={()=>{setOpen(open===p.id?'':p.id);setAmount('');setReference('');setError('');setNotice('');}}>{open===p.id?'Cerrar detalle':'Ver historial y abonos'}</button>
