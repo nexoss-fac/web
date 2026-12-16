@@ -1,3 +1,4 @@
+import { ReceptionHistory } from './ReceptionHistory';
 import React, { useEffect, useRef, useState } from 'react';
 import { CreditCard,CreditFilters,type CreditStatus } from '../credit/CreditListParts';
 import { CLINIC_BILLING, clinicChargeLines, clinicCurrencies, clinicMoney, clinicPaymentMethods, type ClinicCurrency } from '../../domain/clinicBilling';
@@ -87,8 +88,8 @@ export function ClinicQuoteEditor({companyId,patient,services}:{companyId:string
  </section>;
 }
 
-export function ClinicBilling({companyId,canConfigure}:{companyId:string;canConfigure:boolean}) {
- const [view,setView]=useState<'pending'|'issued'|'settings'>('pending');
+export function ClinicBilling({companyId,canConfigure,receptionUnified=false}:{companyId:string;canConfigure:boolean;receptionUnified?:boolean}) {
+ const [view,setView]=useState<'pending'|'issued'|'settings'|'legacy'>('pending');
  const [query,setQuery]=useState('');const [creditStatus,setCreditStatus]=useState<CreditStatus>('all');
  const [rows,setRows]=useState<Charge[]>([]);
  const [page,setPage]=useState(0);const [next,setNext]=useState<number|null>(null);
@@ -107,6 +108,7 @@ export function ClinicBilling({companyId,canConfigure}:{companyId:string;canConf
  useEffect(()=>{const c=new AbortController();scope.current=c;return()=>c.abort();},[]);
  useEffect(()=>{
   const c=new AbortController();setLoading(true);setError('');setOpen('');
+  if(view==='legacy'){setLoading(false);return ()=>c.abort();}
   if(view==='settings'){
    void billingRequest<{settings:Settings}>(companyId,'/settings',{signal:c.signal}).then(({settings:s})=>{
     if(!c.signal.aborted){setSettings(s);setTariffs(s.tariffs.map(t=>({...t,price:(t.unitCents/100).toFixed(2)})));}
@@ -149,13 +151,13 @@ export function ClinicBilling({companyId,canConfigure}:{companyId:string;canConf
   w.focus();w.print();
  };
  return <div className="mx-auto max-w-5xl space-y-4 p-3 sm:p-6">
-  <header><h1 className="text-2xl font-semibold">Facturación clínica</h1><p className="text-sm text-slate-600">Presupuestos, cuentas de cobro internas y abonos. La factura fiscal se emite por el medio autorizado de la clínica.</p></header>
-  <nav aria-label="Facturación clínica" className="flex flex-wrap gap-2">{(['pending','issued',...(canConfigure?['settings']:[])] as typeof view[]).map(v=><button key={v} disabled={busy} aria-pressed={view===v} className={view===v?primary:secondary} onClick={()=>{setPage(0);setNotice('');setView(v);}}>{v==='pending'?'Pendientes':v==='issued'?'Emitidas y abonos':'Tarifas y numeración'}</button>)}</nav>
+  <header><h1 className="text-2xl font-semibold">{receptionUnified?'Recepción':'Facturación clínica'}</h1><p className="text-sm text-slate-600">Presupuestos, cuentas de cobro internas y abonos. La factura fiscal se emite por el medio autorizado de la clínica.</p></header>
+  <nav aria-label="Facturación clínica" className="flex flex-wrap gap-2">{(['pending','issued',...(receptionUnified?['legacy']:[]),...(canConfigure?['settings']:[])] as typeof view[]).map(v=><button key={v} disabled={busy} aria-pressed={view===v} className={view===v?primary:secondary} onClick={()=>{setPage(0);setNotice('');setView(v);}}>{v==='pending'?'Pendientes':v==='issued'?'Emitidas y abonos':v==='legacy'?'Pagos anteriores':'Tarifas y numeración'}</button>)}</nav>
   {view==='issued'&&<CreditFilters entity="Cuenta o paciente" query={query} status={creditStatus} allowAll disabled={busy}
    onQuery={value=>{setQuery(value);setPage(0);}} onStatus={value=>{setCreditStatus(value);setPage(0);}}/>}
   {error&&<p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
   {notice&&<p role="status" className="rounded-lg bg-teal-50 p-3 text-sm text-teal-900">{notice}</p>}
-  {loading?<p role="status" className="text-sm">Cargando…</p>:view==='settings'&&canConfigure?<form className="space-y-3 rounded-xl border border-slate-200 bg-white p-4" onSubmit={e=>{e.preventDefault();void transact('/settings',{prefix:settings.prefix,nextNumber:settings.next_number,tariffs},'Configuración guardada.','PUT');}}>
+  {view==='legacy'&&receptionUnified?<ReceptionHistory companyId={companyId}/>:loading?<p role="status" className="text-sm">Cargando…</p>:view==='settings'&&canConfigure?<form className="space-y-3 rounded-xl border border-slate-200 bg-white p-4" onSubmit={e=>{e.preventDefault();void transact('/settings',{prefix:settings.prefix,nextNumber:settings.next_number,tariffs},'Configuración guardada.','PUT');}}>
    <p className="text-sm">La numeración interna se fija antes de emitir la primera cuenta. Cambiar una tarifa no modifica presupuestos guardados.</p>
    <div className="flex flex-wrap gap-3">
     <label className="grid gap-1 text-sm">Prefijo interno <input maxLength={12} required className={control} disabled={busy||settings.issued_count>0} value={settings.prefix} onChange={e=>setSettings({...settings,prefix:e.target.value.toUpperCase()})}/></label>
