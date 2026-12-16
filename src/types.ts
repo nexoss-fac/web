@@ -117,6 +117,7 @@ export interface SalePayment {
   tasa: number;           // Tasa de cambio aplicada
   monto_equivalente_usd: number;
   referencia?: string;
+  referencia_pos?: string; // voucher individual, no referencia de liquidación bancaria
   estado_liquidacion?: 'liquidado_inmediato' | 'pendiente_banco' | 'conciliado_en_banco';
   banco_acreditado?: string;
   cuenta_banco_liquidacion?: string;

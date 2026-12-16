@@ -1,3 +1,4 @@
+import { validatePointOfSaleReferences } from '../../src/domain/pointOfSaleReference.ts';
 import { INVOICE_CHECKOUT_UUID } from '../sales/invoiceCheckout.ts';
 import { validateSaleTransfers } from '../../src/domain/saleBankTransfer.ts';
 import type { Express } from 'express';
@@ -186,6 +187,8 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
     // NEXOSS_SALE_TOTALS=warn solo se registra el aviso (útil al migrar datos viejos).
     const alreadyStored = store.sales.some((item: any) => String(item.id) === String(s.id));
     if (!alreadyStored && (s.estado || 'completada') === 'completada') {
+      const voucherError = validatePointOfSaleReferences(s.pagos);
+      if (voucherError) return res.status(400).json({ saved: false, error: voucherError });
       const transferError = validateSaleTransfers(s.pagos, s.total_usd, s.tasa_cambio, s.condicion_pago);
       if (transferError) return res.status(400).json({ saved: false, error: transferError });
       const totals = validateSaleTotals(s);
