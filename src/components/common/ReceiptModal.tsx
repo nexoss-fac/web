@@ -612,6 +612,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
                     <div key={idx} className="flex justify-between items-baseline">
                       <div className="min-w-0 pr-2">
                         <span className="font-bold text-stone-900">{salePaymentLabel(p)}</span>
+                        {p.referencia_pos && <span className="ml-1">(Voucher: {p.referencia_pos})</span>}
                         {p.referencia && (
                           <span data-ticket-internal className="text-stone-500 text-[9.5px] ml-1">
                             (Ref: {p.referencia})
