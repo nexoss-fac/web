@@ -34,7 +34,23 @@ export async function initializeClinicBilling(sql: Sql) {
     method varchar(24) NOT NULL, registered_by varchar(128) NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY(company_id,id), FOREIGN KEY (company_id,charge_id) REFERENCES health_billing_charges(company_id,id) ON DELETE RESTRICT)`;
   await sql`CREATE INDEX IF NOT EXISTS health_billing_receipts_charge_idx ON health_billing_receipts(company_id,charge_id,created_at)`;
+  await sql`CREATE TABLE IF NOT EXISTS health_professional_fee_rules (
+    company_id varchar(64) NOT NULL, user_id varchar(128) NOT NULL,
+    basis text NOT NULL CHECK (basis IN ('collected','invoiced')),
+    rate_bps integer NOT NULL CHECK (rate_bps BETWEEN 0 AND 10000),
+    updated_by varchar(128) NOT NULL, updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (company_id,user_id))`;
+  await sql`ALTER TABLE health_billing_charges ADD COLUMN IF NOT EXISTS fee_professional_uid varchar(128),
+    ADD COLUMN IF NOT EXISTS fee_professional_name varchar(185),
+    ADD COLUMN IF NOT EXISTS fee_basis text,
+    ADD COLUMN IF NOT EXISTS fee_rate_bps integer`;
 }
+
+const day=(value:unknown)=>{
+  if(typeof value!=='string'||!/^20\d\d-\d\d-\d\d$/.test(value))return null;
+  const d=new Date(value+'T00:00:00Z');
+  return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===value?d:null;
+};
 
 const isUUID = (input: unknown): input is string => typeof input === 'string'
   && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(input);
@@ -202,12 +218,72 @@ export function registerClinicBillingRoutes(app: Express, deps: {getNeonSql:type
     res.json({rows});
   }));
 
+  app.get(CLINIC_BILLING + '/fee-professional-options',withRole(billing,async(_req,res,sql,t)=>{
+    const professionals=await sql`SELECT p.user_id AS id,p.full_name AS name
+      FROM health_professional_fee_rules f JOIN health_professional_profiles p
+      ON p.company_id=f.company_id AND p.user_id=f.user_id WHERE f.company_id=${t.companyId}
+      ORDER BY p.full_name,p.user_id`;
+    return res.json({professionals});
+  }));
+  app.get(CLINIC_BILLING + '/professional-fees/settings',withRole(admins,async(_req,res,sql,t)=>{
+    const professionals=await sql`SELECT p.user_id AS id,p.full_name AS name,r.basis,r.rate_bps
+      FROM health_professional_profiles p LEFT JOIN health_professional_fee_rules r
+      ON r.company_id=p.company_id AND r.user_id=p.user_id WHERE p.company_id=${t.companyId}
+      ORDER BY p.full_name,p.user_id`;
+    return res.json({professionals});
+  }));
+  app.put(CLINIC_BILLING + '/professional-fees/settings',withRole(admins,async(req,res,sql,t)=>{
+    const {professionalId,basis,rateBps}=req.body??{};
+    if(typeof professionalId!=='string'||!safe(professionalId,128)||!['collected','invoiced'].includes(basis)||
+      !Number.isInteger(rateBps)||rateBps<0||rateBps>10000)return res.status(400).json({error:'Selecciona un profesional, una modalidad y un porcentaje de 0 a 100.'});
+    const [saved]=await sql`INSERT INTO health_professional_fee_rules(company_id,user_id,basis,rate_bps,updated_by)
+      SELECT company_id,user_id,${basis},${rateBps},${t.uid} FROM health_professional_profiles
+      WHERE company_id=${t.companyId} AND user_id=${professionalId}
+      ON CONFLICT (company_id,user_id) DO UPDATE SET basis=EXCLUDED.basis,rate_bps=EXCLUDED.rate_bps,updated_by=EXCLUDED.updated_by,updated_at=now()
+      RETURNING user_id`;
+    return saved?res.json({saved:true}):res.status(404).json({error:'El perfil no pertenece a esta clínica.'});
+  }));
+  app.get(CLINIC_BILLING + '/professional-fees/report',withRole(admins,async(req,res,sql,t)=>{
+    const from=day(req.query.from),to=day(req.query.to);
+    if(!from||!to||to<from||to.getTime()-from.getTime()>366*86400000)return res.status(400).json({error:'Elige un período válido de hasta un año.'});
+    const rows=await sql`WITH limits AS (
+      SELECT (${req.query.from}::date::timestamp AT TIME ZONE 'America/Caracas') AS start_at,
+        ((${req.query.to}::date+1)::timestamp AT TIME ZONE 'America/Caracas') AS end_at
+    ), detail AS (
+      SELECT c.fee_professional_uid AS professional_id,c.fee_professional_name AS professional,c.currency,c.fee_basis AS basis,
+        (c.billed_at>=l.start_at)::int AS issued,
+        CASE WHEN c.billed_at>=l.start_at THEN c.total_cents ELSE 0 END AS invoiced,
+        a.ending-a.opening AS collected,
+        CASE WHEN c.fee_basis='invoiced' THEN CASE WHEN c.billed_at>=l.start_at
+          THEN round(c.total_cents::numeric*c.fee_rate_bps/10000) ELSE 0 END
+        ELSE round(a.ending::numeric*c.fee_rate_bps/10000)-round(a.opening::numeric*c.fee_rate_bps/10000) END AS earned
+      FROM health_billing_charges c CROSS JOIN limits l
+      CROSS JOIN LATERAL (SELECT coalesce(sum(r.amount_cents),0) AS ending,
+        coalesce(sum(r.amount_cents) FILTER(WHERE r.created_at<l.start_at),0) AS opening
+        FROM health_billing_receipts r WHERE r.company_id=c.company_id AND r.charge_id=c.id AND r.created_at<l.end_at) a
+      WHERE c.company_id=${t.companyId} AND c.billed_at<l.end_at AND c.fee_professional_uid IS NOT NULL
+      AND (c.billed_at>=l.start_at OR a.ending>a.opening)
+    )
+    SELECT professional_id,max(professional) AS professional,currency,basis,sum(issued) AS issued,
+      sum(invoiced) AS invoiced,sum(collected) AS collected,sum(earned) AS earned
+    FROM detail GROUP BY professional_id,currency,basis ORDER BY professional,currency,basis`;
+    return res.json({rows});
+  }));
+
   app.post(CLINIC_BILLING + '/charges/:id/issue',withRole(billing,async(req,res,sql,t)=>{
     const {id}=req.params, fiscal=safe(req.body?.fiscalReference,65);
     if (!isUUID(id) || (req.body?.fiscalReference && !fiscal)) return res.status(400).json({error:'Revisa el documento y la referencia fiscal externa.'});
-    const [row]=await sql`WITH pending AS MATERIALIZED (
+    const requested=req.body?.professionalId;
+    const professionalId=requested===undefined||requested===''?'':safe(requested,128);
+    if(requested&&!professionalId)return res.status(400).json({error:'Profesional no válido.'});
+    const [row]=await sql`WITH fee AS MATERIALIZED (
+      SELECT f.user_id,p.full_name,f.basis,f.rate_bps
+      FROM health_professional_fee_rules f JOIN health_professional_profiles p
+        ON p.company_id=f.company_id AND p.user_id=f.user_id
+      WHERE f.company_id=${t.companyId} AND f.user_id=${professionalId}
+    ), pending AS MATERIALIZED (
       SELECT c.id,p.first_name,p.last_name,p.national_id FROM health_billing_charges c JOIN health_patients p ON p.id=c.patient_id
-      WHERE c.company_id=${t.companyId} AND c.id=${id}::uuid AND c.billed_at IS NULL FOR UPDATE OF c
+      WHERE c.company_id=${t.companyId} AND c.id=${id}::uuid AND c.billed_at IS NULL AND (${professionalId}='' OR EXISTS(SELECT 1 FROM fee)) FOR UPDATE OF c
     ), number AS (
       INSERT INTO health_billing_settings (company_id,next_number,issued_count) SELECT ${t.companyId},2,1 FROM pending
       ON CONFLICT (company_id) DO UPDATE SET next_number=health_billing_settings.next_number + 1,issued_count=health_billing_settings.issued_count+1
@@ -215,9 +291,11 @@ export function registerClinicBillingRoutes(app: Express, deps: {getNeonSql:type
     )
     UPDATE health_billing_charges c SET billed_at=now(), billed_by=${t.uid},
       bill_number=number.prefix||'-'||lpad(number.assigned::text,greatest(6,length(number.assigned::text)),'0'),
-      fiscal_reference=${fiscal||null},bill_name=trim(concat_ws(' ',pending.first_name,pending.last_name)),bill_document=pending.national_id
+      fiscal_reference=${fiscal||null},bill_name=trim(concat_ws(' ',pending.first_name,pending.last_name)),bill_document=pending.national_id,
+      fee_professional_uid=(SELECT user_id FROM fee),fee_professional_name=(SELECT full_name FROM fee),
+      fee_basis=(SELECT basis FROM fee),fee_rate_bps=(SELECT rate_bps FROM fee)
     FROM pending,number WHERE c.company_id=${t.companyId} AND c.id=pending.id RETURNING c.bill_number`;
-    return row ? res.status(201).json({billNumber:row.bill_number}) : res.status(409).json({error:'Este presupuesto ya se emitió o no está disponible.'});
+    return row ? res.status(201).json({billNumber:row.bill_number}) : res.status(409).json({error:'Este presupuesto ya se emitió, no está disponible o el profesional no tiene configuración de honorarios.'});
   }));
 
   app.get(CLINIC_BILLING + '/charges/:id/receipts',withRole(billing,async(req,res,sql,t)=>{

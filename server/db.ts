@@ -839,6 +839,8 @@ export async function initDatabaseSchema() {
       }
     }
 
+    await sql`CREATE TABLE IF NOT EXISTS sales_invoice_print_settings (
+      company_id varchar(64) PRIMARY KEY, layout jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())`;
     initializedTenantSchemas.add(schemaKey);
     logger.info('✅ Esquema Neon PostgreSQL verificado e inicializado correctamente.');
   } catch (error) {

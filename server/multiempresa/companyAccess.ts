@@ -98,11 +98,12 @@ const ROLE_POLICY: Record<MembershipRole, RolePolicy> = {
   },
   cashier: {
     allow: [
-      { methods: ['GET'], route: /^\/health\/billing\/(?:queue|charges\/[^/]+\/receipts)$/ },
+      { methods: ['GET'], route: /^\/health\/billing\/(?:queue|fee-professional-options|charges\/[^/]+\/receipts)$/ },
       { methods: ['POST'], route: /^\/health\/billing\/charges\/[^/]+\/(?:issue|receipts)$/ },
       { methods: 'read', route: /^\/pos\/(?:state|version)$/ },
       { methods: ['GET','PUT'], route: /^\/pos\/vat-agent$/ },
       { methods: 'read', route: /^\/company\/identity$/ },
+      { methods: 'read', route: /^\/company\/invoice-layout$/ },
       { methods: 'read', route: /^\/sales$/ },
       { methods: 'read', route: /^\/contacts$/, when: isCustomerContact },
       { methods: ['POST'], route: /^\/sales$/ },
