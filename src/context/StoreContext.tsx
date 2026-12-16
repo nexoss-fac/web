@@ -1,3 +1,4 @@
+import { requestCatalogProductSave } from '../domain/catalogProductSave';
 import { BANK_TRANSFER } from '../domain/saleBankTransfer';
 import { findExpenseTransferAccount } from '../domain/expenseTransfer';
 import React, { createContext, useContext, useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
@@ -79,7 +80,7 @@ interface StoreContextType {
   setExchangeRate: (rate: number, isManual?: boolean) => void;
   addProduct: (product: Omit<ShoeProduct, 'id' | 'created_at'>) => void;
   addProductsBulk: (newProductsList: Omit<ShoeProduct, 'id' | 'created_at'>[], replaceAll?: boolean) => void;
-  updateProduct: (id: string, updates: Partial<ShoeProduct>) => void;
+  updateProduct: (id: string, updates: Partial<ShoeProduct>) => Promise<boolean>;
   adjustStock: (
     productId: string,
     quantityChange: number,
@@ -1331,46 +1332,23 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   // Update Product
-  const updateProduct = (id: string, updates: Partial<ShoeProduct>) => {
+  const updateProduct = async (id: string, updates: Partial<ShoeProduct>) => {
     const current = products.find((p) => p.id === id);
-    if (!current) return;
+    if (!current) return false;
 
-    const updatedItem: ShoeProduct = { ...current, ...updates };
-    const nextProductsList = products.map((p) => (p.id === id ? updatedItem : p));
-
-    setProducts(nextProductsList);
-    safeLocalStorageSet(`${STORAGE_KEY}_products`, JSON.stringify(nextProductsList));
-
-    // Persist the exact edited object. Do not rely on a setState updater callback,
-    // because React may execute that callback later and Neon sync could otherwise
-    // reload the old value (notably the shoe type).
-    fetch('/api/products', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(updatedItem),
-    })
-      .then(async (res) => {
-        if (!res.ok) {
-          const errJson = await res.json().catch(() => ({}));
-          addNotification(
-            'No se guardó en el servidor',
-            `El cambio quedó solo en esta pantalla. ${errJson.error || 'Verifica tu conexión e inténtalo de nuevo.'}`,
-            'critical'
-          );
-          return;
-        }
-        // Keep the catalog authoritative after a successful edit.
-        try { await syncFromServer(false); } catch {}
-      })
-      .catch(() => {
-        addNotification(
-          'Sin conexión con el servidor',
-          'El cambio quedó localmente. Verifica Vercel/Neon y vuelve a guardar.',
-          'critical'
-        );
-      });
-
-    dispatchAutoWebhook(nextProductsList);
+    const companyId = activeCompanyId;
+    const result = await requestCatalogProductSave({ ...current, ...updates }, companyId);
+    if (previousTenantIdRef.current !== companyId) return false;
+    if (result.saved === false) {
+      addNotification('No se confirmó el guardado', result.error, 'critical');
+      return false;
+    }
+    stockAdjustmentEpoch.current += 1;
+    lastKnownVersionRef.current = null;
+    setProducts(prev => prev.map(p => p.id === id ? result.product : p));
+    dispatchAutoWebhook(products.map(p => p.id === id ? result.product : p));
+    void syncFromServer(false);
+    return true;
   };
 
   // Only show a stock change when the server confirms the inventory and the movement.
@@ -2742,3 +2720,4 @@ export const useStore = () => {
   }
   return context;
 };
+

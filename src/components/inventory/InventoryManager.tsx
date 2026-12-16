@@ -1314,9 +1314,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
         showPhotoFirst={showPhotoFirst}
         onSave={(data) => {
           if (editingProduct && !isDuplicatingProduct) {
-            updateProduct(editingProduct.id, data);
+            return updateProduct(editingProduct.id, data);
           } else {
-            addProduct(data);
+            return addProduct(data);
           }
         }}
         onSaveBulk={(bulk) => {
@@ -1394,3 +1394,4 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
     </div>
   );
 };
+
