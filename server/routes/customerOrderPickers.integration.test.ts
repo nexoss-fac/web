@@ -51,6 +51,8 @@ test('order entry points search only this company and persist product IDs withou
       ('yog-mix','Yogur en mezcla','YOG-MEZCLA','',true,'Productos en proceso',100)`);
     await storeB.exec(`INSERT INTO shoe_products VALUES
       ('yog-b','Yogur otra empresa','YOG-OTRA','',true,'Productos terminados',10)`);
+    // Older production catalogs do not have an activo column at all.
+    await storeB.exec('ALTER TABLE shoe_products DROP COLUMN activo');
     app.use(express.json());
     app.use((req,_res,next)=>{
       const scope:TenantStorageContext={companyId:req.get('X-Company-Id')??'fixture-a',uid:'verified-actor',industryTemplate:'food_manufacturing',
@@ -114,6 +116,11 @@ test('order entry points search only this company and persist product IDs withou
       assert.deepEqual(created.body.order.items.map((p:any)=>[p.productId,p.name,p.sku,p.quantity]),[
         ['yog-150','Yogur natural · 150 g','YOG-150',3],['','Línea manual','',2],
       ]);
+      const legacyOrder=await request('','fixture-b',{body:{
+        customerName:'Pedido de prueba',items:[{productId:'yog-b',name:'Nombre enviado',quantity:2}],
+      }});
+      assert.equal(legacyOrder.status,201);
+      assert.equal(legacyOrder.body.order.items[0].name,'Yogur otra empresa');
       assert.equal((await request('')).body.orders.length,1);
       assert.deepEqual((await storeA.query("SELECT stock FROM shoe_products WHERE id='yog-150'")).rows,[{stock:18}]);
     }finally{
