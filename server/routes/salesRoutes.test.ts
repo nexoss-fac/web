@@ -234,3 +234,16 @@ test('el consumo de correlativo va dentro de la misma transacción que la venta'
   assert.match(calls[0][1], /INSERT INTO sales_transactions/);
   assert.match(calls[0].join('\n'), /UPDATE shoe_products/);
 });
+
+test('POST /api/sales conserva el voucher del punto y no descuenta stock si falta', async () => {
+  const { routes, getStore } = setup();
+  const post = routes.get('POST /api/sales')!;
+  const payment = { cuenta: 'Punto de Venta', moneda: 'Bs', monto: 4000, monto_equivalente_usd: 100 };
+  const rejected = await call(post, { body: sale({ pagos: [payment] }) });
+  assert.equal(rejected.status, 400);
+  assert.equal(getStore().products[0].stock, 5);
+  const accepted = await call(post, { body: sale({ pagos: [{ ...payment, referencia_pos: '000006-XY' }] }) });
+  assert.equal(accepted.body.saved, true);
+  assert.equal(getStore().sales[0].pagos[0].referencia_pos, '000006-XY');
+  assert.equal(getStore().sales[0].pagos[0].referencia, undefined);
+});
