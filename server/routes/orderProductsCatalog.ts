@@ -14,8 +14,8 @@ export async function searchOrderProducts(sql:Sql, raw:unknown) {
   if (term && (term.length < 2 || !/[\p{L}\p{N}]/u.test(term))) return [];
   const max=term ? 10 : 40;
   const rows = await sql`
-    SELECT id,nombre,sku,talla FROM shoe_products
-    WHERE activo = TRUE
+    SELECT id,nombre,sku,talla FROM shoe_products AS p
+    WHERE COALESCE((to_jsonb(p)->>'activo')::boolean, TRUE)
       AND COALESCE(clasificacion_inventario, '') NOT IN ('Materia prima','Productos en proceso')
       AND (${term} = '' OR strpos(translate(lower(concat_ws(' ', nombre, talla, sku)), 'áéíóúüñ','aeiouun'), ${term})>0)
     ORDER BY CASE WHEN lower(sku)=${term} THEN 0 ELSE 1 END, nombre,talla,id
@@ -27,8 +27,8 @@ export async function resolveCatalogOrderLines<T extends { productId:string; nam
   const ids=[...new Set(lines.map(line=>line.productId).filter(Boolean))];
   if(!ids.length) return lines;
   const rows=await sql`
-    SELECT id,nombre,sku,talla FROM shoe_products
-    WHERE activo = TRUE
+    SELECT id,nombre,sku,talla FROM shoe_products AS p
+    WHERE COALESCE((to_jsonb(p)->>'activo')::boolean, TRUE)
       AND COALESCE(clasificacion_inventario, '') NOT IN ('Materia prima','Productos en proceso')
       AND id = ANY(${ids}::text[])`;
   const products = new Map(rows.map(toProduct).map(product=>[product.id,product]));
