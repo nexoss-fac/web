@@ -2651,6 +2651,7 @@ async function startServer() {
   registerSalesRoutes(app, {
     readServerStore, writeServerStore, readLocalSales, getNeonSql, normalizeSales, updateSale, voidSale,
     requireInvoiceCheckout: true,
+    initInvoicePrintSchema: initDatabaseSchema,
     onSaleRegistered: (sale) => notifyInBackground((company) => buildSaleNotice(sale, company)),
     getCompanyProfile: async () => {
       const tenant = tenantStorageContext.getStore();
@@ -2661,7 +2662,7 @@ async function startServer() {
         const profile = await getPostgresControlPlane().getCompanyIdentity(tenant.companyId);
         if (!profile) return null;
         return {
-          legalName: profile.legalName, tradeName: profile.tradeName, taxId: profile.taxId,
+          legalName: profile.legalName, tradeName: profile.tradeName, taxId: profile.taxId, logoUrl: profile.logoUrl,
           address: profile.address, phone: profile.phone, email: profile.email,
           mainBranchName: String(profile.workspace?.mainBranchName || ''), mainBranchAddress: String(profile.workspace?.mainBranchAddress || ''),
         };
@@ -2669,7 +2670,7 @@ async function startServer() {
       const company = PLATFORM_STORE.readState().companies.find((item) => item.id === tenant.companyId);
       if (!company) return null;
       return {
-        legalName: company.legalName, tradeName: company.tradeName, taxId: company.taxId,
+        legalName: company.legalName, tradeName: company.tradeName, taxId: company.taxId, logoUrl: company.logoUrl,
         address: company.address, phone: company.phone, email: company.email,
         mainBranchName: String(company.workspace?.mainBranchName || ''), mainBranchAddress: String(company.workspace?.mainBranchAddress || ''),
       };

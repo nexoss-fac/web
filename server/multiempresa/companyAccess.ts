@@ -103,6 +103,7 @@ const ROLE_POLICY: Record<MembershipRole, RolePolicy> = {
       { methods: 'read', route: /^\/pos\/(?:state|version)$/ },
       { methods: ['GET','PUT'], route: /^\/pos\/vat-agent$/ },
       { methods: 'read', route: /^\/company\/identity$/ },
+      { methods: 'read', route: /^\/company\/invoice-layout$/ },
       { methods: 'read', route: /^\/sales$/ },
       { methods: 'read', route: /^\/contacts$/, when: isCustomerContact },
       { methods: ['POST'], route: /^\/sales$/ },

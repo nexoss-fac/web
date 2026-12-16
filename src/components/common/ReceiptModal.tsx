@@ -1,3 +1,5 @@
+import { SalePrintSheet,printSaleSheet } from './SalePrintSheet';
+import { invoicePaper,type InvoicePrintSettings,type PaperKey } from '../../domain/invoicePrintLayout';
 import { salePaymentLabel } from '../../domain/saleBankTransfer';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -52,7 +54,26 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
   const thermalTicket = useRef<HTMLDivElement>(null);
   const [sharePreparing, setSharePreparing] = useState(false);
   const [shareError, setShareError] = useState('');
-  const [activeView, setActiveView] = useState<'thermal' | 'digital' | 'macizo'>('thermal');
+  const [viewOverride,setActiveView]=useState<'thermal'|'digital'|'macizo'|PaperKey|null>(null);
+  const [printSettings,setPrintSettings]=useState<InvoicePrintSettings|null>(null);
+  const [printError,setPrintError]=useState('');
+  const sheet=useRef<HTMLDivElement>(null);
+  const verifiedPrint=sharingAllowed&&printSettings?.companyId===activeCompanyId?printSettings:null;
+  const preferred=verifiedPrint?.layout.selected;
+  const activeView=viewOverride??(preferred&&preferred!=='current'?preferred:'thermal');
+  const selectedPaper=activeView==='letter'||activeView==='halfLetter'?activeView:null;
+  useEffect(()=>{
+    if(!sharingAllowed||!sale?.id)return;
+    let ctl=new AbortController();
+    const load=()=>{
+     ctl.abort();ctl=new AbortController();const {signal}=ctl;
+     void fetch('/api/company/invoice-layout',{headers:{'X-Company-Id':activeCompanyId},cache:'no-store',signal})
+       .then(r=>r.ok?r.json():null).then(data=>{if(!signal.aborted&&data?.companyId===activeCompanyId)setPrintSettings(data);}).catch(()=>{});
+    };
+    load();
+    window.addEventListener('nexoss:invoice-layout-updated',load);
+    return()=>{ctl.abort();window.removeEventListener('nexoss:invoice-layout-updated',load);};
+  },[activeCompanyId,sharingAllowed,sale?.id]);
   const [thermalWidth, setThermalWidth] = useState<'80mm' | '58mm'>('80mm');
   const [isEditingDate, setIsEditingDate] = useState(false);
   const [editDateValue, setEditDateValue] = useState(sale?.fecha ? sale.fecha.slice(0, 16) : '');
@@ -84,6 +105,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
   };
 
   const handlePrint = () => {
+    if(selectedPaper){
+     if(!verifiedPrint||!sheet.current?.firstElementChild){setPrintError('No se pudo verificar la empresa de este comprobante.');return;}
+     setPrintError('');
+     if(!printSaleSheet(sheet.current.firstElementChild as HTMLElement,verifiedPrint,selectedPaper))setPrintError('Permite ventanas emergentes para ver e imprimir la plantilla.');
+     return;
+    }
     if (activeView !== 'macizo') {
       window.print();
       return;
@@ -292,7 +319,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
           }
         }
       `}</style>
-      <div className={`bg-white border border-slate-200 rounded-2xl ${activeView === 'macizo' ? 'max-w-6xl' : 'max-w-lg'} w-full shadow-2xl overflow-hidden print:border-none print:shadow-none print:bg-white print:text-black my-4 sm:my-8 flex flex-col`}>
+      <div className={`bg-white border border-slate-200 rounded-2xl ${activeView === 'macizo' || selectedPaper ? 'max-w-6xl' : 'max-w-lg'} w-full shadow-2xl overflow-hidden print:border-none print:shadow-none print:bg-white print:text-black my-4 sm:my-8 flex flex-col`}>
         
         {/* Modal Top Header (Screen Only) */}
         <div className="p-3.5 sm:p-4 bg-slate-900 text-white flex items-center justify-between print-hide">
@@ -345,6 +372,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
               <Smartphone className="w-3.5 h-3.5" />
               <span>Voucher Digital</span>
             </button>
+            {verifiedPrint&&(['letter','halfLetter'] as const).map(paper=><button key={paper} type="button"
+              aria-pressed={activeView===paper} onClick={()=>setActiveView(paper)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold ${activeView===paper?'bg-slate-900 text-white':'text-slate-600 hover:bg-slate-100'}`}>
+              {invoicePaper[paper].label}</button>)}
             {isMacizoNatural && (
               <button
                 type="button"
@@ -654,6 +685,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
             </div>
           )}
 
+          {selectedPaper&&verifiedPrint&&<div ref={sheet} className="w-full rounded-lg border bg-white p-4"><SalePrintSheet sale={sale} settings={verifiedPrint}/></div>}
           {activeView === 'macizo' && isMacizoNatural && (
             <div className="w-full flex justify-center">
               <MacizoPreprintedInvoice sale={sale} />
@@ -830,6 +862,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
               {emailSending ? 'Enviando…' : 'Enviar factura por correo'}
             </button>
           </div>
+          {printError&&<p role="alert" className="w-full text-xs font-semibold text-rose-600">{printError}</p>}
           {sharingAllowed && shareError && <p role="alert" className="w-full text-xs font-semibold text-rose-600">{shareError}</p>}
           {emailStatus && <p role="status" aria-live="polite" className={`w-full text-xs font-semibold ${emailStatus.type === 'success' ? 'text-emerald-700' : 'text-rose-600'}`}>{emailStatus.message}</p>}
           <button
@@ -838,7 +871,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
             className="flex-1 min-w-[120px] py-2.5 sm:py-3 px-3 sm:px-4 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition shadow-xs whitespace-nowrap shrink-0"
           >
             <Printer className="w-4 h-4 shrink-0" />
-            <span>{activeView === 'macizo' ? 'Imprimir factura Macizo' : 'Imprimir Ticket'}</span>
+            <span>{selectedPaper ? 'Imprimir plantilla' : activeView === 'macizo' ? 'Imprimir factura Macizo' : 'Imprimir Ticket'}</span>
           </button>
 
           <button
