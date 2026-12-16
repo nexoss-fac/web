@@ -1,4 +1,5 @@
 import { validatePointOfSaleReferences } from '../../src/domain/pointOfSaleReference.ts';
+import { FITGURT_DELIVERY_COMPANY_ID } from '../../src/domain/commercialDeliveryDate.ts';
 import { INVOICE_CHECKOUT_UUID } from '../sales/invoiceCheckout.ts';
 import { validateSaleTransfers } from '../../src/domain/saleBankTransfer.ts';
 import type { Express } from 'express';
@@ -152,29 +153,36 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
 
     const sql = getNeonSql();
     const managedCheckout = deps.requireInvoiceCheckout === true;
-    const invoicePrefix = /^(MK|MN)-[0-9]{6,}$/.exec(String(s.numero_factura || ''))?.[1];
+    const tenant = tenantStorageContext.getStore();
+    const invoicePrefix = tenant?.companyId === FITGURT_DELIVERY_COMPANY_ID ? 'MN' : 'MK';
+    const requestedNumber = String(s.numero_factura || '').trim();
+    const alreadyIssued = async () => {
+      const [row] = await sql`SELECT * FROM sales_transactions WHERE id = ${String(s.id)} LIMIT 1`;
+      return row ? normalizeSales([row])[0] : null;
+    };
+    const replyAlreadyIssued = (sale: any) => {
+      if (requestedNumber && requestedNumber !== sale.numero_factura) {
+        return res.status(409).json({ saved: false, error: 'Esta venta ya se emitió con otro número. Revisa Historial.' });
+      }
+      return res.json({ saved: true, id: sale.id, numero_factura: sale.numero_factura, sale, alreadySaved: true });
+    };
     if (managedCheckout && !sql) return res.status(503).json({ saved: false, error: 'No se puede emitir sin conexión a la base de la empresa.' });
     if (sql) {
-      const invoiceNumber = String(s.numero_factura || '').trim();
-      if (!invoiceNumber) return res.status(400).json({ saved: false, error: 'La factura debe tener un número de control.' });
       try {
         if (managedCheckout) {
-          const issued = await sql`SELECT numero_factura FROM sales_transactions WHERE id = ${String(s.id)} LIMIT 1`;
-          if (issued.length && INVOICE_CHECKOUT_UUID.test(String(s.id))) {
-            return issued[0].numero_factura === invoiceNumber
-              ? res.json({ saved: true, id: s.id, alreadySaved: true })
-              : res.status(409).json({ saved: false, error: 'Esta venta ya se emitió con otro número. Revisa Historial.' });
+          if (!INVOICE_CHECKOUT_UUID.test(String(s.id))) return res.status(409).json({ saved: false, error: 'Actualiza Facturación antes de emitir.' });
+          const issued = await alreadyIssued();
+          if (issued) return replyAlreadyIssued(issued);
+          if (requestedNumber && !new RegExp('^' + invoicePrefix + '-[0-9]{6,}$').test(requestedNumber)) {
+            return res.status(409).json({ saved: false, error: 'El número no corresponde a esta empresa. Revisa Facturación.' });
           }
-          if (!issued.length && (!invoicePrefix || !INVOICE_CHECKOUT_UUID.test(String(s.id)))) {
-            return res.status(409).json({ saved: false, error: 'Recarga Facturación y fija el número antes de emitir.' });
-          }
+        } else {
+          if (!requestedNumber) return res.status(400).json({ saved: false, error: 'La factura debe tener un número de control.' });
+          const duplicateInvoice = await sql`
+            SELECT id FROM sales_transactions WHERE numero_factura = ${requestedNumber} AND id <> ${String(s.id)} LIMIT 1
+          `;
+          if (duplicateInvoice.length) return res.status(409).json({ saved: false, error: 'Ese número de factura ya está registrado en esta empresa.' });
         }
-        const duplicateInvoice = await sql`
-          SELECT id FROM sales_transactions
-          WHERE numero_factura = ${invoiceNumber} AND id <> ${String(s.id)}
-          LIMIT 1
-        `;
-        if (duplicateInvoice.length) return res.status(409).json({ saved: false, error: 'Ese número de factura ya está registrado en esta empresa.' });
       } catch (error) {
         logger.error('No se pudo validar el número de factura en Neon:', error);
         return res.status(502).json({ saved: false, error: 'No se pudo verificar la numeración de la factura. No se registró la venta.' });
@@ -186,7 +194,7 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
     // Una venta nueva no puede traer totales inventados por el navegador. Con
     // NEXOSS_SALE_TOTALS=warn solo se registra el aviso (útil al migrar datos viejos).
     const alreadyStored = store.sales.some((item: any) => String(item.id) === String(s.id));
-    if (!alreadyStored && (s.estado || 'completada') === 'completada') {
+    if ((managedCheckout || !alreadyStored) && (s.estado || 'completada') === 'completada') {
       const voucherError = validatePointOfSaleReferences(s.pagos);
       if (voucherError) return res.status(400).json({ saved: false, error: voucherError });
       const transferError = validateSaleTransfers(s.pagos, s.total_usd, s.tasa_cambio, s.condicion_pago);
@@ -206,11 +214,14 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
 
     // Una venta existente solo actualiza cobros; una nueva descuenta stock y suma pagos una vez.
     // Los reintentos del navegador no repiten esos efectos (ver server/sales/localSales.ts).
-    const { isNewSale } = applySaleToStore(store, s, body?.updatedProducts, (product, previous, next) => {
+    const applyToSnapshot = () => applySaleToStore(store, s, managedCheckout ? undefined : body?.updatedProducts, (product, previous, next) => {
       logger.debug(`[Venta] Stock descontado para ${product.nombre} (${product.talla}): ${previous} -> ${next}`);
     });
-
-    if (!managedCheckout) await writeServerStore(store);
+    let isNewSale = false;
+    if (!managedCheckout) {
+      isNewSale = applyToSnapshot().isNewSale;
+      await writeServerStore(store);
+    }
 
     let neonInserted = false;
     if (sql) {
@@ -220,7 +231,7 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
         // venta + el stock se guardan en una sola transacción: o entra todo o no entra nada.
         const existing = await sql`SELECT 1 FROM sales_transactions WHERE id = ${s.id} LIMIT 1`;
         if (existing.length > 0) {
-          if (managedCheckout && INVOICE_CHECKOUT_UUID.test(String(s.id))) return res.status(409).json({ saved: false, error: 'La factura ya fue registrada. Consulta su comprobante antes de reintentar.' });
+          if (managedCheckout) return replyAlreadyIssued(await alreadyIssued());
           await sql`
             UPDATE sales_transactions SET
               pagos = ${JSON.stringify(s.pagos || [])},
@@ -233,6 +244,10 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
             WHERE id = ${s.id}
           `;
         } else {
+          // Number allocation and INSERT are one statement in the transaction.
+          const numeral = managedCheckout
+            ? sql`(SELECT invoice FROM nexoss_invoice_checkout(${invoicePrefix}, ${String(s.id)}, 'issue-direct', ${requestedNumber || null}))`
+            : sql`${requestedNumber}`;
           const statements = [sql`
             INSERT INTO sales_transactions (
               id, numero_factura, cliente_nombre, cliente_apellido,
@@ -242,7 +257,7 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
               fecha, usuario, notas, estado,
               total_positivo_inmediato_usd, total_cashea_pendiente_usd, estado_cashea
             ) VALUES (
-              ${s.id}, ${s.numero_factura}, ${s.cliente_nombre || ''}, ${s.cliente_apellido || ''},
+              ${s.id}, ${numeral}, ${s.cliente_nombre || ''}, ${s.cliente_apellido || ''},
               ${s.cliente_rif || null}, ${s.cliente_telefono || null}, ${s.cliente_correo || null},
               ${s.cliente_direccion || null}, ${s.orden_entrega || null}, ${s.condicion_pago || 'contado'},
               ${s.subtotal_usd}, ${s.descuento_usd || 0}, ${Boolean(s.aplica_iva)},
@@ -253,7 +268,7 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
               ${s.estado || 'completada'},
               ${s.total_positivo_inmediato_usd || 0}, ${s.total_cashea_pendiente_usd || 0},
               ${s.estado_cashea || 'sin_cashea'}
-            )
+            ) RETURNING numero_factura
           `];
 
           // Mantiene el directorio operativo de clientes de esta empresa sincronizado
@@ -294,7 +309,7 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
             }
           }
 
-          if (Array.isArray(body?.updatedProducts)) {
+          if (!managedCheckout && Array.isArray(body?.updatedProducts)) {
             for (const fresh of body.updatedProducts) {
               if (!fresh.id) continue;
               const freshStock = Number(fresh.stock) || 0;
@@ -308,28 +323,47 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
             }
           }
 
-          if (managedCheckout) {
-            statements.unshift(sql`SELECT * FROM nexoss_invoice_checkout(${invoicePrefix}, ${s.id}, 'issue', ${s.numero_factura})`);
-          }
-          await sql.transaction(statements);
+          const result = await sql.transaction(statements);
+          if (managedCheckout) s.numero_factura = result[0][0].numero_factura;
           neonInserted = true;
         }
       } catch (err) {
-        // Antes se respondía saved:true aunque Neon fallara y los dos almacenes
-        // quedaban distintos sin aviso. El cliente ya reintenta y muestra el error.
+        if (managedCheckout) {
+          // A concurrent/retried POST may have committed before this one
+          // encountered its duplicate UUID. Its transaction rolls back.
+          try {
+            const issued = await alreadyIssued();
+            if (issued) return replyAlreadyIssued(issued);
+            const code = (err as {code?: string})?.code;
+            if (code === 'P0101') {
+              const canRecover = tenant?.role === 'owner' || tenant?.role === 'admin';
+              const [hold] = canRecover ? await sql`
+                SELECT checkout_invoice AS numero_factura, MD5(checkout_id) AS revision
+                FROM invoice_sequences WHERE id = ${invoicePrefix} AND checkout_id IS NOT NULL
+              ` : [];
+              return res.status(409).json({
+                saved: false, error: 'Hay un número reservado en una venta anterior. Revisa esa venta o la orden en Cashea antes de recuperar el número.',
+                ...(hold ? { recovery: hold } : {}),
+              });
+            }
+            if (code === 'P0102') return res.status(409).json({ saved: false, error: 'El borrador o su número anterior ya no está disponible. Revisa Historial antes de reintentar.', checkoutChanged: true });
+          } catch (probeError) { logger.warn('[Venta] No se pudo confirmar el estado de la factura:', probeError); }
+        }
         logger.error('Error saving sale to Neon:', err);
         return res.status(502).json({
           saved: false,
           error: managedCheckout
-            ? 'No se confirmó la factura. No cambies el número en Cashea. Reintenta o revisa el historial.'
-            : 'La venta quedó en el servidor local, pero no pudo guardarse en Neon. Reintenta.', 
+            ? 'No se confirmó la factura. Reintenta esta misma venta o revisa el historial antes de usar un número en Cashea.'
+            : 'La venta quedó en el servidor local, pero no pudo guardarse en Neon. Reintenta.',
         });
       }
     }
 
     if (managedCheckout) {
-      try { await writeServerStore(store); }
-      catch (error) { logger.warn('Factura confirmada; no se actualizó la copia local:', error); }
+      try {
+        isNewSale = applyToSnapshot().isNewSale;
+        await writeServerStore(store);
+      } catch (error) { logger.warn('Factura confirmada; no se actualizó la copia local:', error); }
     }
 
     // Avisa solo si la venta es nueva en el almacén local o en Neon: un reintento tras un fallo
@@ -337,7 +371,7 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
     if (isNewSale || neonInserted) {
       try { deps.onSaleRegistered?.(s); } catch (error) { logger.warn('[Aviso] No se pudo preparar el aviso de venta:', error); }
     }
-    res.json({ saved: true, id: s.id });
+    res.json({ saved: true, id: s.id, numero_factura: s.numero_factura });
   });
 
   // Update Sale (e.g. modify sale date, payments, or cashea reconciliation)

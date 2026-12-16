@@ -54,3 +54,61 @@ test('la vista previa y la recarga no reservan ni consumen el siguiente correlat
     await pool.end();
   }
 });
+
+test('emisión directa serializa dos cajas, revierte fallos y aísla empresas', { skip: !connectionString }, async () => {
+  const pool = new Pool({ connectionString, max: 4, connectionTimeoutMillis: 5000 });
+  const a = 'invoice_a_' + randomUUID().replaceAll('-', '');
+  const b = 'invoice_b_' + randomUUID().replaceAll('-', '');
+  const run = async (schema: string, exec: (c: import('pg').PoolClient) => Promise<any>) => {
+    const c = await pool.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`SET LOCAL search_path = ${schema}, pg_catalog`);
+      const result = await exec(c);
+      await c.query('COMMIT');
+      return result;
+    } catch (error) {
+      await c.query('ROLLBACK');
+      throw error;
+    } finally { c.release(); }
+  };
+  const issue = (c: import('pg').PoolClient, id: string, series = 'MK', reserved: string | null = null) => c.query(
+    "INSERT INTO sales_transactions VALUES ($1,(SELECT invoice FROM nexoss_invoice_checkout($2,$1,'issue-direct',$3))) RETURNING numero_factura",
+    [id, series, reserved],
+  );
+  try {
+    for (const schema of [a, b]) {
+      await pool.query(`CREATE SCHEMA ${schema}`);
+      await run(schema, async c => {
+        await c.query(`
+          CREATE TABLE invoice_sequences (id text PRIMARY KEY, last_number integer NOT NULL, checkout_id text, checkout_invoice text, updated_at timestamptz);
+          CREATE TABLE invoice_checkout_cancelled (id text PRIMARY KEY);
+          CREATE TABLE sales_transactions (id text PRIMARY KEY, numero_factura text UNIQUE);
+        `);
+        await c.query(INVOICE_CHECKOUT_FUNCTION);
+      });
+    }
+    const firstDraft = randomUUID(), secondDraft = randomUUID();
+    const duo = await Promise.all([run(a, c => issue(c, firstDraft)), run(a, c => issue(c, secondDraft))]);
+    assert.deepEqual(duo.map(r => r.rows[0].numero_factura).sort(), ['MK-000001', 'MK-000002']);
+    await assert.rejects(run(a, c => issue(c, firstDraft)), { code: '23505' });
+    await assert.rejects(run(a, async c => {
+      assert.equal((await issue(c, randomUUID())).rows[0].numero_factura,'MK-000003');
+      await c.query('SELECT 1/0');
+    }), { code: '22012' });
+    assert.equal((await run(a, c => issue(c, randomUUID()))).rows[0].numero_factura,'MK-000003');
+    assert.equal((await run(b, c => issue(c, firstDraft))).rows[0].numero_factura,'MK-000001');
+    assert.equal((await run(b, c => issue(c, randomUUID(), 'MN'))).rows[0].numero_factura,'MN-000101');
+
+    const old = randomUUID();
+    const held = await run(a, c => c.query("SELECT * FROM nexoss_invoice_checkout('MK',$1,'hold',NULL)", [old]));
+    assert.equal(held.rows[0].invoice, 'MK-000004');
+    await assert.rejects(run(a, c => issue(c, randomUUID())), { code: 'P0101' });
+    const legacy = await run(a, c => issue(c, old, 'MK', held.rows[0].invoice));
+    assert.equal(legacy.rows[0].numero_factura, 'MK-000004');
+    assert.equal((await run(a, c => issue(c, randomUUID()))).rows[0].numero_factura,'MK-000005');
+  } finally {
+    for (const schema of [a, b]) await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await pool.end();
+  }
+});
