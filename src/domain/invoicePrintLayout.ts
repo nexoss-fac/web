@@ -3,7 +3,7 @@ export const invoicePaper = {
   halfLetter: {label:'Media carta horizontal',widthMm:215.9,heightMm:139.7},
 } as const;
 export type PaperKey = keyof typeof invoicePaper;
-export type InvoicePrintLayout = { selected:'current'|PaperKey; margins:Record<PaperKey,{top:number;bottom:number}> };
+export type InvoicePrintLayout = { selected:'current'|PaperKey; margins:Record<PaperKey,{top:number;bottom:number;hideCompanyHeader?:boolean}> };
 export const defaultInvoicePrintLayout = ():InvoicePrintLayout=>({selected:'current',margins:{letter:{top:10,bottom:8},halfLetter:{top:10,bottom:8}}});
 export function parseInvoicePrintLayout(value:unknown):InvoicePrintLayout|null{
  if(!value||typeof value!=='object')return null;
@@ -13,7 +13,8 @@ export function parseInvoicePrintLayout(value:unknown):InvoicePrintLayout|null{
  for(const key of ['letter','halfLetter'] as const){
   const m=v.margins?.[key];
   if(!m||!Number.isInteger(m.top)||!Number.isInteger(m.bottom)||m.top<5||m.top>30||m.bottom<5||m.bottom>30)return null;
-  result.margins[key]={top:m.top,bottom:m.bottom};
+  if(m.hideCompanyHeader!==undefined&&typeof m.hideCompanyHeader!=='boolean')return null;
+  result.margins[key]={top:m.top,bottom:m.bottom,...(m.hideCompanyHeader===true?{hideCompanyHeader:true}:{})};
  }
  return result;
 }

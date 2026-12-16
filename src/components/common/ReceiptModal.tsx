@@ -106,9 +106,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
 
   const handlePrint = () => {
     if(selectedPaper){
-     if(!verifiedPrint||!sheet.current?.firstElementChild){setPrintError('No se pudo verificar la empresa de este comprobante.');return;}
+     if(!verifiedPrint||!sheet.current?.querySelector('[data-sale-print-sheet]')){setPrintError('No se pudo verificar la empresa de este comprobante.');return;}
      setPrintError('');
-     if(!printSaleSheet(sheet.current.firstElementChild as HTMLElement,verifiedPrint,selectedPaper))setPrintError('Permite ventanas emergentes para ver e imprimir la plantilla.');
+     if(!printSaleSheet(sheet.current.querySelector('[data-sale-print-sheet]') as HTMLElement,verifiedPrint,selectedPaper))setPrintError('Permite ventanas emergentes para ver e imprimir la plantilla.');
      return;
     }
     if (activeView !== 'macizo') {
@@ -686,7 +686,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, onClose }) => 
             </div>
           )}
 
-          {selectedPaper&&verifiedPrint&&<div ref={sheet} className="w-full rounded-lg border bg-white p-4"><SalePrintSheet sale={sale} settings={verifiedPrint}/></div>}
+          {selectedPaper&&verifiedPrint&&<div ref={sheet} className="w-full rounded-lg border bg-white p-4">{verifiedPrint.layout.margins[selectedPaper].hideCompanyHeader&&<p className="print-hide mb-3 text-xs text-slate-600">Forma libre preimpresa. Imprime al 100 % sin «Encabezados y pies de página» del navegador.</p>}<SalePrintSheet sale={sale} settings={verifiedPrint} paper={selectedPaper}/></div>}
           {activeView === 'macizo' && isMacizoNatural && (
             <div className="w-full flex justify-center">
               <MacizoPreprintedInvoice sale={sale} />

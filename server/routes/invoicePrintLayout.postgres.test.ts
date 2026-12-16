@@ -4,6 +4,10 @@ import type {Server} from 'node:http';
 import {test} from 'node:test';
 import express from 'express';
 import pg from 'pg';
+import React from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {SalePrintSheet} from '../../src/components/common/SalePrintSheet.tsx';
+import type {Sale} from '../../src/types.ts';
 import {registerSalesRoutes} from './salesRoutes.ts';
 import {defaultInvoicePrintLayout,invoicePageCss,parseInvoicePrintLayout} from '../../src/domain/invoicePrintLayout.ts';
 
@@ -14,6 +18,22 @@ test('Plantillas: papel real, márgenes separados y límites de validación',()=
  assert.equal(invoicePageCss('letter',s),'@page { size: 215.9mm 279.4mm; margin: 10mm 10mm 8mm 10mm; }');
  assert.equal(parseInvoicePrintLayout({...s,selected:'preprinted'}),null);
  assert.equal(parseInvoicePrintLayout({...s,margins:{...s.margins,letter:{top:100,bottom:8}}}),null);
+});
+test('Forma libre preimpresa: omite el encabezado comercial sin quitar folio, IVA ni aviso de representación',()=>{
+ const layout=defaultInvoicePrintLayout();
+ const sale={id:'s',numero_factura:'F-PRUEBA',estado:'anulada',fecha:'2026-12-16T12:00:00Z',cliente_nombre:'Cliente de prueba',aplica_iva:true,porcentaje_iva:16} as Sale;
+ const settings={companyId:'a',layout,brand:{legalName:'Razón comercial de prueba',tradeName:'Nombre comercial',taxId:'J-PRUEBA',address:'Dirección preimpresa',logoUrl:'https://example.test/logo.png'}};
+ layout.margins.halfLetter={top:24,bottom:13,hideCompanyHeader:true};
+ const parsed=parseInvoicePrintLayout(layout);
+ assert.deepEqual(parsed,layout);
+ assert.equal(parseInvoicePrintLayout({...layout,margins:{...layout.margins,halfLetter:{top:24,bottom:13,hideCompanyHeader:'true'}}}),null);
+ const out=(paper:'letter'|'halfLetter')=>renderToStaticMarkup(React.createElement(SalePrintSheet,{sale,settings,paper}));
+ const normal=out('letter');
+ for(const name of ['Razón comercial de prueba','J-PRUEBA','Nombre comercial','Dirección preimpresa','Logo de la empresa'])assert.ok(normal.includes(name));
+ const preprinted=out('halfLetter');
+ for(const name of ['Razón comercial de prueba','J-PRUEBA','Nombre comercial','Dirección preimpresa','Logo de la empresa'])assert.ok(!preprinted.includes(name));
+ for(const name of ['F-PRUEBA','ANULADA','Cliente de prueba','IVA (16%)','Representación del comprobante registrado en NEXOSS'])assert.ok(preprinted.includes(name));
+ assert.match(invoicePageCss('halfLetter',layout),/margin: 24mm 10mm 13mm 10mm/);
 });
 const database=process.env.CONTROL_PLANE_TEST_DATABASE_URL;
 test('Plantillas: configuración persistente en PostgreSQL solo por Administración y por empresa',{skip:!database},async()=>{
@@ -37,11 +57,11 @@ test('Plantillas: configuración persistente en PostgreSQL solo por Administraci
   const req=(role:string,company:string,body?:object)=>fetch(root,{method:body?'PUT':'GET',headers:{'Content-Type':'application/json','X-Test-Role':role,'X-Test-Company':company},body:body?JSON.stringify(body):undefined});
   const original=await (await req('cashier','a')).json();
   assert.equal(original.layout.selected,'current');assert.equal(original.brand.logoUrl,'');
-  const state=defaultInvoicePrintLayout();state.selected='halfLetter';state.margins.halfLetter={top:12,bottom:9};
+  const state=defaultInvoicePrintLayout();state.selected='halfLetter';state.margins.halfLetter={top:12,bottom:9,hideCompanyHeader:true};
   assert.equal((await req('cashier','a',state)).status,403);
   assert.equal((await req('admin','a',state)).status,200);
   assert.deepEqual((await (await req('cashier','a')).json()).layout,state);
-  assert.equal((await (await req('cashier','b')).json()).layout.selected,'current');
+  assert.deepEqual((await (await req('cashier','b')).json()).layout,defaultInvoicePrintLayout());
   assert.equal((await req('doctor','a')).status,403);
  }finally{
   if(server)await new Promise<void>(resolve=>server!.close(()=>resolve()));
