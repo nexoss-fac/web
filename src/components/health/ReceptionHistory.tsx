@@ -7,7 +7,7 @@ const action='rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold 
 const date=(value:string)=>new Date(value).toLocaleDateString('es-VE',{timeZone:'America/Caracas'});
 const cents=(v:string|number)=>Math.round(Number(v)*100);
 
-export function ReceptionHistory({companyId}:{companyId:string}){
+export function ReceptionHistory({companyId,patientId}:{companyId:string;patientId?:string}){
  const [q,setQ]=useState(''),[page,setPage]=useState(0),[next,setNext]=useState<number|null>(null);
  const [rows,setRows]=useState<Prior[]>([]),[open,setOpen]=useState(''),[entries,setEntries]=useState<Entry[]>([]);
  const [amount,setAmount]=useState(''),[method,setMethod]=useState<string>('Efectivo'),[reference,setReference]=useState('');
@@ -24,11 +24,11 @@ export function ReceptionHistory({companyId}:{companyId:string}){
  };
  useEffect(()=>{
   const c=new AbortController();setLoading(true);setRows([]);setNext(null);
-  void call<{items:Prior[];nextOffset:number|null}>('?'+new URLSearchParams({q,offset:String(page)}),{signal:c.signal})
+  void call<{items:Prior[];nextOffset:number|null}>('?'+new URLSearchParams({q,offset:String(page),...(patientId?{patientId}:{})}),{signal:c.signal})
    .then(v=>{if(!c.signal.aborted){setRows(v.items);setNext(v.nextOffset);}})
    .catch(e=>{if(!c.signal.aborted)setError(e.message);}).finally(()=>{if(!c.signal.aborted)setLoading(false);});
   return ()=>c.abort();
- },[companyId,q,page,revision]);
+ },[companyId,q,page,revision,patientId]);
  useEffect(()=>{
   setEntries([]);if(!open)return;
   const c=new AbortController();
@@ -51,9 +51,9 @@ export function ReceptionHistory({companyId}:{companyId:string}){
  const needsReference=['Pago móvil','Transferencia','Tarjeta'].includes(method);
  return <section className="space-y-3" aria-label="Pagos anteriores de la clínica">
   <p className="text-sm text-slate-700">Son los registros que antes aparecían en Salud y bienestar → Pagos. Se conservan sin emitir otra factura.</p>
-  <label className="grid gap-1 text-sm sm:max-w-md">Buscar paciente o número de factura
+  {!patientId&&<label className="grid gap-1 text-sm sm:max-w-md">Buscar paciente o número de factura
    <input className={control} value={q} disabled={busy} maxLength={120} onChange={e=>{setQ(e.target.value);setPage(0);setOpen('');setError('');setNotice('');}}/>
-  </label>
+  </label>}
   {error&&<p role="alert" className="text-rose-700">{error}</p>}
   {notice&&<p role="status" className="text-teal-800">{notice}</p>}
   {loading?<p role="status">Cargando historial…</p>:!rows.length&&!error?<p>No hay pagos anteriores que coincidan.</p>:null}
