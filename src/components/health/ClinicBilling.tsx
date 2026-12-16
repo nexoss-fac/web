@@ -1,4 +1,7 @@
 import { invoicePageCss, parseInvoicePrintLayout, type InvoicePrintBrand } from '../../domain/invoicePrintLayout';
+import { createRoot } from 'react-dom/client';
+import { flushSync } from 'react-dom';
+import { InvoiceDocument } from '../common/InvoiceDocument';
 import { ProfessionalFees } from './ProfessionalFees';
 import React, { useEffect, useRef, useState } from 'react';
 import { CreditCard,CreditFilters,type CreditStatus } from '../credit/CreditListParts';
@@ -166,32 +169,43 @@ export function ClinicBilling({companyId,canConfigure}:{companyId:string;canConf
    if(w.closed||signal.aborted){if(!w.closed)w.close();return;}
    const d=w.document;d.title='Cuenta de cobro interna';d.documentElement.lang='es';
    d.body.replaceChildren();
-   if(layout.selected==='current'){
-    d.body.style.cssText='font:15px system-ui;max-width:720px;margin:35px auto;padding:0 20px;color:#142334';
-   }else{
-    const style=d.createElement('style');
-    style.textContent=invoicePageCss(layout.selected,layout)+' body{font:10pt Arial,sans-serif;margin:0;color:#142334;overflow-wrap:anywhere} h1{font-size:16pt;margin:4px 0} h2{font-size:13pt;margin:9px 0} p{margin:4px 0} h1,h2{break-after:avoid} img{max-width:35mm;max-height:18mm;object-fit:contain} @media screen{body{margin:20px}}';
-    d.head.append(style);
-   }
-   const add=(tag:string,text:string)=>{const el=d.createElement(tag);el.textContent=text;d.body.appendChild(el);};
    const invoiceBrand:Partial<InvoicePrintBrand>=settings.brand&&typeof settings.brand==='object'?settings.brand:{};
    const fallbackName=brand.companyId===companyId&&brand.companyName?brand.companyName:'Clínica';
-   if(layout.selected!=='current'&&invoiceBrand.logoUrl){
-    const logo=d.createElement('img');logo.src=invoiceBrand.logoUrl;logo.alt='Logo de la empresa';d.body.appendChild(logo);
+   const disclaimer='Documento de control interno. No sustituye una factura fiscal.';
+   if(layout.selected==='current'){
+    d.body.style.cssText='font:15px system-ui;max-width:720px;margin:35px auto;padding:0 20px;color:#142334';
+    const add=(tag:string,text:string)=>{const el=d.createElement(tag);el.textContent=text;d.body.appendChild(el);};
+    add('h1',fallbackName);
+    add('h2','Cuenta de cobro interna '+c.bill_number);
+    add('p',disclaimer);
+    add('p','Paciente: '+c.patient_name+(c.patient_document?' · '+c.patient_document:''));
+    if(c.fiscal_reference)add('p','Referencia fiscal externa: '+c.fiscal_reference);
+    for(const line of c.lines)add('p',line.quantity+' × '+line.service+' · '+clinicMoney(line.totalCents,c.currency));
+    add('p','Total: '+clinicMoney(c.total_cents,c.currency));
+    add('p','Pagado: '+clinicMoney(c.paid_cents,c.currency));
+    add('p','Saldo: '+clinicMoney(c.total_cents-c.paid_cents,c.currency));
+   }else{
+    const style=d.createElement('style');
+    style.textContent=invoicePageCss(layout.selected,layout)+' body{margin:0} @media screen{body{margin:20px}}';
+    d.head.append(style);
+    const preprinted=layout.margins[layout.selected].hideCompanyHeader===true;
+    const container=d.createElement('main');
+    d.body.appendChild(container);
+    const root=createRoot(container);
+    flushSync(()=>root.render(<InvoiceDocument brand={{...invoiceBrand,legalName:invoiceBrand.legalName||invoiceBrand.tradeName||fallbackName}}
+     preprinted={preprinted} title="Cuenta de cobro interna" number={c.bill_number||'—'}
+     date={c.billed_at?new Date(c.billed_at).toLocaleDateString('es-VE',{timeZone:'America/Caracas'}):undefined}
+     fields={[{label:'Paciente',value:c.patient_name,detail:c.patient_document},{label:'Moneda',value:c.currency}]}
+     lines={c.lines.map(line=>({quantity:String(line.quantity),description:line.service,unit:clinicMoney(line.unitCents,c.currency),total:clinicMoney(line.totalCents,c.currency)}))}
+     unitLabel="P. unitario" totalLabel="Importe"
+     observations={c.fiscal_reference?['Referencia fiscal externa: '+c.fiscal_reference]:['Cuenta interna de recepción']}
+     totals={[
+      {label:'Total',value:clinicMoney(c.total_cents,c.currency)},
+      {label:'Pagado',value:clinicMoney(c.paid_cents,c.currency)},
+      {label:'Saldo',value:clinicMoney(c.total_cents-c.paid_cents,c.currency),primary:true},
+     ]} disclaimer={disclaimer}/>));
+    w.addEventListener('pagehide',()=>root.unmount(),{once:true});
    }
-   add('h1',layout.selected==='current'?fallbackName:(invoiceBrand.legalName||invoiceBrand.tradeName||fallbackName));
-   if(layout.selected!=='current'){
-    if(invoiceBrand.taxId)add('p','RIF: '+invoiceBrand.taxId);
-    if(invoiceBrand.address)add('p',invoiceBrand.address);
-   }
-   add('h2','Cuenta de cobro interna '+c.bill_number);
-   add('p','Documento de control interno. No sustituye una factura fiscal.');
-   add('p','Paciente: '+c.patient_name+(c.patient_document?' · '+c.patient_document:''));
-   if(c.fiscal_reference)add('p','Referencia fiscal externa: '+c.fiscal_reference);
-   for(const line of c.lines)add('p',line.quantity+' × '+line.service+' · '+clinicMoney(line.totalCents,c.currency));
-   add('p','Total: '+clinicMoney(c.total_cents,c.currency));
-   add('p','Pagado: '+clinicMoney(c.paid_cents,c.currency));
-   add('p','Saldo: '+clinicMoney(c.total_cents-c.paid_cents,c.currency));
    await Promise.race([Promise.all(Array.from(d.images).map(image=>image.decode().catch(()=>undefined))),new Promise(resolve=>window.setTimeout(resolve,2000))]);
    if(signal.aborted){if(!w.closed)w.close();return;}
    if(!w.closed){w.focus();w.print();}
