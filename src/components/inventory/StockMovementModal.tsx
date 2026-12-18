@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { X, Check, Plus, Minus, ArrowDownRight, ArrowUpRight, RotateCcw } from 'lucide-react';
 import { ShoeProduct } from '../../types';
-import { inventoryMovementUnit } from '../../domain/inventoryMovementUnit';
+import { inventoryMovementUnit, parseInventoryMovementAmount, supportsFractionalInventoryMovement } from '../../domain/inventoryMovementUnit';
 
 interface StockMovementModalProps {
   isOpen: boolean;
@@ -28,20 +28,23 @@ export const StockMovementModal: React.FC<StockMovementModalProps> = ({
   const [motivo, setMotivo] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const amountId = useId();
   if (!isOpen || !product) return null;
 
-  const numAmount = parseInt(amount, 10) || 0;
+  const fractional = supportsFractionalInventoryMovement(product.talla, isFootwear);
+  const parsedAmount = parseInventoryMovementAmount(amount, fractional);
+  const numAmount = parsedAmount ?? 0;
   const multiplier = type === 'salida_ajuste' ? -1 : 1;
   const finalDelta = numAmount * multiplier;
-  const previewStock = Math.max(0, product.stock + finalDelta);
+  const previewStock = Number(Math.max(0, product.stock + finalDelta).toFixed(4));
   const unit = (quantity: number) => inventoryMovementUnit(product.talla, quantity, isFootwear);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving) return;
     setError('');
-    if (numAmount <= 0) {
-      alert('Ingresa una cantidad válida mayor a cero.');
+    if (parsedAmount === null || (type !== 'salida_ajuste' && numAmount > 9999)) {
+      setError(fractional ? 'Ingresa una cantidad válida mayor a cero, con hasta cuatro decimales.' : 'Ingresa una cantidad entera mayor a cero.');
       return;
     }
 
@@ -130,16 +133,18 @@ export const StockMovementModal: React.FC<StockMovementModalProps> = ({
           {/* Amount input & Live Stock Preview */}
           <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-3">
             <div>
-              <label className="block text-slate-700 font-semibold mb-1">
+              <label htmlFor={amountId} className="block text-slate-700 font-semibold mb-1">
                 Cantidad a {type === 'salida_ajuste' ? 'Retirar' : 'Ingresar'}
               </label>
               <div className="flex items-center gap-2">
                 <input
-                  type="number"
-                  min="1"
-                  max={type === 'salida_ajuste' ? product.stock : 9999}
+                  id={amountId}
+                  type={fractional ? 'text' : 'number'}
+                  inputMode={fractional ? 'decimal' : 'numeric'}
+                  min={fractional ? undefined : 1}
+                  max={fractional ? undefined : type === 'salida_ajuste' ? product.stock : 9999}
                   value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
+                  onChange={(e) => { setAmount(e.target.value); setError(''); }}
                   className="flex-1 px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-900 font-mono text-base font-bold focus:outline-none focus:border-indigo-500"
                   autoFocus
                 />
