@@ -1,0 +1,68 @@
+name: NEXOSS visual print check
+on:
+  push:
+    branches: [qa/tipografia-media-carta-20261219]
+permissions:
+  contents: read
+jobs:
+  render-invoice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Render synthetic invoices in Chrome
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v pdftotext >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y poppler-utils
+          fi
+          cat > print-fixture.tsx <<'FIXTURE'
+          import React from 'react';
+          import {renderToStaticMarkup} from 'react-dom/server';
+          import {writeFileSync} from 'node:fs';
+          import {InvoiceDocument} from './src/components/common/InvoiceDocument';
+          import {invoicePageCss,defaultInvoicePrintLayout} from './src/domain/invoicePrintLayout';
+          for (const [name,paper,n,largeMargins,preprinted] of [
+           ['carta','letter',3,false,false], ['media-carta','halfLetter',3,false,false],
+           ['media-carta-larga','halfLetter',25,true,false], ['preimpresa','halfLetter',3,false,true],
+          ] as const) {
+           const layout=defaultInvoicePrintLayout();
+           if(largeMargins) layout.margins[paper]={top:30,bottom:30};
+           const html=renderToStaticMarkup(<InvoiceDocument brand={{legalName:'Comercial Demostración C.A.',address:'Puerto Ordaz, Bolívar',taxId:'J-00000000-0'}} preprinted={preprinted} title="Comprobante de venta" number="DEMO-001" date="19/12/2026" fields={[{label:'Cliente',value:'Cliente de prueba',detail:'V-00000000'},{label:'Domicilio',value:'Av. Principal, local 12'},{label:'Condición',value:'Contado'}]} lines={Array.from({length:n},(_,i)=>({quantity:'1',description:'Producto de prueba '+String(i+1).padStart(2,'0'),unit:'50,00',total:'50,00'}))} unitLabel="P. unitario (US$)" totalLabel="Importe (US$)" observations={['Operación ficticia para verificar impresión.','Tasa Bs 940,77 por US$']} totals={[{label:'Subtotal',value:'US$ 150,00'},{label:'IVA (16%)',value:'US$ 24,00'},{label:'Total',value:'US$ 174,00',primary:true},{label:'Total en bolívares',value:'Bs 163.693,98'}]} disclaimer="Muestra de diseño. No es una factura fiscal."/>);
+           writeFileSync(name+'.html','<!doctype html><html lang="es"><meta charset="utf-8"><style>'+invoicePageCss(paper,layout)+' body{margin:0}</style>'+html+'</html>');
+          }
+          FIXTURE
+          ./node_modules/.bin/esbuild print-fixture.tsx --bundle --packages=external --platform=node --outfile=print-fixture.cjs
+          node print-fixture.cjs
+          mkdir -p print-results
+          for f in carta media-carta media-carta-larga preimpresa; do
+            google-chrome --headless --no-sandbox --disable-gpu --disable-background-networking --user-data-dir="$RUNNER_TEMP/chrome-$f" --no-pdf-header-footer --print-to-pdf="$PWD/print-results/$f.pdf" "file://$PWD/$f.html"
+          done
+          python3 - <<'PY'
+          import re, subprocess
+          for n, count, one, dims in [('carta', 3, True, '612 x 792 pts'), ('media-carta', 3, True, '612 x 396 pts'), ('media-carta-larga', 25, False, '612 x 396 pts'), ('preimpresa', 3, True, '612 x 396 pts')]:
+              f = 'print-results/'+n+'.pdf'
+              info = subprocess.check_output(['pdfinfo', f], text=True)
+              txt = subprocess.check_output(['pdftotext','-layout',f,'-'], text=True)
+              assert dims in info, (n, info)
+              assert bool(re.search(r'^Pages:\s+1$', info, re.M)) == one, (n, info)
+              assert all(page.strip() for page in txt.split('\f')[:-1]), (n, 'blank page')
+              assert all(v in txt for v in ['DEMO-001','174,00','163.693,98','No es una factura fiscal']), (n, txt)
+              assert [int(i) for i in re.findall(r'Producto de prueba (\d+)', txt)] == list(range(1, count+1)), (n, txt)
+              assert ('Comercial Demostración' in txt) == (n!='preimpresa'), (n, txt)
+              print(n, 'correct paper, all rows/totals, no blank pages')
+          PY
+          pdftoppm -f 1 -l 1 -singlefile -scale-to 1100 -png print-results/media-carta.pdf print-results/media-carta
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-invoice-print-check
+          path: print-results/
+          retention-days: 3
