@@ -40,6 +40,36 @@
     --text-base--line-height: 1.3;
   }
 
+  /* POS and clinic billing use text-xs for many operational labels and controls. */
+  .nx-workspace-type [data-billing-screen] {
+    --text-xs: 1rem;
+    --text-xs--line-height: 1.35;
+  }
+
+  .nx-workspace-type [data-billing-screen] :is(h1, h2, h3):not(:where(
+    #nexoss-receipt-print-area *,
+    .print-receipt-container *,
+    #macizo-preprinted-invoice *,
+    .nx-invoice *,
+    [data-sale-print-sheet] *
+  )) {
+    --text-xs: 1.125rem;
+    --text-xs--line-height: 1.3;
+  }
+
+  .nx-workspace-type [data-billing-screen] :is(
+    [class~="text-[10px]"],
+    [class~="text-[11px]"]
+  ):not(:where(
+    #nexoss-receipt-print-area *,
+    .print-receipt-container *,
+    #macizo-preprinted-invoice *,
+    .nx-invoice *,
+    [data-sale-print-sheet] *
+  )) {
+    font-size: .875rem;
+  }
+
   /* Keep the existing sizing for receipt, ticket and document previews, including captures. */
   .nx-workspace-type :is(
     #nexoss-receipt-print-area,
@@ -48,6 +78,8 @@
     .nx-invoice,
     [data-sale-print-sheet]
   ) {
+    --text-xs: .75rem;
+    --text-xs--line-height: calc(1 / .75);
     --text-sm: .875rem;
     --text-sm--line-height: calc(1.25 / .875);
     --text-base: 1rem;
