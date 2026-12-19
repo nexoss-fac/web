@@ -85,6 +85,40 @@
     --text-base: 1rem;
     --text-base--line-height: calc(1.5 / 1);
   }
+  /* Large type in every module, not in document previews or print. */
+  .nx-workspace-type main :is(
+    h1, h2, h3, h4, h5, h6, p, label, legend, small, th, td, li,
+    input:not([type="checkbox"], [type="radio"], [type="color"], [type="range"]),
+    textarea, select, button:not([aria-label]), a,
+    .text-xs, .text-sm, .text-base, .text-lg, .text-xl, .text-2xl,
+    [class~="text-[9px]"], [class~="text-[10px]"], [class~="text-[11px]"],
+    [class~="text-[12px]"], [class~="text-[13px]"], [class~="text-[14px]"],
+    [class~="text-[15px]"], [class~="text-[16px]"]
+  ):not(:where(
+    #nexoss-receipt-print-area, #nexoss-receipt-print-area *,
+    .print-receipt-container, .print-receipt-container *,
+    #macizo-preprinted-invoice, #macizo-preprinted-invoice *,
+    .nx-invoice, .nx-invoice *,
+    [data-sale-print-sheet], [data-sale-print-sheet] *
+  )) {
+    font-size: 24pt;
+    line-height: 1.25;
+  }
+
+  .nx-workspace-type main :is(
+    input:not([type="checkbox"], [type="radio"], [type="color"], [type="range"]),
+    select, button:not([aria-label])
+  ):not(:where(
+    #nexoss-receipt-print-area, #nexoss-receipt-print-area *,
+    .print-receipt-container, .print-receipt-container *,
+    #macizo-preprinted-invoice, #macizo-preprinted-invoice *,
+    .nx-invoice, .nx-invoice *,
+    [data-sale-print-sheet], [data-sale-print-sheet] *
+  )) {
+    min-block-size: 3rem;
+    max-inline-size: 100%;
+    white-space: normal;
+  }
 }
 
 /* Custom minimal scrollbar for smooth UI without layout jumps */
