@@ -18,9 +18,22 @@ export function parseInvoicePrintLayout(value:unknown):InvoicePrintLayout|null{
  }
  return result;
 }
+
+// Half-letter must fit the standard invoice without shrinking the requested type.
+// Leave preprinted stock unchanged: its positions are tied to a physical form.
+const halfLetterCompactPrint = `@media print {
+  .nx-invoice:not(.nx-invoice--preprinted) .nx-doc-top { padding-bottom: 2mm; }
+  .nx-invoice:not(.nx-invoice--preprinted) .nx-doc-fields { margin: 2mm 0; padding: 1.5mm 2mm; }
+  .nx-invoice:not(.nx-invoice--preprinted) :is(th, td) { padding-block: 1mm; }
+  .nx-invoice:not(.nx-invoice--preprinted) .nx-doc-summaries { margin-top: 2mm; }
+  .nx-invoice:not(.nx-invoice--preprinted) :is(.nx-doc-observations, .nx-doc-totals) { padding: 1.5mm 2mm; }
+  .nx-invoice:not(.nx-invoice--preprinted) .nx-doc-total-row { margin-bottom: .7mm; }
+  .nx-invoice:not(.nx-invoice--preprinted) .nx-doc-footer { margin-top: 2mm; padding-top: 1mm; }
+}`;
 export const invoicePageCss=(paper:PaperKey,layout:InvoicePrintLayout)=>{
  const {widthMm,heightMm}=invoicePaper[paper],{top,bottom}=layout.margins[paper];
- return `@page { size: ${widthMm}mm ${heightMm}mm; margin: ${top}mm 10mm ${bottom}mm 10mm; }`;
+ const page = `@page { size: ${widthMm}mm ${heightMm}mm; margin: ${top}mm 10mm ${bottom}mm 10mm; }`;
+ return paper === 'halfLetter' ? page + halfLetterCompactPrint : page;
 };
 export type InvoicePrintBrand={legalName:string;tradeName:string;taxId:string;address:string;logoUrl:string};
 export type InvoicePrintSettings={companyId:string;layout:InvoicePrintLayout;brand:InvoicePrintBrand};
