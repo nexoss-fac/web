@@ -20,6 +20,41 @@
   }
 }
 
+/* Screen typography for the signed-in workspace, including billing. */
+@media screen {
+  .nx-workspace-type {
+    --text-sm: 1rem;
+    --text-sm--line-height: 1.4;
+  }
+
+  .nx-workspace-type :where(h1, h2, h3):not(:where(
+    #nexoss-receipt-print-area *,
+    .print-receipt-container *,
+    #macizo-preprinted-invoice *,
+    .nx-invoice *,
+    [data-sale-print-sheet] *
+  )) {
+    --text-sm: 1.125rem;
+    --text-sm--line-height: 1.3;
+    --text-base: 1.125rem;
+    --text-base--line-height: 1.3;
+  }
+
+  /* Keep the existing sizing for receipt, ticket and document previews, including captures. */
+  .nx-workspace-type :is(
+    #nexoss-receipt-print-area,
+    .print-receipt-container,
+    #macizo-preprinted-invoice,
+    .nx-invoice,
+    [data-sale-print-sheet]
+  ) {
+    --text-sm: .875rem;
+    --text-sm--line-height: calc(1.25 / .875);
+    --text-base: 1rem;
+    --text-base--line-height: calc(1.5 / 1);
+  }
+}
+
 /* Custom minimal scrollbar for smooth UI without layout jumps */
 ::-webkit-scrollbar {
   width: 6px;

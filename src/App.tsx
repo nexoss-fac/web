@@ -197,7 +197,7 @@ function AppContent() {
 
   return (
     <CompanyWorkspaceGate user={currentUser} loading={isAuthLoading} onTenantSelected={activateWorkspace} onLogout={logoutUserAction}>
-    <div className="flex min-h-screen bg-slate-50 font-sans text-slate-900 selection:bg-indigo-500 selection:text-white">
+    <div className="nx-workspace-type flex min-h-screen bg-slate-50 font-sans text-slate-900 selection:bg-indigo-500 selection:text-white">
       
       {/* High Density Slate-900 Sidebar */}
       <Sidebar
