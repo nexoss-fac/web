@@ -17,6 +17,7 @@ import {
   FileSpreadsheet,
   UploadCloud
 } from 'lucide-react';
+import { RECONCILIATION_BANK_OPTIONS, matchesReconciliationBank } from './reconciliationBankOptions';
 import { BdvFileImportModal } from './BdvFileImportModal';
 import { GoogleSheetsSyncModal } from '../common/GoogleSheetsSyncModal';
 import { casheaDetails, canLinkCasheaRow, CASHEA_EXCEL_PREFIX, CASHEA_QUOTA_LINK, invoiceKey } from '../../domain/casheaExistingMovement';
@@ -78,7 +79,7 @@ export const BankReconciliationView: React.FC<{canLinkQuota?: boolean; quotaPilo
   // Filtered bank movements
   const filteredMovements = useMemo(() => {
     return bankMovements.filter((m) => {
-      const matchBank = bankFilter === 'todos' || m.banco.includes(bankFilter);
+      const matchBank = matchesReconciliationBank(m.banco, bankFilter);
       const matchStatus = statusFilter === 'todos' || m.estado_conciliacion === statusFilter;
       const term = movSearch.toLowerCase();
       const matchSearch =
@@ -681,9 +682,9 @@ export const BankReconciliationView: React.FC<{canLinkQuota?: boolean; quotaPilo
                 className="text-xs p-1.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none"
               >
                 <option value="todos">Todos los Bancos</option>
-                <option value="Venezuela">Banco de Venezuela (BDV)</option>
-                <option value="Banesco">Banesco</option>
-                <option value="Mercantil">Mercantil</option>
+                {RECONCILIATION_BANK_OPTIONS.map(({ code, label }) => (
+                  <option key={code} value={code}>{label}</option>
+                ))}
               </select>
 
               <select
@@ -991,11 +992,9 @@ export const BankReconciliationView: React.FC<{canLinkQuota?: boolean; quotaPilo
                     onChange={(e) => setBanco(e.target.value)}
                     className="w-full text-xs p-2 bg-slate-50 border border-slate-200 rounded-lg"
                   >
-                    <option value="Banco de Venezuela (0102)">Banco de Venezuela (0102)</option>
-                    <option value="Banesco (0134)">Banesco (0134)</option>
-                    <option value="Mercantil (0105)">Mercantil (0105)</option>
-                    <option value="BBVA Provincial (0108)">BBVA Provincial (0108)</option>
-                    <option value="Bancaribe (0114)">Bancaribe (0114)</option>
+                    {RECONCILIATION_BANK_OPTIONS.map(({ code, label }) => (
+                      <option key={code} value={label}>{label}</option>
+                    ))}
                   </select>
                 </div>
               </div>
