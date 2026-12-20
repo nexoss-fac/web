@@ -119,6 +119,66 @@
     max-inline-size: 100%;
     white-space: normal;
   }
+  /* Compact only the grouped footwear card view. Gallery and list stay unchanged. */
+  .nx-workspace-type main [data-compact-shoe-grid] {
+    gap: .5rem;
+    align-items: start;
+  }
+
+  .nx-workspace-type main [data-compact-shoe-card] > header {
+    display: flex;
+    align-items: center;
+    gap: .625rem;
+    padding: .625rem;
+  }
+
+  .nx-workspace-type main [data-compact-shoe-card] > header > :first-child {
+    inline-size: clamp(5rem, 24vw, 7rem);
+    block-size: clamp(5rem, 24vw, 7rem);
+    flex: none;
+  }
+
+  .nx-workspace-type main [data-compact-shoe-card] > header > :last-child {
+    margin: 0;
+  }
+
+  .nx-workspace-type main [data-compact-shoe-card] .divide-y > div > div {
+    padding-inline: .625rem;
+    padding-block-start: .375rem;
+    padding-block-end: .375rem;
+  }
+
+  .nx-workspace-type main [data-compact-shoe-card] .divide-y .mt-3 {
+    margin-block-start: .25rem;
+    padding-block-start: .25rem;
+  }
+
+  .nx-workspace-type main [data-compact-shoe-card] :is(div, span, button) {
+    font-size: 14px;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+  }
+
+  .nx-workspace-type main [data-compact-shoe-card] h3 {
+    font-size: 18px;
+    line-height: 1.25;
+  }
+
+  .nx-workspace-type main [data-compact-shoe-card] .text-xl {
+    font-size: 20px;
+  }
+
+  .nx-workspace-type main [data-compact-shoe-card] button {
+    min-block-size: 34px;
+    padding: 4px 8px;
+  }
+
+  @media (pointer: coarse) {
+    .nx-workspace-type main [data-compact-shoe-card] button {
+      min-block-size: 44px;
+      min-inline-size: 44px;
+    }
+  }
 }
 
 /* Custom minimal scrollbar for smooth UI without layout jumps */

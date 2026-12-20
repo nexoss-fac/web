@@ -736,9 +736,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
           </div>
 
           {isFootwear && (
-            <div className={`grid grid-cols-1 gap-4 ${footwearColumns}`}>
+            <div data-compact-shoe-grid={groupShoeModels && view === 'cards' ? '' : undefined} className={`grid grid-cols-1 gap-4 ${footwearColumns}`}>
               {(groupShoeModels ? groupedModels : filteredProducts.map(p => ({ key: p.id, label: p.nombre, representative: p, variants: [p] }))).map(({ key, label, representative, variants }) => (
-                <article key={key} className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <article key={key} data-compact-shoe-card={groupShoeModels && view === 'cards' ? '' : undefined} className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
                   {groupShoeModels && <header className={`border-b border-slate-100 p-4 ${compact ? 'flex items-center gap-3' : 'space-y-3'}`}>
                     <PurchaseProductPhoto
                       src={representative.imagen || variants.find(p => p.imagen)?.imagen}
