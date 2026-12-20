@@ -329,7 +329,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
   }, [products, searchQuery, selectedCategory, selectedBrand, selectedType, selectedSize, selectedStockStatus, productsFromScan]);
 
   const groupedModels = useMemo(() => isFootwear && groupShoeModels
-    ? groupFootwearModels(filteredProducts, products)
+    ? groupFootwearModels(filteredProducts, products, { splitByColor: true })
     : [], [isFootwear, groupShoeModels, filteredProducts, products]);
 
   // Filtered movements for Kardex
