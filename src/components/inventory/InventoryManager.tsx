@@ -359,35 +359,41 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
     adjustStock(p.id, qty, `Reabastecimiento de ${qty} ${stockUnit}`, 'entrada');
   };
 
+  const compactActionStyle = isFootwear ? { fontSize: '14px', lineHeight: 1.25, minBlockSize: '44px' } : undefined;
+  const compactStatLabel = isFootwear ? { fontSize: '14px', lineHeight: 1.25 } : undefined;
+  const compactStatValue = isFootwear ? { fontSize: '20px', lineHeight: 1.2 } : undefined;
+
   return (
-    <div className="max-w-7xl mx-auto space-y-6">
+    <div className={`max-w-7xl mx-auto ${isFootwear ? 'space-y-3' : 'space-y-6'}`}>
       
       {/* Header & Main Stats */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className={isFootwear ? "flex flex-col gap-2" : "flex flex-col md:flex-row md:items-center justify-between gap-4"}>
         <div>
           <h1 className="text-xl lg:text-2xl font-bold text-slate-900 flex items-center gap-2">
             <Boxes className="w-5 h-5 text-indigo-600" />
-            <span>Compras / Inventario / Entradas</span>
+            <span>{isFootwear ? 'Compras e inventario' : 'Compras / Inventario / Entradas'}</span>
           </h1>
-          <p className="text-xs lg:text-sm text-slate-500 mt-0.5">
-            {isFootwear ? 'Monitoreo de pares, tallas y reposicion.' : 'Control de existencias, entradas, mermas y reposicion.'}
-          </p>
+          {!isFootwear && (
+            <p className="text-xs lg:text-sm text-slate-500 mt-0.5">Control de existencias, entradas, mermas y reposición.</p>
+          )}
         </div>
 
         {/* Action Buttons: Primary + Clean Toolbar */}
-        <div className="flex items-center gap-2 self-start md:self-auto flex-wrap">
+        <div role="group" aria-label="Acciones de inventario" className={isFootwear ? "flex flex-wrap items-center gap-1.5" : "flex items-center gap-2 self-start md:self-auto flex-wrap"}>
           <button
             id="scan-purchase-invoice-btn"
+            style={compactActionStyle}
             type="button"
             onClick={() => setIsPurchaseInvoiceOpen(true)}
             className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs lg:text-sm flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer shrink-0 whitespace-nowrap"
             title="Leer una factura de proveedor, revisar sus renglones y registrar la entrada de inventario"
           >
             <UploadCloud className="w-4 h-4" />
-            <span>Leer factura de compra</span>
+            <span>{isFootwear ? 'Leer factura' : 'Leer factura de compra'}</span>
           </button>
           <button
             id="new-product-btn"
+            style={compactActionStyle}
             type="button"
             onClick={() => {
               setEditingProduct(null);
@@ -401,44 +407,35 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
             <span>Producto nuevo</span>
           </button>
 
-          <button
-            id="open-ale-assistant-btn"
-            type="button"
-            onClick={() => setIsAleOpen(true)}
-            className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-cyan-300 font-semibold rounded-xl text-xs lg:text-sm flex items-center gap-1.5 shadow-xs transition cursor-pointer shrink-0 whitespace-nowrap border border-slate-700"
-            title="Lexx: asistente de recepción y reconocimiento de productos"
-          >
-            <Sparkles className="w-4 h-4 text-cyan-400" />
-            <span>Lexx · Asistente IA</span>
-          </button>
-
-          {isFootwear && (
-<button
-            id="open-ai-scanner-btn"
-            type="button"
-            onClick={() => setIsAiScannerOpen(true)}
-            className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-cyan-300 font-semibold rounded-xl text-xs lg:text-sm flex items-center gap-1.5 shadow-xs transition cursor-pointer shrink-0 whitespace-nowrap border border-slate-700"
-            title="Escanear calzado con IA Gemini"
-          >
-            <Sparkles className="w-4 h-4 text-cyan-400" />
-            <span>Cámara IA</span>
-          </button>
+          {!isFootwear && (
+            <button
+              id="open-ale-assistant-btn"
+              type="button"
+              onClick={() => setIsAleOpen(true)}
+              className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-cyan-300 font-semibold rounded-xl text-xs lg:text-sm flex items-center gap-1.5 shadow-xs transition cursor-pointer shrink-0 whitespace-nowrap border border-slate-700"
+              title="Lexx: asistente de recepción y reconocimiento de productos"
+            >
+              <Sparkles className="w-4 h-4 text-cyan-400" />
+              <span>Lexx · Asistente IA</span>
+            </button>
           )}
 
           <button
             id="export-inventory-excel-btn"
+            style={compactActionStyle}
             type="button"
             onClick={exportInventoryExcel}
             className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 font-semibold rounded-xl text-xs lg:text-sm flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer shrink-0 whitespace-nowrap border border-slate-200"
             title="Exportar libro de inventario con el formato de PatentaDoc"
           >
             <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-            <span>Exportar Inventario</span>
+            <span>{isFootwear ? 'Exportar' : 'Exportar Inventario'}</span>
           </button>
 
           {isFootwear && userRole === 'admin' && (
             <button
               id="generate-code128-btn"
+            style={compactActionStyle}
               type="button"
               onClick={generateMissingInternalBarcodes}
               disabled={isGeneratingBarcodes || productsWithoutBarcode === 0}
@@ -452,18 +449,20 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
 
           <button
             id="import-excel-btn"
+            style={compactActionStyle}
             type="button"
             onClick={() => setIsExcelModalOpen(true)}
             className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-semibold rounded-xl text-xs lg:text-sm flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer shrink-0 whitespace-nowrap"
             title="Importar inventario masivo desde Excel (.xlsx / .csv)"
           >
             <FileSpreadsheet className="w-4 h-4" />
-            <span>Excel / CSV</span>
+            <span>{isFootwear ? 'Importar Excel/CSV' : 'Excel / CSV'}</span>
           </button>
 
 {isFootwear && (
 <button
             id="batch-white-bg-btn"
+            style={compactActionStyle}
             type="button"
             onClick={() => setIsBatchWhiteBgOpen(true)}
             className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 font-semibold rounded-xl text-xs lg:text-sm flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer border border-slate-200 shrink-0 whitespace-nowrap"
@@ -478,52 +477,52 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
 
 
       {/* KPI Cards Grid (High Density 4-Card Pattern) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className={`grid grid-cols-2 lg:grid-cols-4 ${isFootwear ? 'gap-2' : 'gap-4'}`}>
         
         {/* Total Pairs */}
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+        <div className={`min-w-0 bg-white ${isFootwear ? 'px-3 py-2' : 'p-4'} rounded-xl border border-slate-200 shadow-xs`}>
           <div className="flex items-center justify-between">
-            <span className="text-xs lg:text-sm font-medium text-slate-500 lg:text-slate-700">Total en Almacén</span>
+            <span style={compactStatLabel} className="text-xs lg:text-sm font-medium text-slate-500 lg:text-slate-700">Total en Almacén</span>
             <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
               <Boxes className="w-4 h-4" />
             </div>
           </div>
-          <div className="mt-2 text-2xl font-bold text-slate-900 font-mono">
+          <div style={compactStatValue} className={`${isFootwear ? 'mt-1' : 'mt-2'} text-2xl font-bold text-slate-900 font-mono`}>
             {totalPairs} <span className="text-xs lg:text-sm font-normal text-slate-500">{stockUnit}</span>
           </div>
-          <div className="text-[10px] lg:text-xs text-slate-400 lg:text-slate-600 mt-1 font-medium">
+          <div style={compactStatLabel} className="text-[10px] lg:text-xs text-slate-400 lg:text-slate-600 mt-1 font-medium">
             En {products.filter((p) => p.activo).length} {isFootwear ? 'modelos y tallas' : 'articulos registrados'}
           </div>
         </div>
 
         {/* Valuation at Cost */}
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+        <div className={`min-w-0 bg-white ${isFootwear ? 'px-3 py-2' : 'p-4'} rounded-xl border border-slate-200 shadow-xs`}>
           <div className="flex items-center justify-between">
-            <span className="text-xs lg:text-sm font-medium text-slate-500 lg:text-slate-700">Valor a Costo</span>
+            <span style={compactStatLabel} className="text-xs lg:text-sm font-medium text-slate-500 lg:text-slate-700">Valor a Costo</span>
             <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center">
               <TrendingUp className="w-4 h-4" />
             </div>
           </div>
-          <div className="mt-2 text-2xl font-bold text-slate-900 font-mono">
+          <div style={compactStatValue} className={`${isFootwear ? 'mt-1' : 'mt-2'} text-2xl font-bold text-slate-900 font-mono`}>
             ${inventoryValueCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </div>
-          <div className="text-[10px] lg:text-xs text-slate-400 lg:text-slate-600 mt-1 font-medium">
+          <div style={compactStatLabel} className="text-[10px] lg:text-xs text-slate-400 lg:text-slate-600 mt-1 font-medium">
             Inversión inmovilizada en stock
           </div>
         </div>
 
         {/* Valuation at Retail (Revenue Potential) */}
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+        <div className={`min-w-0 bg-white ${isFootwear ? 'px-3 py-2' : 'p-4'} rounded-xl border border-slate-200 shadow-xs`}>
           <div className="flex items-center justify-between">
-            <span className="text-xs lg:text-sm font-medium text-slate-500 lg:text-slate-700">Valor Venta (PVP)</span>
+            <span style={compactStatLabel} className="text-xs lg:text-sm font-medium text-slate-500 lg:text-slate-700">Valor Venta (PVP)</span>
             <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
               <PackageCheck className="w-4 h-4" />
             </div>
           </div>
-          <div className="mt-2 text-2xl font-bold text-emerald-600 font-mono">
+          <div style={compactStatValue} className={`${isFootwear ? 'mt-1' : 'mt-2'} text-2xl font-bold text-emerald-600 font-mono`}>
             ${inventoryValueRetail.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </div>
-          <div className="text-[10px] lg:text-xs text-emerald-600 font-semibold mt-1">
+          <div style={compactStatLabel} className="text-[10px] lg:text-xs text-emerald-600 font-semibold mt-1">
             Ganancia bruta proyectada: +${potentialProfit.toFixed(2)}
           </div>
         </div>
@@ -531,15 +530,15 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
         {/* Critical Stock Alerts */}
         <div
           onClick={() => setActiveSubTab('alerts')}
-          className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs cursor-pointer hover:border-rose-400 transition-colors"
+          className={`min-w-0 bg-white ${isFootwear ? 'px-3 py-2' : 'p-4'} rounded-xl border border-slate-200 shadow-xs cursor-pointer hover:border-rose-400 transition-colors`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs lg:text-sm font-medium text-slate-500 lg:text-slate-700">Stock Crítico</span>
+            <span style={compactStatLabel} className="text-xs lg:text-sm font-medium text-slate-500 lg:text-slate-700">Stock Crítico</span>
             <div className="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center">
               <ShieldAlert className="w-4 h-4" />
             </div>
           </div>
-          <div className="mt-2 text-2xl font-bold text-rose-600 font-mono flex items-center gap-2">
+          <div style={compactStatValue} className={`${isFootwear ? 'mt-1' : 'mt-2'} text-2xl font-bold text-rose-600 font-mono flex items-center gap-2`}>
             <span>{criticalItems.length}</span>
             {criticalItems.length > 0 && (
               <span className="text-[10px] lg:text-xs px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-sans font-bold">
@@ -547,7 +546,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
               </span>
             )}
           </div>
-          <div className="text-[10px] lg:text-xs text-slate-400 lg:text-slate-600 mt-1 font-medium">
+          <div style={compactStatLabel} className="text-[10px] lg:text-xs text-slate-400 lg:text-slate-600 mt-1 font-medium">
             {criticalItems.filter((i) => i.stock === 0).length} agotados totalmente
           </div>
         </div>
