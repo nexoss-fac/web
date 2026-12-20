@@ -101,7 +101,7 @@
     .nx-invoice, .nx-invoice *,
     [data-sale-print-sheet], [data-sale-print-sheet] *
   )) {
-    font-size: 24pt;
+    font-size: 20px;
     line-height: 1.25;
   }
 
