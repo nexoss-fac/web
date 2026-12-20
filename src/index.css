@@ -252,3 +252,29 @@
     color: #000000 !important;
   }
 }
+
+/* Keep the label form readable without changing global 20 px text or printed output. */
+@media screen {
+  .nx-workspace-type main [data-shoe-label-panel] {
+    font-size: 16px;
+    line-height: 1.35;
+  }
+
+  .nx-workspace-type main [data-shoe-label-panel] :is(
+    p, label, button, input, small, a, .text-xs, .text-sm, .text-base,
+    [class~="text-[9px]"], [class~="text-[10px]"],
+    [class~="text-[11px]"], [class~="text-[12px]"]
+  ) {
+    font-size: 16px;
+    line-height: 1.35;
+  }
+
+  .nx-workspace-type main [data-shoe-label-panel] h3.text-base {
+    font-size: 18px;
+    line-height: 1.25;
+  }
+
+  .nx-workspace-type main [data-shoe-label-panel] :is(small, [class~="text-[10px]"]) {
+    font-size: 14px;
+  }
+}

@@ -3,6 +3,11 @@ import JsBarcode from 'jsbarcode';
 
 export type LabelFormat = 'thermal_40x20' | 'thermal_40x25' | 'thermal_50x15' | 'thermal_50x30' | 'thermal_50x70' | 'custom' | 'hangtag' | 'box';
 
+export function isCompactShoeLabel(format: LabelFormat, widthMm = 40, heightMm = 25): boolean {
+  return format === 'thermal_40x20' || format === 'thermal_40x25' ||
+    (format === 'custom' && widthMm <= 50 && heightMm <= 30);
+}
+
 export interface LabelOptions {
   format: LabelFormat;
   showCost: boolean;
@@ -156,12 +161,7 @@ export function renderLabelToCanvas(
   const showSizes = options.showAvailableSizes !== false && options.availableSizes && options.availableSizes.length > 0;
   const availableSizesList = options.availableSizes || (product.talla ? [product.talla] : []);
 
-  const isCompactFormat =
-    options.format === 'thermal_40x20' ||
-    options.format === 'thermal_40x25' ||
-    options.format === 'custom' &&
-      (options.customWidthMm || 40) <= 50 &&
-      (options.customHeightMm || 25) <= 30;
+  const isCompactFormat = isCompactShoeLabel(options.format, options.customWidthMm, options.customHeightMm);
 
   if (isCompactFormat) {
     // Composición de alto impacto basada en la referencia aprobada:
@@ -226,7 +226,7 @@ export function renderLabelToCanvas(
       ctx.textBaseline = 'middle';
       ctx.font = 'bold 14px monospace';
       ctx.fillText(fitText(ctx, barcodeValue, logicalWidth - margin * 2), centerX, 204);
-    } else {
+    } else if (options.showBarcode) {
       ctx.fillStyle = '#b91c1c';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';

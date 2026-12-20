@@ -15,6 +15,7 @@ import { BarcodeSvg } from '../common/BarcodeSvg';
 import {
   LabelFormat,
   downloadLabelImage,
+  isCompactShoeLabel,
   renderLabelToCanvas
 } from '../../utils/labelImageGenerator';
 import { printCanvasToMxw01 } from '../../utils/mxw01Bluetooth';
@@ -64,15 +65,16 @@ export const ShoeLabelModal: React.FC<ShoeLabelModalProps> = ({
       });
     return () => { cancelled = true; };
   }, [isOpen]);
-  const [showCost, setShowCost] = useState<boolean>(true);
+  const [showCost, setShowCost] = useState<boolean>(false);
   const [showPrice, setShowPrice] = useState<boolean>(true);
   const [showBsPrice, setShowBsPrice] = useState<boolean>(true);
   const [showBarcode, setShowBarcode] = useState<boolean>(true);
-  const [showStoreAddress, setShowStoreAddress] = useState<boolean>(true);
+  const showStoreAddress = false; // No hay una sede real asociada a este formulario.
   const [showAvailableSizes, setShowAvailableSizes] = useState<boolean>(true);
   const [labelFormat, setLabelFormat] = useState<LabelFormat>('thermal_40x25');
   const [customWidthMm, setCustomWidthMm] = useState(40);
   const [customHeightMm, setCustomHeightMm] = useState(25);
+  const compactFormat = isCompactShoeLabel(labelFormat, customWidthMm, customHeightMm);
   const [downloadSuccess, setDownloadSuccess] = useState<string | null>(null);
   const [isDownloading, setIsDownloading] = useState<boolean>(false);
   const [isPrinting, setIsPrinting] = useState<boolean>(false);
@@ -84,28 +86,19 @@ export const ShoeLabelModal: React.FC<ShoeLabelModalProps> = ({
   const availableSizes = useMemo(() => {
     if (!product) return [];
     const baseList = allProducts || [];
-    const currentName = (product.nombre || '').trim().toLowerCase();
-    const currentMarca = (product.marca || '').trim().toLowerCase();
+    const normalize = (value?: string | null) => (value || '').trim().toLowerCase();
+    const name = normalize(product.nombre);
+    const brand = normalize(product.marca);
+    const color = normalize(product.color);
 
-    // Match by same name or same brand and style model
-    const matching = baseList.filter((p) => {
-      if (!p.activo || p.stock <= 0) return false;
-      const pName = (p.nombre || '').trim().toLowerCase();
-      const pMarca = (p.marca || '').trim().toLowerCase();
-      if (pName === currentName) return true;
-      if (
-        currentMarca &&
-        pMarca === currentMarca &&
-        pName.split(' ')[0] === currentName.split(' ')[0]
-      ) {
-        return true;
-      }
-      return false;
-    });
+    // Solo variantes del mismo nombre y color; la marca sola no identifica un estilo.
+    const matching = baseList.filter((p) =>
+      p.activo && p.stock > 0 && name !== '' &&
+      normalize(p.nombre) === name && normalize(p.marca) === brand && normalize(p.color) === color
+    );
 
     const sizeSet = new Set<string>();
-    // Always include current shoe's size
-    if (product.talla && product.talla.trim()) {
+    if (product.activo && product.stock > 0 && product.talla?.trim()) {
       sizeSet.add(product.talla.trim());
     }
     matching.forEach((p) => {
@@ -263,7 +256,8 @@ export const ShoeLabelModal: React.FC<ShoeLabelModalProps> = ({
 
   return (
     <div className="fixed inset-0 bg-slate-950/70 flex items-center justify-center p-3 sm:p-4 z-50 overflow-y-auto backdrop-blur-xs">
-      <div className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full shadow-2xl overflow-hidden my-4 sm:my-6 space-y-0">
+      <div data-shoe-label-panel
+        className="bg-white border border-slate-200 rounded-2xl max-w-[780px] w-full shadow-2xl overflow-hidden my-4 sm:my-6 space-y-0">
         
         {/* Modal Header */}
         <div className="p-4 sm:p-5 bg-slate-900 text-white flex items-center justify-between">
@@ -272,13 +266,10 @@ export const ShoeLabelModal: React.FC<ShoeLabelModalProps> = ({
               <Tag className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h3 className="font-bold text-base text-white">
-                  Etiqueta de Inventario (Térmica 40×25mm)
+                  Etiqueta de inventario
                 </h3>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                  Sin Bordes Negros • Talla y Precio Predominantes
-                </span>
               </div>
               <p className="text-xs text-slate-400">
                 Lista para imprimir o descargar en imagen (PNG / JPG) para impresoras térmicas
@@ -305,14 +296,14 @@ export const ShoeLabelModal: React.FC<ShoeLabelModalProps> = ({
           )}
 
           {/* Controls & Configuration */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
+          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4 bg-slate-50 p-3 sm:p-4 rounded-xl border border-slate-200">
             
             {/* Format & Copies */}
-            <div className="space-y-3">
+            <div className="min-w-0 space-y-3">
               <div>
                 <label className="block text-slate-700 font-bold mb-1 flex items-center gap-1.5">
                   <Sliders className="w-3.5 h-3.5 text-indigo-600" />
-                  <span>Tamaño y Formato de Etiqueta</span>
+                  <span>Tamaño y formato</span>
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {[
@@ -338,8 +329,8 @@ export const ShoeLabelModal: React.FC<ShoeLabelModalProps> = ({
 
               {/* Number of Copies */}
               <div>
-                <label className="block text-slate-700 font-bold mb-1 flex items-center justify-between">
-                  <span>Cantidad de Copias</span>
+                <label className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-slate-700 font-bold mb-1">
+                  <span>Cantidad de copias</span>
                   <button
                     type="button"
                     onClick={() => setCopies(product.stock > 0 ? product.stock : 1)}
@@ -365,26 +356,28 @@ export const ShoeLabelModal: React.FC<ShoeLabelModalProps> = ({
             </div>
 
             {/* Field Toggles */}
-            <div className="space-y-2">
+            <div className="min-w-0 space-y-2">
               <label className="block text-slate-700 font-bold mb-1">
-                Datos a Incluir en la Etiqueta:
+                Datos en la etiqueta
               </label>
               
               <div className="space-y-1.5 bg-white p-2.5 rounded-lg border border-slate-200">
+                {compactFormat ? (
+                  <p className="text-sm text-slate-600">
+                    El formato compacto conserva la talla de este par. Para añadir tallas disponibles, costo o equivalente en Bs, elige un formato más amplio, como 50 × 70 mm.
+                  </p>
+                ) : <>
                 {/* Available Sizes for this Shoe Style Toggle */}
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={showAvailableSizes}
                     onChange={(e) => setShowAvailableSizes(e.target.checked)}
-                    className="w-3.5 h-3.5 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
+                    className="size-4 shrink-0 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
                   />
                   <span className="font-semibold text-slate-800 flex items-center gap-1.5">
                     <Layers className="w-3.5 h-3.5 text-indigo-600" />
-                    <span>Tallas Disponibles en este Estilo ({availableSizes.length})</span>
-                    <span className="text-[9px] bg-indigo-100 text-indigo-800 px-1.5 py-0.5 rounded font-bold">
-                      Solicitado
-                    </span>
+                    <span>Tallas disponibles ({availableSizes.length})</span>
                   </span>
                 </label>
 
@@ -411,35 +404,33 @@ export const ShoeLabelModal: React.FC<ShoeLabelModalProps> = ({
                     type="checkbox"
                     checked={showCost}
                     onChange={(e) => setShowCost(e.target.checked)}
-                    className="w-3.5 h-3.5 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
+                    className="size-4 shrink-0 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
                   />
                   <span className="font-semibold text-slate-800 flex items-center gap-1">
                     <span>Costo de Compra (${product.costo.toFixed(2)})</span>
                   </span>
                 </label>
+                </>}
 
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={showPrice}
                     onChange={(e) => setShowPrice(e.target.checked)}
-                    className="w-3.5 h-3.5 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
+                    className="size-4 shrink-0 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
                   />
                   <span className="font-semibold text-slate-800 flex items-center gap-1">
-                    <span>Precio Venta PVP (${product.precio.toFixed(2)})</span>
-                    <span className="text-[9px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-bold">
-                      Predominante
-                    </span>
+                    <span>Precio de venta (${product.precio.toFixed(2)})</span>
                   </span>
                 </label>
 
-                {showPrice && (
+                {!compactFormat && showPrice && (
                   <label className="flex items-center gap-2 pl-5 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={showBsPrice}
                       onChange={(e) => setShowBsPrice(e.target.checked)}
-                      className="w-3 h-3 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
+                      className="size-4 shrink-0 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
                     />
                     <span className="text-slate-500 text-[11px]">
                       Equivalente en Bs ({priceBs.toFixed(0)} Bs a tasa BCV)
@@ -452,20 +443,11 @@ export const ShoeLabelModal: React.FC<ShoeLabelModalProps> = ({
                     type="checkbox"
                     checked={showBarcode}
                     onChange={(e) => setShowBarcode(e.target.checked)}
-                    className="w-3.5 h-3.5 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
+                    className="size-4 shrink-0 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
                   />
                   <span className="text-slate-700">Código de barras interno (Code 128)</span>
                 </label>
 
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={showStoreAddress}
-                    onChange={(e) => setShowStoreAddress(e.target.checked)}
-                    className="w-3.5 h-3.5 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
-                  />
-                  <span className="text-slate-700">Sede: Ubicación no configurada - Sede no configurada, Sede no configurada</span>
-                </label>
               </div>
             </div>
 
