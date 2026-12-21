@@ -23,8 +23,12 @@
 /* Screen typography for the signed-in workspace, including billing. */
 @media screen {
   .nx-workspace-type {
-    --text-sm: 1rem;
+    --text-xs: 1rem;
+    --text-xs--line-height: 1.35;
+    --text-sm: 1.125rem;
     --text-sm--line-height: 1.4;
+    --text-base: 1.125rem;
+    --text-base--line-height: 1.4;
   }
 
   .nx-workspace-type :where(h1, h2, h3):not(:where(
@@ -67,7 +71,7 @@
     .nx-invoice *,
     [data-sale-print-sheet] *
   )) {
-    font-size: .875rem;
+    font-size: 16px;
   }
 
   /* Keep the existing sizing for receipt, ticket and document previews, including captures. */
@@ -85,7 +89,7 @@
     --text-base: 1rem;
     --text-base--line-height: calc(1.5 / 1);
   }
-  /* Large type in every module, not in document previews or print. */
+  /* Use an 18/16 px hierarchy in modules, not in document previews or print. */
   .nx-workspace-type main :is(
     h1, h2, h3, h4, h5, h6, p, label, legend, small, th, td, li,
     input:not([type="checkbox"], [type="radio"], [type="color"], [type="range"]),
@@ -101,8 +105,24 @@
     .nx-invoice, .nx-invoice *,
     [data-sale-print-sheet], [data-sale-print-sheet] *
   )) {
-    font-size: 20px;
+    font-size: 18px;
     line-height: 1.25;
+  }
+
+  .nx-workspace-type main :is(
+    small, .text-xs,
+    [class~="text-[9px]"], [class~="text-[10px]"], [class~="text-[11px]"],
+    [class~="text-[12px]"], [class~="text-[13px]"], [class~="text-[14px]"],
+    [class~="text-[15px]"], [class~="text-[16px]"]
+  ):not(:where(
+    #nexoss-receipt-print-area, #nexoss-receipt-print-area *,
+    .print-receipt-container, .print-receipt-container *,
+    #macizo-preprinted-invoice, #macizo-preprinted-invoice *,
+    .nx-invoice, .nx-invoice *,
+    [data-sale-print-sheet], [data-sale-print-sheet] *
+  )) {
+    font-size: 16px;
+    line-height: 1.35;
   }
 
   .nx-workspace-type main :is(
@@ -154,7 +174,7 @@
   }
 
   .nx-workspace-type main [data-compact-shoe-card] :is(div, span, button) {
-    font-size: 14px;
+    font-size: 16px;
     line-height: 1.3;
     overflow-wrap: anywhere;
   }
@@ -165,7 +185,7 @@
   }
 
   .nx-workspace-type main [data-compact-shoe-card] .text-xl {
-    font-size: 20px;
+    font-size: 18px;
   }
 
   .nx-workspace-type main [data-compact-shoe-card] button {
@@ -253,10 +273,10 @@
   }
 }
 
-/* Keep the label form readable without changing global 20 px text or printed output. */
+/* Apply the same hierarchy to the shoe label form, not to the printed label. */
 @media screen {
   .nx-workspace-type main [data-shoe-label-panel] {
-    font-size: 16px;
+    font-size: 18px;
     line-height: 1.35;
   }
 
@@ -265,7 +285,7 @@
     [class~="text-[9px]"], [class~="text-[10px]"],
     [class~="text-[11px]"], [class~="text-[12px]"]
   ) {
-    font-size: 16px;
+    font-size: 18px;
     line-height: 1.35;
   }
 
@@ -274,7 +294,10 @@
     line-height: 1.25;
   }
 
-  .nx-workspace-type main [data-shoe-label-panel] :is(small, [class~="text-[10px]"]) {
-    font-size: 14px;
+  .nx-workspace-type main [data-shoe-label-panel] :is(
+    small, .text-xs,
+    [class~="text-[9px]"], [class~="text-[10px]"], [class~="text-[11px]"], [class~="text-[12px]"]
+  ) {
+    font-size: 16px;
   }
 }
