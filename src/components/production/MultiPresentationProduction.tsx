@@ -7,7 +7,7 @@ type SavedLine = Line & { name: string };
 type Recipe = {id:string; name:string; data:{materials:Line[]; outputs:Line[]}};
 type PresentationCost = { id: string; unitCostUsd: number };
 type Batch = {id:string; batch_code:string; produced_on:string; expires_on:string|null; released_at:string|null; release_reference:string|null;
-  data:{recipe:string; materials:SavedLine[]; outputs:SavedLine[]; materialCostUsd:number; presentationCosts?:PresentationCost[]; notes:string}};
+  data:{recipe:string; materials:SavedLine[]; outputs:SavedLine[]; materialCostUsd:number; presentationCosts?:PresentationCost[]; notes:string; rectifications?:{id:string; at:string; request:{reason:string}}[]}};
 const base = '/api/production/multi-presentation';
 const field = 'rounded-lg border border-slate-300 px-3 py-2 text-sm w-full';
 const action = 'rounded-lg bg-indigo-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50';
@@ -40,6 +40,7 @@ export function MultiPresentationProduction({companyId,canRelease}:{companyId:st
   const [expiresOn,setExpiresOn]=useState('');
   const [notes,setNotes]=useState('');
   const [approval,setApproval]=useState<{id:string;reference:string;technicalApproval:boolean;expiresOn:string}|null>(null);
+  const [rectify,setRectify]=useState<{id:string; quantities:Record<string,string>;previous:Record<string,number>;reason:string}|null>(null);
   const [busy,setBusy]=useState(false);
   const [loaded,setLoaded]=useState(false);
   const [message,setMessage]=useState('');
@@ -129,6 +130,13 @@ export function MultiPresentationProduction({companyId,canRelease}:{companyId:st
     <div className="space-y-3"><h3 className="font-bold">Trazabilidad</h3>
       {loaded&&!batches.length&&<p className="text-sm">Aún no hay lotes de varias presentaciones.</p>}
       {batches.map(b=>{
+        const active=rectify?.id===b.id?rectify:null;
+        const changes=active?b.data.materials.filter(m=>Number(active.quantities[m.id])<m.quantity)
+          .map(m=>({id:m.id,before:m.quantity,after:Number(active.quantities[m.id])})):[];
+        const ready=!!active?.reason.trim()&&b.data.materials.every(m=>active.previous[m.id]===m.quantity)&&changes.length>0&&b.data.materials.every(m=>{
+          const qty=Number(active?.quantities[m.id]);
+          return Number.isFinite(qty)&&qty>0&&qty<=m.quantity&&qty===Number(qty.toFixed(4));
+        });
         const lotCodes = productionLotCodes(b.batch_code, b.data.outputs);
         return <article key={b.id} className="space-y-2 rounded-xl border p-4 text-sm">
         <p><strong>{b.batch_code}</strong> · {b.data.recipe} · {b.produced_on} · <strong>{b.released_at?'Liberado':'Retenido · No disponible para venta'}</strong></p>
@@ -161,8 +169,32 @@ export function MultiPresentationProduction({companyId,canRelease}:{companyId:st
         </section>}
         {b.data.notes&&<p>{b.data.notes}</p>}
         {b.release_reference&&<p>Revisión técnica: {b.release_reference}</p>}
+        {b.data.rectifications?.map(r=><p key={r.id}>Consumo rectificado: {r.request.reason}</p>)}
+        {!b.released_at&&canRelease&&!b.data.presentationCosts?.length&&
+          <button type="button" className="mr-3 font-semibold text-indigo-700" disabled={busy}
+            onClick={()=>{setApproval(null);setRectify({id:b.id,reason:'',previous:Object.fromEntries(b.data.materials.map(m=>[m.id,m.quantity])),quantities:Object.fromEntries(
+              b.data.materials.map(m=>[m.id,String(m.quantity)]))});}}>Rectificar consumo</button>}
+        {active&&<fieldset disabled={busy} className="space-y-2 border-t pt-3">
+          <legend className="font-bold">Rectificar el consumo de {b.batch_code}</legend>
+          <p>Solo devuelve al inventario la diferencia. No cambia la producción ni libera el lote.</p>
+          {b.data.materials.map(m=><label key={m.id} className="block">
+            {m.name} · Registrado: {m.quantity}
+            <input aria-label={`Consumo corregido de ${m.name}`} className={field} type="number" step={0.0001}
+              min={0.0001} max={m.quantity} value={active.quantities[m.id]} onChange={e=>setRectify({...active,
+                quantities:{...active.quantities,[m.id]:e.target.value}})}/>
+            {Number(active.quantities[m.id])<m.quantity&&<span>Devuelve: {Number((m.quantity-Number(active.quantities[m.id])).toFixed(4))}</span>}
+          </label>)}
+          <label className="block">Motivo de rectificación<input className={field} maxLength={300} value={active.reason}
+            onChange={e=>setRectify({...active,reason:e.target.value})}/></label>
+          <button type="button" className={action} disabled={busy||!ready} onClick={()=>void run(async()=>{
+            const payload={reason:active.reason.trim(),changes};
+            await request(companyId,'/batches/'+b.id+'/rectify-consumption',{operationId:idFor({batchId:b.id,...payload}),...payload});
+            setRectify(null);
+          },'Consumo rectificado. El lote sigue retenido.')}>Guardar rectificación</button>
+          <button type="button" className="ml-3 text-slate-600" onClick={()=>setRectify(null)}>Cancelar</button>
+        </fieldset>}
         {!b.released_at&&canRelease&&
-          <button className="text-indigo-700 font-semibold" onClick={()=>setApproval({id:b.id,reference:'',technicalApproval:false,expiresOn:b.expires_on||''})}>Registrar liberación</button>}
+          <button className="text-indigo-700 font-semibold" onClick={()=>{setRectify(null);setApproval({id:b.id,reference:'',technicalApproval:false,expiresOn:b.expires_on||''});}}>Registrar liberación</button>}
         {approval?.id===b.id&&<div className="space-y-2 border-t pt-3">
           <label className="block">Vencimiento validado<input type="date" className={field} value={approval.expiresOn} onChange={e=>setApproval({...approval,expiresOn:e.target.value})}/></label>
           <label className="block">Referencia de aprobación técnica<input className={field} value={approval.reference} onChange={e=>setApproval({...approval,reference:e.target.value})}/></label>
