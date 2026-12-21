@@ -23,7 +23,8 @@ BEGIN
       COALESCE((SELECT s.last_number FROM invoice_sequences s WHERE s.id = p_prefix), CASE WHEN p_prefix = 'MN' THEN 100 ELSE 0 END),
       COALESCE(MAX(SUBSTRING(f.numero_factura FROM '[0-9]+$')::integer), 0)) + 1
       INTO v_number FROM sales_transactions f
-      WHERE f.numero_factura LIKE p_prefix || '-%' OR f.numero_factura ~ '^[0-9]+$';
+      WHERE (f.numero_factura LIKE p_prefix || '-%' OR f.numero_factura ~ '^[0-9]+$')
+        AND (p_prefix <> 'MN' OR NOT EXISTS (SELECT 1 FROM nexoss_mn_invoice_rectifications r WHERE r.original_sale_id=f.id));
     RETURN QUERY SELECT 'preview'::text, p_prefix || '-' || LPAD(v_number::text, GREATEST(6, LENGTH(v_number::text)), '0'), NULL::text;
     RETURN;
   END IF;
@@ -56,7 +57,8 @@ BEGIN
         FILTER (WHERE f.numero_factura ~ '^[0-9]+$'), 0)
       INTO v_mn_last, v_unscoped_last
       FROM sales_transactions f
-      WHERE f.numero_factura ~ '^MN-[0-9]+$' OR f.numero_factura ~ '^[0-9]+$';
+      WHERE (f.numero_factura ~ '^MN-[0-9]+$' OR f.numero_factura ~ '^[0-9]+$')
+        AND NOT EXISTS (SELECT 1 FROM nexoss_mn_invoice_rectifications r WHERE r.original_sale_id=f.id);
     IF v_last > v_mn_last OR v_unscoped_last > v_mn_last THEN
       RAISE EXCEPTION USING ERRCODE = 'P0103', MESSAGE = 'La numeración de Macizo no coincide con su historial';
     END IF;
@@ -106,7 +108,8 @@ BEGIN
       END IF;
       SELECT GREATEST(v_last, COALESCE(MAX(SUBSTRING(f.numero_factura FROM '[0-9]+$')::integer), 0)) + 1
         INTO v_number FROM sales_transactions f
-        WHERE f.numero_factura LIKE p_prefix || '-%' OR f.numero_factura ~ '^[0-9]+$';
+        WHERE (f.numero_factura LIKE p_prefix || '-%' OR f.numero_factura ~ '^[0-9]+$')
+        AND (p_prefix <> 'MN' OR NOT EXISTS (SELECT 1 FROM nexoss_mn_invoice_rectifications r WHERE r.original_sale_id=f.id));
       v_invoice := p_prefix || '-' || LPAD(v_number::text, GREATEST(6, LENGTH(v_number::text)), '0');
     ELSIF v_invoice IS NULL OR (p_invoice IS NOT NULL AND p_invoice IS DISTINCT FROM v_invoice) THEN
       RAISE EXCEPTION USING ERRCODE = 'P0102', MESSAGE = 'Este borrador no coincide con el número reservado';
@@ -135,7 +138,8 @@ BEGIN
     IF v_owner IS NULL THEN
       SELECT GREATEST(v_last, COALESCE(MAX(SUBSTRING(f.numero_factura FROM '[0-9]+$')::integer), 0)) + 1
         INTO v_number FROM sales_transactions f
-        WHERE f.numero_factura LIKE p_prefix || '-%' OR f.numero_factura ~ '^[0-9]+$';
+        WHERE (f.numero_factura LIKE p_prefix || '-%' OR f.numero_factura ~ '^[0-9]+$')
+        AND (p_prefix <> 'MN' OR NOT EXISTS (SELECT 1 FROM nexoss_mn_invoice_rectifications r WHERE r.original_sale_id=f.id));
       v_invoice := p_prefix || '-' || LPAD(v_number::text, GREATEST(6, LENGTH(v_number::text)), '0');
       UPDATE invoice_sequences SET checkout_id = p_draft, checkout_invoice = v_invoice WHERE id = p_prefix;
     END IF;
