@@ -1,4 +1,5 @@
 import { INVOICE_CHECKOUT_FUNCTION } from './sales/invoiceCheckout.ts';
+import { MN_RECTIFICATION_SCHEMA, MN_RECTIFICATION_FUNCTION } from './sales/invoiceRectification.ts';
 import { EXPENSE_DEDUP_SCHEMA } from './expenses/uniqueExpense.ts';
 import { initializeDentalActaSigning } from './routes/dentalActaSigningStore.ts';
 import { initializeDentalPlan } from './routes/dentalPlanStore.ts';
@@ -380,7 +381,9 @@ export async function initDatabaseSchema() {
     await sql`ALTER TABLE invoice_sequences ADD COLUMN IF NOT EXISTS checkout_id TEXT,
       ADD COLUMN IF NOT EXISTS checkout_invoice TEXT`;
     await sql`CREATE TABLE IF NOT EXISTS invoice_checkout_cancelled (id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`;
+    await (sql as any).query(MN_RECTIFICATION_SCHEMA);
     await (sql as any).query(INVOICE_CHECKOUT_FUNCTION);
+    await (sql as any).query(MN_RECTIFICATION_FUNCTION);
 
     // 3. Table for Cash Closures (Arqueo de caja)
     await sql`
