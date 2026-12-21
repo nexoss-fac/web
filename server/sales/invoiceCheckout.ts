@@ -9,6 +9,9 @@ DECLARE
   v_owner text;
   v_invoice text;
   v_number integer;
+  v_mn_last integer;
+  v_unscoped_last integer;
+  v_mn_expected text;
 BEGIN
   IF p_prefix NOT IN ('MK', 'MN') OR p_action NOT IN ('preview', 'status', 'hold', 'release', 'issue', 'issue-direct', 'recover')
     OR (p_action <> 'preview' AND (p_draft IS NULL OR (p_action <> 'recover' AND p_draft !~ '^[0-9a-f-]{36}$'))) THEN
@@ -20,7 +23,8 @@ BEGIN
       COALESCE((SELECT s.last_number FROM invoice_sequences s WHERE s.id = p_prefix), CASE WHEN p_prefix = 'MN' THEN 100 ELSE 0 END),
       COALESCE(MAX(SUBSTRING(f.numero_factura FROM '[0-9]+$')::integer), 0)) + 1
       INTO v_number FROM sales_transactions f
-      WHERE f.numero_factura LIKE p_prefix || '-%' OR f.numero_factura ~ '^[0-9]+$';
+      WHERE (f.numero_factura LIKE p_prefix || '-%' OR f.numero_factura ~ '^[0-9]+$')
+        AND (p_prefix <> 'MN' OR NOT EXISTS (SELECT 1 FROM nexoss_mn_invoice_rectifications r WHERE r.original_sale_id=f.id));
     RETURN QUERY SELECT 'preview'::text, p_prefix || '-' || LPAD(v_number::text, GREATEST(6, LENGTH(v_number::text)), '0'), NULL::text;
     RETURN;
   END IF;
@@ -43,6 +47,27 @@ BEGIN
   ON CONFLICT (id) DO NOTHING;
   SELECT s.last_number, s.checkout_id, s.checkout_invoice
     INTO v_last, v_owner, v_invoice FROM invoice_sequences s WHERE s.id = p_prefix FOR UPDATE;
+
+  -- A counter or legacy reservation cannot move Macizo ahead of its issued history.
+  -- Annulled invoices still occupy their number.
+  IF p_prefix = 'MN' AND p_action IN ('issue', 'issue-direct', 'hold') THEN
+    SELECT GREATEST(100, COALESCE(MAX(SUBSTRING(f.numero_factura FROM '[0-9]+$')::integer)
+        FILTER (WHERE f.numero_factura ~ '^MN-[0-9]+$'), 0)),
+      COALESCE(MAX(SUBSTRING(f.numero_factura FROM '[0-9]+$')::integer)
+        FILTER (WHERE f.numero_factura ~ '^[0-9]+$'), 0)
+      INTO v_mn_last, v_unscoped_last
+      FROM sales_transactions f
+      WHERE (f.numero_factura ~ '^MN-[0-9]+$' OR f.numero_factura ~ '^[0-9]+$')
+        AND NOT EXISTS (SELECT 1 FROM nexoss_mn_invoice_rectifications r WHERE r.original_sale_id=f.id);
+    IF v_last > v_mn_last OR v_unscoped_last > v_mn_last THEN
+      RAISE EXCEPTION USING ERRCODE = 'P0103', MESSAGE = 'La numeración de Macizo no coincide con su historial';
+    END IF;
+    v_number := v_mn_last + 1;
+    v_mn_expected := 'MN-' || LPAD(v_number::text, GREATEST(6, LENGTH(v_number::text)), '0');
+    IF v_owner IS NOT NULL AND v_owner = p_draft AND v_invoice IS DISTINCT FROM v_mn_expected THEN
+      RAISE EXCEPTION USING ERRCODE = 'P0103', MESSAGE = 'El número reservado de Macizo no es el siguiente del historial';
+    END IF;
+  END IF;
 
   IF p_action NOT IN ('issue', 'issue-direct') THEN
     RETURN QUERY SELECT 'issued'::text, f.numero_factura::text, NULL::text FROM sales_transactions f WHERE f.id = p_draft;
@@ -83,7 +108,8 @@ BEGIN
       END IF;
       SELECT GREATEST(v_last, COALESCE(MAX(SUBSTRING(f.numero_factura FROM '[0-9]+$')::integer), 0)) + 1
         INTO v_number FROM sales_transactions f
-        WHERE f.numero_factura LIKE p_prefix || '-%' OR f.numero_factura ~ '^[0-9]+$';
+        WHERE (f.numero_factura LIKE p_prefix || '-%' OR f.numero_factura ~ '^[0-9]+$')
+        AND (p_prefix <> 'MN' OR NOT EXISTS (SELECT 1 FROM nexoss_mn_invoice_rectifications r WHERE r.original_sale_id=f.id));
       v_invoice := p_prefix || '-' || LPAD(v_number::text, GREATEST(6, LENGTH(v_number::text)), '0');
     ELSIF v_invoice IS NULL OR (p_invoice IS NOT NULL AND p_invoice IS DISTINCT FROM v_invoice) THEN
       RAISE EXCEPTION USING ERRCODE = 'P0102', MESSAGE = 'Este borrador no coincide con el número reservado';
@@ -112,7 +138,8 @@ BEGIN
     IF v_owner IS NULL THEN
       SELECT GREATEST(v_last, COALESCE(MAX(SUBSTRING(f.numero_factura FROM '[0-9]+$')::integer), 0)) + 1
         INTO v_number FROM sales_transactions f
-        WHERE f.numero_factura LIKE p_prefix || '-%' OR f.numero_factura ~ '^[0-9]+$';
+        WHERE (f.numero_factura LIKE p_prefix || '-%' OR f.numero_factura ~ '^[0-9]+$')
+        AND (p_prefix <> 'MN' OR NOT EXISTS (SELECT 1 FROM nexoss_mn_invoice_rectifications r WHERE r.original_sale_id=f.id));
       v_invoice := p_prefix || '-' || LPAD(v_number::text, GREATEST(6, LENGTH(v_number::text)), '0');
       UPDATE invoice_sequences SET checkout_id = p_draft, checkout_invoice = v_invoice WHERE id = p_prefix;
     END IF;

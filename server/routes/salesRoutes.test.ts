@@ -1,3 +1,4 @@
+import { FITGURT_DELIVERY_COMPANY_ID } from '../../src/domain/commercialDeliveryDate.ts';
 import { MAKD_CREDIT_COMPANY_ID } from '../../src/domain/makdCreditCompany.ts';
 import { tenantStorageContext } from '../multiempresa/companyAccess.ts';
 import assert from 'node:assert/strict';
@@ -31,7 +32,7 @@ function setup(overrides: Partial<SalesRouteDeps> = {}) {
 
 async function call(handler: Handler, req: Record<string, unknown>) {
   const result: { status: number; body: any } = { status: 200, body: undefined };
-  const res: any = { status(code: number) { result.status = code; return res; }, json(body: unknown) { result.body = body; return res; } };
+  const res: any = { set() { return res; }, status(code: number) { result.status = code; return res; }, json(body: unknown) { result.body = body; return res; } };
   await handler({ body: {}, params: {}, ...req }, res);
   return result;
 }
@@ -293,4 +294,27 @@ test('POST /api/sales conserva el voucher del punto y no descuenta stock si falt
   assert.equal(accepted.body.saved, true);
   assert.equal(getStore().sales[0].pagos[0].referencia_pos, '000006-XY');
   assert.equal(getStore().sales[0].pagos[0].referencia, undefined);
+});
+
+test('rectificación MN: solo propietario de Macizo con declaración expresa', async () => {
+  let calls = 0;
+  const { routes } = setup({ getNeonSql: () => async (query: TemplateStringsArray, ...values: unknown[]) => {
+    calls++;
+    assert.match(query.join(' '), /nexoss_rectify_unprinted_mn/);
+    assert.deepEqual(values, ['12345678-1234-4234-8234-123456789abc','MN-000115','owner-id','Validado en el libro de ventas',947.4]);
+    return [{ invoice: 'MN-000115', already_saved: false }];
+  } });
+  const handler = routes.get('POST /api/sales/:id/rectify-unprinted')!;
+  const body = { invoice:'MN-000115', reason:'Validado en el libro de ventas', unprinted:true, rate:947.4 };
+  const params = { id:'12345678-1234-4234-8234-123456789abc' };
+  const owner = { companyId:FITGURT_DELIVERY_COMPANY_ID, role:'owner', uid:'owner-id' };
+  for (const tenant of [undefined, {...owner,role:'admin'}, {...owner,role:'cashier'}, {...owner,companyId:MAKD_CREDIT_COMPANY_ID}]) {
+    assert.equal((await call(handler,{tenant,params,body})).status,403);
+  }
+  assert.equal((await call(handler,{tenant:owner,params,body:{...body,unprinted:false}})).status,400);
+  assert.equal(calls,0);
+  const result = await call(handler,{tenant:owner,params,body});
+  assert.equal(result.status,200);
+  assert.deepEqual(result.body,{success:true,invoice:'MN-000115',alreadySaved:false});
+  assert.equal(calls,1);
 });

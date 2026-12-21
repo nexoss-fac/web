@@ -52,12 +52,13 @@ import { ReceiptModal } from '../common/ReceiptModal';
 import { DailySalesChart } from './DailySalesChart';
 import { GoogleSheetsSyncModal } from '../common/GoogleSheetsSyncModal';
 import { countsTowardsSaleRevenue } from '../../domain/saleRevenue';
+import { FITGURT_DELIVERY_COMPANY_ID } from '../../domain/commercialDeliveryDate';
 import { getTodayVenezuela, getYesterdayVenezuela, getSaleDateKey } from '../../utils/dateUtils';
 
 export const SalesReports: React.FC = () => {
   const industry = COMPANY_INDUSTRIES[resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry'))];
   const isFootwear = resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry')) === 'footwear';
-  const { sales, exchangeRate, products, bcvInfo, isBcvSyncing, syncBcvRate, updateSaleDate, updateSaleDetails, voidSale } = useStore();
+  const { sales, activeCompanyId, userRole, exchangeRate, products, bcvInfo, isBcvSyncing, syncBcvRate, updateSaleDate, updateSaleDetails, voidSale } = useStore();
 
   const [period, setPeriod] = useState<ReportPeriod>('este_mes');
   const [customStartDate, setCustomStartDate] = useState('');
@@ -72,6 +73,36 @@ export const SalesReports: React.FC = () => {
   const [saleToVoid, setSaleToVoid] = useState<Sale | null>(null);
   const [voidReason, setVoidReason] = useState('');
   const [isVoiding, setIsVoiding] = useState(false);
+  const [rectifyingSaleId, setRectifyingSaleId] = useState<string | null>(null);
+  const rectifyUnprinted = async (sale: Sale) => {
+    const invoice = window.prompt('Número MN autorizado por contabilidad, con ceros a la izquierda:')?.trim();
+    if (!invoice) return;
+    if (!/^MN-[0-9]{6,9}$/.test(invoice)) {
+      window.alert('Escribe el número completo, por ejemplo MN-000115.');
+      return;
+    }
+    const reason = window.prompt('Motivo de rectificación y referencia de la autorización contable:')?.trim();
+    if (!reason || reason.length < 12) return;
+    if (!window.confirm(`Confirma que ${sale.numero_factura} no se imprimió, no se entregó y no se registró fuera de NEXOSS. Se conservará su anulación y se emitirá ${invoice} por $ ${sale.total_usd}, con las mismas cantidades y un solo descuento de inventario.`)) return;
+    setRectifyingSaleId(sale.id);
+    try {
+      const response = await fetch(`/api/sales/${encodeURIComponent(sale.id)}/rectify-unprinted`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invoice, reason, unprinted: true, rate: exchangeRate }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || result.success !== true || result.invoice !== invoice) {
+        window.alert(result.error || 'No se confirmó el reemplazo. Verifica el historial antes de reintentar.');
+        return;
+      }
+      window.alert(`Factura ${result.invoice} confirmada. La original sigue anulada en el historial.`);
+      window.location.reload();
+    } catch {
+      window.alert('No se confirmó el reemplazo. Verifica el historial antes de reintentar.');
+    } finally {
+      setRectifyingSaleId(null);
+    }
+  };
   const [paymentTypeFilter, setPaymentTypeFilter] = useState<'all' | 'cashea' | 'direct'>('all');
 
   // Estados para el gráfico semanal de métodos de pago (Recharts)
@@ -1807,6 +1838,14 @@ export const SalesReports: React.FC = () => {
                     </td>
 
                     <td className="py-2.5 px-4 text-center">
+                      {sale.estado === 'anulada' && userRole === 'admin' && activeCompanyId === FITGURT_DELIVERY_COMPANY_ID
+                        && /^MN-[0-9]{6,9}$/.test(sale.numero_factura) && getSaleDateKey(sale.fecha) === getTodayVenezuela() && (
+                        <button type="button" disabled={rectifyingSaleId !== null}
+                          className="p-1 rounded-lg bg-indigo-50 text-indigo-800 disabled:opacity-50"
+                          onClick={() => void rectifyUnprinted(sale)}>
+                          {rectifyingSaleId === sale.id ? 'Rectificando…' : 'Rectificar no impresa'}
+                        </button>
+                      )}
                       {sale.estado !== 'anulada' && (
                         <button
                           onClick={() => { setSaleToVoid(sale); setVoidReason(''); }}

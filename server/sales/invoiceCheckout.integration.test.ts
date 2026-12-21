@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { INVOICE_CHECKOUT_FUNCTION } from './invoiceCheckout.ts';
+import { MN_RECTIFICATION_SCHEMA, MN_RECTIFICATION_FUNCTION } from './invoiceRectification.ts';
 
 const connectionString = process.env.CONTROL_PLANE_TEST_DATABASE_URL?.trim();
 
@@ -19,6 +20,7 @@ test('la vista previa y la recarga no reservan ni consumen el siguiente correlat
       CREATE TABLE invoice_checkout_cancelled (id text PRIMARY KEY);
       CREATE TABLE sales_transactions (id text PRIMARY KEY, numero_factura text UNIQUE);
     `);
+    await client.query(MN_RECTIFICATION_SCHEMA);
     await client.query(INVOICE_CHECKOUT_FUNCTION);
     const cajaA = randomUUID(), cajaB = randomUUID();
     const next = async (prefix: 'MN' | 'MK', action: string, draft: string | null = null, invoice: string | null = null) =>
@@ -48,6 +50,34 @@ test('la vista previa y la recarga no reservan ni consumen el siguiente correlat
     assert.equal((await next('MK','status',cajaB)).status,'cancelled');
     assert.equal((await next('MK','preview')).invoice,'MK-000129');
     assert.equal((await next('MN','preview')).invoice,'MN-000101'); // MK and MN use separate series.
+
+    await client.query("INSERT INTO sales_transactions VALUES ('historical-mn','MN-000114')");
+    await client.query("INSERT INTO invoice_sequences (id,last_number) VALUES ('MN',147)");
+    const newMnDraft = randomUUID();
+    const emitMn = () => client.query(
+      "INSERT INTO sales_transactions VALUES ($1,(SELECT invoice FROM nexoss_invoice_checkout('MN',$1,'issue-direct',NULL))) RETURNING numero_factura",
+      [newMnDraft],
+    );
+    await client.query('SAVEPOINT mn_drift');
+    await assert.rejects(emitMn(), { code: 'P0103' });
+    await client.query('ROLLBACK TO SAVEPOINT mn_drift');
+    assert.equal((await client.query("SELECT last_number FROM invoice_sequences WHERE id='MN'")).rows[0].last_number,147);
+    assert.equal((await client.query("SELECT count(*)::int AS count FROM sales_transactions WHERE numero_factura='MN-000148'")).rows[0].count,0);
+    // Simulate a reconciled counter in this disposable fixture, never in production.
+    await client.query("UPDATE invoice_sequences SET last_number=114,checkout_id=$1,checkout_invoice='MN-000148' WHERE id='MN'", [newMnDraft]);
+    await client.query('SAVEPOINT mn_legacy_hold');
+    await assert.rejects(emitMn(), { code: 'P0103' });
+    await client.query('ROLLBACK TO SAVEPOINT mn_legacy_hold');
+    await client.query("UPDATE invoice_sequences SET checkout_id=NULL,checkout_invoice=NULL WHERE id='MN'");
+    assert.equal((await next('MN','preview')).invoice,'MN-000115');
+    assert.equal((await next('MN','preview')).invoice,'MN-000115');
+    assert.equal((await client.query("SELECT last_number FROM invoice_sequences WHERE id='MN'")).rows[0].last_number,114);
+    await client.query('SAVEPOINT mn_issue');
+    assert.equal((await emitMn()).rows[0].numero_factura,'MN-000115');
+    await client.query('ROLLBACK TO SAVEPOINT mn_issue');
+    assert.equal((await next('MN','preview')).invoice,'MN-000115');
+    assert.equal((await emitMn()).rows[0].numero_factura,'MN-000115');
+    assert.equal((await next('MN','preview')).invoice,'MN-000116');
   } finally {
     await client.query('ROLLBACK').catch(() => {});
     client.release();
@@ -85,6 +115,7 @@ test('emisión directa serializa dos cajas, revierte fallos y aísla empresas', 
           CREATE TABLE invoice_checkout_cancelled (id text PRIMARY KEY);
           CREATE TABLE sales_transactions (id text PRIMARY KEY, numero_factura text UNIQUE);
         `);
+        await c.query(MN_RECTIFICATION_SCHEMA);
         await c.query(INVOICE_CHECKOUT_FUNCTION);
       });
     }
@@ -109,6 +140,75 @@ test('emisión directa serializa dos cajas, revierte fallos y aísla empresas', 
     assert.equal((await run(a, c => issue(c, randomUUID()))).rows[0].numero_factura,'MK-000005');
   } finally {
     for (const schema of [a, b]) await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await pool.end();
+  }
+});
+
+test('rectificación MN no impresa conserva la anulada, revierte en fallo y asigna una sola vez', { skip: !connectionString }, async () => {
+  const pool = new Pool({ connectionString, max: 1, connectionTimeoutMillis: 5000 });
+  const client = await pool.connect();
+  const schema = 'invoice_rect_' + randomUUID().replaceAll('-', '');
+  try {
+    await client.query('BEGIN');
+    await client.query(`CREATE SCHEMA ${schema}`);
+    await client.query(`SET LOCAL search_path = ${schema}, pg_catalog`);
+    await client.query(`CREATE TABLE invoice_sequences(id text PRIMARY KEY, last_number int NOT NULL, checkout_id text, checkout_invoice text, updated_at timestamptz);
+CREATE TABLE invoice_checkout_cancelled(id text PRIMARY KEY);
+CREATE TABLE sales_transactions (
+  id text PRIMARY KEY, numero_factura text UNIQUE, cliente_nombre text,cliente_apellido text,cliente_rif text,cliente_telefono text,
+  cliente_correo text,cliente_direccion text,orden_entrega text,condicion_pago text,
+  subtotal_usd numeric,descuento_usd numeric,aplica_iva boolean,iva_incluido boolean,porcentaje_iva numeric,iva_monto_usd numeric,
+  total_usd numeric,total_bs numeric,costo_total_usd numeric,ganancia_neta_usd numeric,tasa_cambio numeric,
+  items jsonb,pagos jsonb,fecha timestamptz,usuario text,notas text,estado text,anulada_at timestamptz,
+  total_positivo_inmediato_usd numeric,total_cashea_pendiente_usd numeric,estado_cashea text);
+CREATE TABLE accounting_entries(origen_id text,documento text);
+CREATE TABLE nexoss_collection_payments(sale_id text);
+CREATE TABLE nexoss_collection_delivery_proofs(sale_id text);
+CREATE TABLE nexoss_invoice_email_logs(sale_id text);
+CREATE TABLE nexoss_dispatch_followups(sale_id text, invoice_number text);
+CREATE TABLE nexoss_vat_retentions_received(sale_id text);
+CREATE TABLE nexoss_customer_orders(invoice_sale_id text);
+CREATE TABLE cashea_monthly_closes(invoice_number text);
+CREATE TABLE shoe_products(id text PRIMARY KEY,stock numeric NOT NULL);
+INSERT INTO invoice_sequences (id,last_number) VALUES ('MN',148);
+INSERT INTO sales_transactions (id,numero_factura,estado) VALUES ('older','MN-000114','completada'),('cancelled','MN-000108','anulada');
+INSERT INTO sales_transactions (id,numero_factura,cliente_nombre,condicion_pago,tasa_cambio,items,pagos,fecha,estado,anulada_at,total_usd,total_bs,estado_cashea)
+VALUES ('original','MN-000148','Cliente de prueba','credito',947.40,'[{"producto_id":"a","cantidad":93},{"producto_id":"b","cantidad":12}]','[]',NOW(),'anulada',NOW(),219.76,208203.13,'sin_cashea');
+INSERT INTO shoe_products VALUES ('a',93),('b',11);`);
+    await client.query(MN_RECTIFICATION_SCHEMA);
+    await client.query(MN_RECTIFICATION_FUNCTION);
+    await client.query(INVOICE_CHECKOUT_FUNCTION);
+    const rectify = (invoice = 'MN-000115') => client.query(
+      "SELECT * FROM nexoss_rectify_unprinted_mn('original',$1,'owner','Error interno sin emisión en papel',947.40)",[invoice]);
+    const preview = async () => (await client.query("SELECT invoice FROM nexoss_invoice_checkout('MN',NULL,'preview')")).rows[0].invoice;
+    assert.equal(await preview(),'MN-000149');
+    await client.query('SAVEPOINT insufficient_inventory');
+    await assert.rejects(rectify(), { code:'P0110' });
+    await client.query('ROLLBACK TO SAVEPOINT insufficient_inventory');
+    assert.equal((await client.query("SELECT stock FROM shoe_products WHERE id='a'")).rows[0].stock,'93');
+    assert.equal(await preview(),'MN-000149');
+    await client.query("UPDATE shoe_products SET stock=45 WHERE id='b'");
+    await client.query("INSERT INTO nexoss_invoice_email_logs VALUES ('original')");
+    await client.query('SAVEPOINT already_emailed');
+    await assert.rejects(rectify(), { code:'P0110' });
+    await client.query('ROLLBACK TO SAVEPOINT already_emailed');
+    await client.query("DELETE FROM nexoss_invoice_email_logs WHERE sale_id='original'");
+    await client.query('SAVEPOINT invalid_number');
+    await assert.rejects(rectify('MN-000116'), { code:'P0110' });
+    await client.query('ROLLBACK TO SAVEPOINT invalid_number');
+    assert.deepEqual((await rectify()).rows[0],{invoice:'MN-000115',already_saved:false});
+    assert.deepEqual((await rectify()).rows[0],{invoice:'MN-000115',already_saved:true});
+    assert.equal(await preview(),'MN-000116');
+    assert.deepEqual((await client.query("SELECT id,stock FROM shoe_products ORDER BY id")).rows,[{id:'a',stock:'0'},{id:'b',stock:'33'}]);
+    assert.deepEqual((await client.query("SELECT numero_factura,estado FROM sales_transactions ORDER BY numero_factura")).rows,[
+      {numero_factura:'MN-000108',estado:'anulada'},{numero_factura:'MN-000114',estado:'completada'},
+      {numero_factura:'MN-000115',estado:'completada'},{numero_factura:'MN-000148',estado:'anulada'},
+    ]);
+    const issued = await client.query("INSERT INTO sales_transactions(id,numero_factura) VALUES($1,(SELECT invoice FROM nexoss_invoice_checkout('MN',$1,'issue-direct',NULL))) RETURNING numero_factura", [randomUUID()]);
+    assert.equal(issued.rows[0].numero_factura,'MN-000116');
+  } finally {
+    await client.query('ROLLBACK').catch(() => {});
+    client.release();
     await pool.end();
   }
 });

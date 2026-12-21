@@ -346,6 +346,9 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
                 ...(hold ? { recovery: hold } : {}),
               });
             }
+            if (code === 'P0103') return res.status(409).json({
+              saved: false, error: 'NEXOSS no emitió la factura: el contador de Macizo no coincide con su historial. Concílialo antes de reintentar.',
+            });
             if (code === 'P0102') return res.status(409).json({ saved: false, error: 'El borrador o su número anterior ya no está disponible. Revisa Historial antes de reintentar.', checkoutChanged: true });
           } catch (probeError) { logger.warn('[Venta] No se pudo confirmar el estado de la factura:', probeError); }
         }
@@ -430,6 +433,38 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
       return res.json({ success: true, sale: store.sales[saleIndex] });
     }
     res.status(404).json({ success: false, error: 'Venta no encontrada' });
+  });
+
+  app.post('/api/sales/:id/rectify-unprinted', async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    const tenant = (req as TenantAuthenticatedRequest).tenant;
+    if (tenant?.companyId !== FITGURT_DELIVERY_COMPANY_ID || tenant.role !== 'owner' || !tenant.uid) {
+      return res.status(403).json({ success: false, error: 'Esta rectificación es exclusiva del propietario de Macizo Natural.' });
+    }
+    const { invoice, reason, unprinted, rate } = req.body ?? {};
+    if (!INVOICE_CHECKOUT_UUID.test(String(req.params.id)) || unprinted !== true
+      || typeof invoice !== 'string' || !/^MN-[0-9]{6,9}$/.test(invoice)
+      || typeof reason !== 'string' || reason.trim().length < 12 || reason.trim().length > 500
+      || typeof rate !== 'number' || !Number.isFinite(rate) || rate <= 0) {
+      return res.status(400).json({ success: false, error: 'Confirma que no se imprimió, el número autorizado, el motivo y la tasa.' });
+    }
+
+    try {
+      const sql = getNeonSql();
+      if (!sql) return res.status(503).json({ success: false, error: 'Sin conexión con la base de Macizo Natural.' });
+      await deps.initInvoicePrintSchema?.();
+      const [result] = await sql`SELECT * FROM nexoss_rectify_unprinted_mn(
+        ${req.params.id}, ${invoice}, ${tenant.uid}, ${reason}, ${rate}
+      )`;
+      if (!result?.invoice) return res.status(502).json({ success: false, error: 'No se confirmó el reemplazo. Revisa el historial antes de reintentar.' });
+      return res.json({ success: true, invoice: result.invoice, alreadySaved: result.already_saved });
+    } catch (error) {
+      if ((error as {code?: string})?.code === 'P0110') {
+        return res.status(409).json({ success: false, error: (error as Error).message });
+      }
+      logger.error('No se confirmó la rectificación de factura:', error);
+      return res.status(502).json({ success: false, error: 'No se confirmó el reemplazo. Revisa el historial antes de reintentar.' });
+    }
   });
 
   app.post('/api/sales/:id/void', async (req, res) => {
