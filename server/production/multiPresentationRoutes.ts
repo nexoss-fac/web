@@ -2,7 +2,7 @@ import type { Express, Request, Response } from 'express';
 import { getNeonSql, initDatabaseSchema, readTenantWorkspaceState } from '../db.ts';
 import { logger } from '../logger.ts';
 import { tenantStorageContext } from '../multiempresa/companyAccess.ts';
-import { APPLY_BATCH, BATCH_SCHEMA, RECIPE_SCHEMA } from './multiPresentationSql.ts';
+import { APPLY_BATCH, BATCH_SCHEMA, RECIPE_SCHEMA, RECTIFY_BATCH } from './multiPresentationSql.ts';
 
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9._:-]{1,64}$/.test(id);
 const uuid = (id: unknown): id is string => typeof id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id);
@@ -62,6 +62,7 @@ export function registerMultiPresentationRoutes(app: Express, deps = {
           await sql.query(RECIPE_SCHEMA);
           await sql.query(BATCH_SCHEMA);
           await sql.query(APPLY_BATCH);
+          await sql.query(RECTIFY_BATCH);
         })().catch(error=>{ready.delete(sql);throw error;});
         ready.set(sql,migration);
       }
@@ -118,6 +119,24 @@ export function registerMultiPresentationRoutes(app: Express, deps = {
     const [row]=await sql`SELECT nexoss_apply_multi_batch(${t.companyId},${id}::uuid,${t.uid},
       ${t.uid},${await deps.rate(producedOn)},${JSON.stringify({recipeId,producedOn,expiresOn,code,notes,...data})}::jsonb,false) AS batch`;
     return res.status(201).json(row.batch);
+  }));
+
+  app.post(root+'/batches/:id/rectify-consumption',use(async (req,res,sql,t)=>{
+    if (t.role!=='owner') return res.status(403).json({error:'Solo la persona propietaria puede rectificar el consumo.'});
+    const {operationId,changes}=req.body??{};
+    const reason=plain(req.body?.reason,300);
+    const validQty=(x:unknown):x is number=>typeof x==='number' && Number.isFinite(x) &&
+      x>0 && x<=1e8 && Number(x.toFixed(4))===x;
+    if (!uuid(req.params.id) || !uuid(operationId) || !reason ||
+      !Array.isArray(changes) || changes.length<1 || changes.length>40 ||
+      changes.some(c=>!validId(c?.id) || !validQty(c.before) || !validQty(c.after) || c.after>=c.before) ||
+      new Set(changes.map(c=>c.id)).size!==changes.length) {
+      return res.status(400).json({error:'Indica el motivo y los consumos que deben disminuir.'});
+    }
+    const normalized=changes.map(({id,before,after})=>({id,before,after})).sort((a,b)=>a.id.localeCompare(b.id));
+    const [row]=await sql`SELECT nexoss_rectify_multi_batch(${t.companyId},${req.params.id}::uuid,
+      ${t.uid},${operationId}::uuid,${JSON.stringify({reason,changes:normalized})}::jsonb) AS batch`;
+    return res.json(row.batch);
   }));
 
   app.post(root+'/batches/:id/release',use(async (req,res,sql,t)=>{

@@ -126,3 +126,84 @@ BEGIN
   RETURN outcome;
 END;
 $$`;
+
+// A correction reverses only overstated inputs. Original registration and its
+// ledger entries remain intact for traceability and idempotent registration.
+export const RECTIFY_BATCH = `CREATE OR REPLACE FUNCTION nexoss_rectify_multi_batch(
+  v_company text, v_id uuid, v_actor text, v_operation uuid, v_payload jsonb
+) RETURNS jsonb LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+DECLARE
+  prior production_multi_batches%ROWTYPE;
+  history jsonb;
+  previous jsonb;
+  revised jsonb;
+  rec record;
+  track uuid;
+  delta numeric;
+  resulting numeric;
+  n integer := 0;
+  outcome jsonb;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('nexoss:multi-batch:' || v_company));
+  SELECT * INTO prior FROM production_multi_batches WHERE company_id=v_company AND id=v_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'No se encontró el lote.' USING ERRCODE='P0001'; END IF;
+  history := COALESCE(prior.data->'rectifications','[]'::jsonb);
+  SELECT x INTO previous FROM jsonb_array_elements(history) x WHERE x->>'id'=v_operation::text;
+  IF FOUND THEN
+    IF previous->'request' IS DISTINCT FROM v_payload OR previous->>'actor' IS DISTINCT FROM v_actor THEN
+      RAISE EXCEPTION 'La rectificación no coincide con la original.' USING ERRCODE='P0001';
+    END IF;
+    RETURN to_jsonb(prior);
+  END IF;
+  IF prior.released_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Solo se rectifican lotes retenidos.' USING ERRCODE='P0001';
+  END IF;
+  IF COALESCE(jsonb_array_length(prior.data->'presentationCosts'),0)>0 THEN
+    RAISE EXCEPTION 'El lote ya tiene costos distribuidos; requiere una revisión contable.' USING ERRCODE='P0001';
+  END IF;
+
+  FOR rec IN SELECT p.*, m AS saved,
+      (x->>'before')::numeric AS expected, (x->>'after')::numeric AS corrected
+    FROM jsonb_array_elements(v_payload->'changes') x
+    JOIN LATERAL jsonb_array_elements(prior.data->'materials') m ON m->>'id'=x->>'id'
+    JOIN public.shoe_products p ON p.id=x->>'id'
+    ORDER BY p.id FOR UPDATE OF p
+  LOOP
+    IF rec.expected IS DISTINCT FROM (rec.saved->>'quantity')::numeric OR
+       rec.corrected<=0 OR rec.corrected>=rec.expected OR
+       rec.clasificacion_inventario NOT IN ('Materia prima','Productos en proceso') OR rec.clasificacion_inventario IS NULL THEN
+      RAISE EXCEPTION 'El consumo cambió o el insumo no admite la rectificación. Actualiza el lote.' USING ERRCODE='P0001';
+    END IF;
+    delta := rec.expected-rec.corrected;
+    resulting := rec.stock+delta;
+    track := gen_random_uuid();
+    UPDATE public.shoe_products SET stock=resulting,updated_at=clock_timestamp() WHERE id=rec.id;
+    INSERT INTO public.manual_inventory_adjustments(id,product_id,actor_id,delta,movement)
+    VALUES(track,rec.id,v_actor,delta,jsonb_build_object(
+      'id',track,'producto_id',rec.id,'producto_nombre',rec.nombre,'sku',COALESCE(rec.sku,''),
+      'talla',COALESCE(rec.talla,''),'marca',COALESCE(rec.marca,''),
+      'tipo','entrada','cantidad',delta,'stock_anterior',rec.stock,'stock_nuevo',resulting,
+      'origen','produccion','lote_id',v_id,'rectificacion_id',v_operation,
+      'motivo','Rectificación de consumo lote '||prior.batch_code,
+      'fecha',clock_timestamp(),'usuario',v_actor,'costo_unitario_usd',(rec.saved->>'costUsd')::numeric));
+    n := n+1;
+  END LOOP;
+  IF n=0 OR n<>jsonb_array_length(v_payload->'changes') THEN
+    RAISE EXCEPTION 'No todos los insumos están vinculados al lote.' USING ERRCODE='P0001';
+  END IF;
+  SELECT jsonb_agg(CASE WHEN x IS NULL THEN m ELSE
+    jsonb_set(m,'{quantity}',x->'after') END ORDER BY ord)
+    INTO revised
+    FROM jsonb_array_elements(prior.data->'materials') WITH ORDINALITY AS source(m,ord)
+    LEFT JOIN jsonb_array_elements(v_payload->'changes') x ON x->>'id'=m->>'id';
+  UPDATE production_multi_batches b SET data=prior.data || jsonb_build_object(
+    'materials', revised, 'materialCostUsd', (
+      SELECT sum((m->>'quantity')::numeric * (m->>'costUsd')::numeric)
+      FROM jsonb_array_elements(revised) m
+    ),
+    'rectifications',history || jsonb_build_array(jsonb_build_object(
+      'id',v_operation,'actor',v_actor,'at',clock_timestamp(),'request',v_payload))
+  ) WHERE company_id=v_company AND id=v_id RETURNING to_jsonb(b) INTO outcome;
+  RETURN outcome;
+END;
+$$`;

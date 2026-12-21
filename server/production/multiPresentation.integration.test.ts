@@ -111,6 +111,16 @@ test('HTTP: saves the recipe before any discount and only an owner can release',
     assert.equal((await db.query("SELECT stock FROM shoe_products WHERE id='cups'")).rows[0].stock,'98.0000');
     const {recipes,batches}=await (await call('',undefined,{'test-company':'other'})).json();
     assert.deepEqual({recipes,batches},{recipes:[],batches:[]});
+    const rect='/batches/'+id+'/rectify-consumption';
+    const correction={operationId:'17578407-5373-4c0d-a4b4-c9a7cebe29cb',reason:'Conteo de prueba',changes:[{id:'cups',before:54,after:51}]};
+    assert.equal((await call(rect,correction,{'test-role':'admin'})).status,403);
+    assert.equal((await call(rect,correction,{'test-industry':'footwear'})).status,403);
+    assert.equal((await call(rect,correction,{'test-company':'other'})).status,409);
+    assert.equal((await call(rect,{...correction,changes:[{id:'cups',before:54,after:56}]})).status,400);
+    const corrected=await call(rect,correction);
+    assert.equal(corrected.status,200,await corrected.text());
+    assert.equal((await call(rect,correction)).status,200);
+    assert.equal((await db.query("SELECT stock FROM shoe_products WHERE id='cups'")).rows[0].stock,'101.0000');
     const rel='/batches/'+id+'/release';
     assert.equal((await call(rel,{reference:'review',expiresOn:'2090-01-01',technicalApproval:true},{'test-role':'admin'})).status,403);
     assert.equal((await call(rel,{reference:'review',expiresOn:'2090-01-01'})).status,400);
