@@ -48,6 +48,34 @@ test('la vista previa y la recarga no reservan ni consumen el siguiente correlat
     assert.equal((await next('MK','status',cajaB)).status,'cancelled');
     assert.equal((await next('MK','preview')).invoice,'MK-000129');
     assert.equal((await next('MN','preview')).invoice,'MN-000101'); // MK and MN use separate series.
+
+    await client.query("INSERT INTO sales_transactions VALUES ('historical-mn','MN-000114')");
+    await client.query("INSERT INTO invoice_sequences (id,last_number) VALUES ('MN',147)");
+    const newMnDraft = randomUUID();
+    const emitMn = () => client.query(
+      "INSERT INTO sales_transactions VALUES ($1,(SELECT invoice FROM nexoss_invoice_checkout('MN',$1,'issue-direct',NULL))) RETURNING numero_factura",
+      [newMnDraft],
+    );
+    await client.query('SAVEPOINT mn_drift');
+    await assert.rejects(emitMn(), { code: 'P0103' });
+    await client.query('ROLLBACK TO SAVEPOINT mn_drift');
+    assert.equal((await client.query("SELECT last_number FROM invoice_sequences WHERE id='MN'")).rows[0].last_number,147);
+    assert.equal((await client.query("SELECT count(*)::int AS count FROM sales_transactions WHERE numero_factura='MN-000148'")).rows[0].count,0);
+    // Simulate a reconciled counter in this disposable fixture, never in production.
+    await client.query("UPDATE invoice_sequences SET last_number=114,checkout_id=$1,checkout_invoice='MN-000148' WHERE id='MN'", [newMnDraft]);
+    await client.query('SAVEPOINT mn_legacy_hold');
+    await assert.rejects(emitMn(), { code: 'P0103' });
+    await client.query('ROLLBACK TO SAVEPOINT mn_legacy_hold');
+    await client.query("UPDATE invoice_sequences SET checkout_id=NULL,checkout_invoice=NULL WHERE id='MN'");
+    assert.equal((await next('MN','preview')).invoice,'MN-000115');
+    assert.equal((await next('MN','preview')).invoice,'MN-000115');
+    assert.equal((await client.query("SELECT last_number FROM invoice_sequences WHERE id='MN'")).rows[0].last_number,114);
+    await client.query('SAVEPOINT mn_issue');
+    assert.equal((await emitMn()).rows[0].numero_factura,'MN-000115');
+    await client.query('ROLLBACK TO SAVEPOINT mn_issue');
+    assert.equal((await next('MN','preview')).invoice,'MN-000115');
+    assert.equal((await emitMn()).rows[0].numero_factura,'MN-000115');
+    assert.equal((await next('MN','preview')).invoice,'MN-000116');
   } finally {
     await client.query('ROLLBACK').catch(() => {});
     client.release();
