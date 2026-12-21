@@ -23,5 +23,5 @@ export function validateCatalogWrite(input: unknown, industry: IndustryTemplate)
   if (p.kind !== kind || p.unitOfMeasure !== vocabulary.unitSingular || p.tracksStock !== vocabulary.tracksStock) throw new Error('Tipo, unidad o inventario no compatible con el sector actual');
   const stock = decimal('stock', 10, 4);
   if (!vocabulary.tracksStock && /[1-9]/.test(stock)) throw new Error('Un servicio no admite existencias');
-  return { id: str('id',64,true), nombre: str('name',255,true), sku: str('sku',80,true), marca: str('brand',100), codigo_barras: str('barcode',32) || null, talla: str('variant',20,vocabulary.isFootwear), precio: decimal('price',10,2), costo: decimal('cost',10,2), stock };
+  return { id: str('id',64,true), nombre: str('name',255,true), sku: str('sku',80,true), marca: str('brand',100), codigo_barras: str('barcode',32) || null, talla: str('variant',20,vocabulary.isFootwear), precio: decimal('price',10,2), costo: decimal('cost',10,4), stock };
 }

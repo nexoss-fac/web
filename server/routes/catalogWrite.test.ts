@@ -9,3 +9,9 @@ test('services require zero stock',()=>{const service={...product,kind:'service'
 test('rejects negative, numeric and malformed decimals',()=>{for(const stock of ['-1','1e2',2,'NaN','1.00001'])assert.throws(()=>validateCatalogWrite({...product,stock},'commerce'));});
 
 test('rejects barcodes exceeding physical schema length',()=>{assert.throws(()=>validateCatalogWrite({...product,barcode:'1'.repeat(33)},'commerce'));assert.equal(validateCatalogWrite({...product,barcode:'1'.repeat(32)},'commerce').codigo_barras?.length,32);});
+
+test('manufacturing cost preserves four decimals and rejects extra precision', () => {
+  assert.equal(validateCatalogWrite({...product,cost:'1.2345'},'food_manufacturing').costo,'1.2345');
+  assert.throws(() => validateCatalogWrite({...product,cost:'1.23456'},'food_manufacturing'));
+  assert.throws(() => validateCatalogWrite({...product,price:'1.2345'},'food_manufacturing'));
+});

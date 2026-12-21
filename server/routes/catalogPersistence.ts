@@ -33,11 +33,16 @@ export async function persistCatalog(query: Query, input: unknown, industry: Ind
     if (mode === 'create') {
       const count = Number((await query('SELECT count(*) AS total FROM shoe_products')).rows[0]?.total);
       if (!Number.isSafeInteger(count) || count >= limit) throw new CatalogConflict(403, 'Límite de productos alcanzado');
-      result = await query('INSERT INTO shoe_products (id,nombre,marca,talla,sku,precio,costo,codigo_barras,stock,categoria,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,$9,now()) RETURNING id', [...params,getVocabulary(industry).defaultCategory]);
+      result = await query('INSERT INTO shoe_products (id,nombre,marca,talla,sku,precio,costo,codigo_barras,stock,categoria,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,$9,now()) RETURNING id, precio::text AS precio, costo::text AS costo', [...params,getVocabulary(industry).defaultCategory]);
     } else {
-      result = await query('UPDATE shoe_products SET nombre=$2,marca=$3,talla=$4,sku=$5,precio=$6,costo=$7,codigo_barras=$8,updated_at=now() WHERE id=$1 RETURNING id', params);
+      result = await query('UPDATE shoe_products SET nombre=$2,marca=$3,talla=$4,sku=$5,precio=$6,costo=$7,codigo_barras=$8,updated_at=now() WHERE id=$1 RETURNING id, precio::text AS precio, costo::text AS costo', params);
     }
     if (result.rows.length !== 1) throw new Error('Escritura no confirmada');
+    // Reject schemas or triggers that round financial values instead of preserving them.
+    const stored = result.rows[0];
+    if (canonical(String(stored.precio)) !== canonical(p.precio) || canonical(String(stored.costo)) !== canonical(p.costo)) {
+      throw new CatalogConflict(409, 'El esquema no conserva la precisión de precio o costo');
+    }
     await query('COMMIT');
     return { saved: true, id: p.id };
   } catch (error) {
