@@ -346,6 +346,9 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
                 ...(hold ? { recovery: hold } : {}),
               });
             }
+            if (code === 'P0103') return res.status(409).json({
+              saved: false, error: 'NEXOSS no emitió la factura: el contador de Macizo no coincide con su historial. Concílialo antes de reintentar.',
+            });
             if (code === 'P0102') return res.status(409).json({ saved: false, error: 'El borrador o su número anterior ya no está disponible. Revisa Historial antes de reintentar.', checkoutChanged: true });
           } catch (probeError) { logger.warn('[Venta] No se pudo confirmar el estado de la factura:', probeError); }
         }
