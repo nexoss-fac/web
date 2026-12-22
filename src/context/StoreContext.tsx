@@ -60,6 +60,11 @@ export interface ToastNotification {
 interface StoreContextType {
   activeCompanyId: string;
   products: ShoeProduct[];
+  posCatalogProducts: ShoeProduct[] | null;
+  catalogStatus: 'loading' | 'ready' | 'error';
+  productImagesReady: boolean;
+  posCheckoutReady: boolean;
+  setPosCatalogActive: (active: boolean) => void;
   movements: StockMovement[];
   sales: Sale[];
   accounts: AccountBalance[];
@@ -217,6 +222,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => { window.removeEventListener('nexoss:company-selected', updateCompany); window.removeEventListener('storage', updateCompany); };
   }, []);
 
+  const [compactPosCatalog, setCompactPosCatalog] = useState<{ companyId: string; uid: string; rows: ShoeProduct[] } | null>(null);
+  const [catalogStatus, setCatalogStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [productImagesReady, setProductImagesReady] = useState(false);
+  const [posCheckoutScope, setPosCheckoutScope] = useState<string | null>(null);
+  const posCatalogActive = useRef(localStorage.getItem('nexoss_active_company_industry') === 'footwear');
+  const syncRequestVersion = useRef(0);
   const [products, setProducts] = useState<ShoeProduct[]>(() => {
     const saved = localStorage.getItem(`${STORAGE_KEY}_products`);
     return saved ? JSON.parse(saved) : [];
@@ -331,6 +342,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(() => auth?.currentUser ?? null);
   const [isAuthLoading, setIsAuthLoading] = useState<boolean>(Boolean(auth));
+  const posCheckoutReady = !!currentUser && posCheckoutScope === activeCompanyId + ':' + currentUser.uid;
+  const posCatalogProducts = compactPosCatalog && compactPosCatalog.companyId === activeCompanyId && compactPosCatalog.uid === currentUser?.uid
+    ? compactPosCatalog.rows : null;
   const authenticatedUidRef = useRef<string | null>(currentUser?.uid || null);
 
   useEffect(() => {
@@ -475,6 +489,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (previousTenantIdRef.current === activeCompanyId) return;
     previousTenantIdRef.current = activeCompanyId;
     lastKnownVersionRef.current = null;
+    syncRequestVersion.current += 1;
+    setCompactPosCatalog(null);
+    setCatalogStatus('loading');
+    setProductImagesReady(false);
+    setPosCheckoutScope(null);
     setProducts([]);
     setMovements([]);
     setSales([]);
@@ -523,11 +542,77 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Master synchronization function from server store
   const syncFromServer = useCallback(async (silent = false) => {
     const requestCompanyId = activeCompanyId;
+    const requestVersion = ++syncRequestVersion.current;
+    const useCompactCatalog = posCatalogActive.current && localStorage.getItem('nexoss_active_company_industry') === 'footwear';
     const readStockEpoch = stockAdjustmentEpoch.current;
     const requestUid = currentUser?.uid;
     const isCurrentTenant = () =>
-      Boolean(requestCompanyId && requestUid && localStorage.getItem('nexoss_active_company_id') === requestCompanyId && auth?.currentUser?.uid === requestUid);
+      Boolean(requestVersion === syncRequestVersion.current &&
+        requestCompanyId && requestUid && localStorage.getItem('nexoss_active_company_id') === requestCompanyId && auth?.currentUser?.uid === requestUid);
     if (!isCurrentTenant()) return;
+    const applyProducts = (rows: any[], compact: boolean) => {
+      if (!isCurrentTenant() || readStockEpoch !== stockAdjustmentEpoch.current) return;
+      const mappedProducts: ShoeProduct[] = rows.map((p: any) => ({
+        id: p.id,
+        nombre: p.nombre,
+        sku: p.sku || `SKU-${p.id}`,
+        codigo_barras: String(p.codigo_barras || ''),
+        categoria: p.categoria || 'Calzado',
+        clasificacion_inventario: p.clasificacion_inventario || 'Mercancía',
+        marca: p.marca || 'Genérica',
+        modelo: p.modelo || '',
+        tipo: p.tipo || 'Botines Fútbol Campo',
+        talla: String(p.talla || '38'),
+        color: p.color || 'Estándar',
+        moneda: p.moneda || 'USD',
+        precio: Number(p.precio) || 0,
+        costo: Number(p.costo) || 0,
+        stock: Number(p.stock) || 0,
+        stock_minimo: Number(p.stock_minimo) || 2,
+        activo: p.activo !== false,
+        imagen: p.imagen_url || p.imagen || '',
+        ...(compact && p.foto_diferida === true ? { foto_diferida: true } : {}),
+        descripcion: p.descripcion || '',
+        es_original: p.es_original !== false,
+        created_at: p.created_at || new Date().toISOString(),
+      }));
+      if (compact && requestUid) {
+        setCompactPosCatalog({ companyId: requestCompanyId, uid: requestUid, rows: mappedProducts });
+        setCatalogStatus('ready');
+        return;
+      }
+      setProducts((prev) => {
+        if (userRole === 'cajera') {
+          try { localStorage.setItem(`${STORAGE_KEY}_products`, JSON.stringify(mappedProducts)); } catch {}
+          return mappedProducts;
+        }
+        if (mappedProducts.length === 0) {
+          try { localStorage.setItem(`${STORAGE_KEY}_products`, '[]'); } catch {}
+          return [];
+        }
+        if (mappedProducts.length >= prev.length) {
+          try { localStorage.setItem(`${STORAGE_KEY}_products`, JSON.stringify(mappedProducts)); } catch {}
+          return mappedProducts;
+        }
+        const serverMap = new Map(mappedProducts.map((p) => [p.id, p]));
+        const merged = prev.map((localP) => {
+          if (serverMap.has(localP.id)) {
+            const sp = serverMap.get(localP.id)!;
+            serverMap.delete(localP.id);
+            return { ...localP, ...sp };
+          }
+          return localP;
+        });
+        for (const sp of serverMap.values()) {
+          merged.push(sp);
+        }
+        try { localStorage.setItem(`${STORAGE_KEY}_products`, JSON.stringify(merged)); } catch {}
+        return merged;
+      });
+      setCatalogStatus('ready');
+      setCompactPosCatalog(null);
+      setProductImagesReady(true);
+    };
     if (!silent) setSyncStatus('syncing');
     try {
       if (silent && userRole === 'cajera' && lastKnownVersionRef.current) {
@@ -615,7 +700,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
 
-      const res = await fetch(userRole === 'cajera' ? '/api/pos/state' : '/api/store/state');
+      // Start the independent, image-free catalog while financial state loads.
+      // Old clients and non-POS screens still use the unmodified full snapshot.
+      const scopedHeaders = { 'X-Company-Id': requestCompanyId };
+      const catalog = useCompactCatalog
+        ? fetch('/api/pos/catalog', { headers: scopedHeaders })
+          .then(async response => response.ok ? response.json() : null)
+          .then(body => {
+            if (!Array.isArray(body?.data)) return false;
+            applyProducts(body.data, true);
+            return true;
+          })
+          .catch(() => false)
+        : null;
+      const endpoint = userRole === 'cajera' ? '/api/pos/state' : '/api/store/state';
+      const res = await fetch(useCompactCatalog ? endpoint + '?catalog=omit' : endpoint, { headers: scopedHeaders });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const text = await res.text();
       let json: any = null;
@@ -631,59 +730,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       if (json && json.data) {
         const d = json.data;
-        if (Array.isArray(d.products)) {
-          const mappedProducts: ShoeProduct[] = d.products.map((p: any) => ({
-            id: p.id,
-            nombre: p.nombre,
-            sku: p.sku || `SKU-${p.id}`,
-            codigo_barras: String(p.codigo_barras || ''),
-            categoria: p.categoria || 'Calzado',
-            clasificacion_inventario: p.clasificacion_inventario || 'Mercancía',
-            marca: p.marca || 'Genérica',
-            modelo: p.modelo || '',
-            tipo: p.tipo || 'Botines Fútbol Campo',
-            talla: String(p.talla || '38'),
-            color: p.color || 'Estándar',
-            moneda: p.moneda || 'USD',
-            precio: Number(p.precio) || 0,
-            costo: Number(p.costo) || 0,
-            stock: Number(p.stock) || 0,
-            stock_minimo: Number(p.stock_minimo) || 2,
-            activo: p.activo !== false,
-            imagen: p.imagen_url || p.imagen || '',
-            descripcion: p.descripcion || '',
-            es_original: p.es_original !== false,
-            created_at: p.created_at || new Date().toISOString(),
-          }));
-          setProducts((prev) => {
-            if (userRole === 'cajera') {
-              try { localStorage.setItem(`${STORAGE_KEY}_products`, JSON.stringify(mappedProducts)); } catch {}
-              return mappedProducts;
-            }
-            if (mappedProducts.length === 0) {
-              try { localStorage.setItem(`${STORAGE_KEY}_products`, '[]'); } catch {}
-              return [];
-            }
-            if (mappedProducts.length >= prev.length) {
-              try { localStorage.setItem(`${STORAGE_KEY}_products`, JSON.stringify(mappedProducts)); } catch {}
-              return mappedProducts;
-            }
-            const serverMap = new Map(mappedProducts.map((p) => [p.id, p]));
-            const merged = prev.map((localP) => {
-              if (serverMap.has(localP.id)) {
-                const sp = serverMap.get(localP.id)!;
-                serverMap.delete(localP.id);
-                return { ...localP, ...sp };
-              }
-              return localP;
-            });
-            for (const sp of serverMap.values()) {
-              merged.push(sp);
-            }
-            try { localStorage.setItem(`${STORAGE_KEY}_products`, JSON.stringify(merged)); } catch {}
-            return merged;
-          });
-        }
+        if (Array.isArray(d.products)) applyProducts(d.products, false);
         if (Array.isArray(d.sales)) {
           applySalesData(d.sales);
         }
@@ -714,6 +761,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (typeof d.adminPin === 'string') setAdminPinState(d.adminPin);
         if (Array.isArray(d.bankMovements)) setBankMovements(d.bankMovements);
         if (Array.isArray(d.currencyPurchases)) setCurrencyPurchases(d.currencyPurchases);
+        if (useCompactCatalog && catalog && !(await catalog) && !Array.isArray(d.products)) {
+          throw new Error('No se pudo cargar el catálogo');
+        }
+        if (!isCurrentTenant() || readStockEpoch !== stockAdjustmentEpoch.current) return;
+        setPosCheckoutScope(requestCompanyId + ':' + requestUid);
         setSyncStatus('synced');
         setLastSyncedAt(new Date().toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
 
@@ -727,12 +779,25 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             if (isCurrentTenant() && readStockEpoch === stockAdjustmentEpoch.current && v?.version && typeof v.version === 'object') lastKnownVersionRef.current = v.version;
           })
           .catch(() => {});
+      } else {
+        throw new Error('Respuesta de sincronización inválida');
       }
     } catch (err) {
+      if (!isCurrentTenant()) return;
       console.warn('Sync from server error:', err);
+      setCatalogStatus(status => status === 'ready' ? 'ready' : 'error');
       setSyncStatus('error');
     }
   }, [activeCompanyId, currentUser?.uid, userRole]);
+
+  const setPosCatalogActive = useCallback((active: boolean) => {
+    if (posCatalogActive.current === active) return;
+    posCatalogActive.current = active;
+    lastKnownVersionRef.current = null;
+    if (localStorage.getItem('nexoss_active_company_industry') === 'footwear') {
+      void syncFromServer(false);
+    }
+  }, [syncFromServer]);
 
   const forceSync = useCallback(async () => {
     await syncFromServer(false);
@@ -1095,8 +1160,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const criticalStockProducts = useMemo(() => {
-    return products.filter((p) => p.activo && p.stock <= p.stock_minimo);
-  }, [products]);
+    return (posCatalogProducts ?? products).filter((p) => p.activo && p.stock <= p.stock_minimo);
+  }, [products, posCatalogProducts]);
 
   // Registra automáticamente en el Libro Diario la compra asociada al ingreso de mercancía.
   // El costo del inventario se carga a Inventario de Mercancía y se acredita a Proveedores
@@ -1442,7 +1507,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     let totalCosto = 0;
     const saleMovements: StockMovement[] = [];
 
-    const updatedProducts = products.map((prod) => {
+    const sourceProducts = posCatalogActive.current && posCatalogProducts ? posCatalogProducts : products;
+    const saleTenant = activeCompanyId;
+    const saleUid = currentUser?.uid;
+    const updatedProducts = sourceProducts.map((prod) => {
       // Find all items sold that match this product (by ID, SKU, or Name + Talla)
       const matchingItems = saleData.items.filter((item) => {
         if (item.producto_id && prod.id && String(item.producto_id).trim() === String(prod.id).trim()) {
@@ -1616,8 +1684,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       movement.motivo = `Venta Factura #${completedSale.numero_factura}`;
       movement.documento = `Factura ${completedSale.numero_factura}`;
     }
-    setProducts(updatedProducts);
-    safeLocalStorageSet(`${STORAGE_KEY}_products`, JSON.stringify(updatedProducts));
+    if (previousTenantIdRef.current !== saleTenant || auth?.currentUser?.uid !== saleUid) return completedSale;
+    stockAdjustmentEpoch.current += 1;
+    lastKnownVersionRef.current = null;
+    if (sourceProducts === posCatalogProducts) {
+      const confirmedStock = new Map(updatedProducts.map(product => [product.id, product.stock]));
+      setCompactPosCatalog(prev => prev?.companyId === saleTenant && prev.uid === saleUid
+        ? { ...prev, rows: updatedProducts } : prev);
+      setProducts(prev => prev.map(product => confirmedStock.has(product.id)
+        ? { ...product, stock: confirmedStock.get(product.id)! } : product));
+    } else {
+      setProducts(updatedProducts);
+      safeLocalStorageSet(`${STORAGE_KEY}_products`, JSON.stringify(updatedProducts));
+    }
 
     if (saleMovements.length > 0) {
       setMovements((prev) => [...saleMovements, ...prev]);
@@ -1657,6 +1736,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       'success'
     );
 
+    // The inventory webhook projects stock/price/variant metadata, not images.
     dispatchAutoWebhook(updatedProducts, 600);
 
     return completedSale;
@@ -2642,6 +2722,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       value={{
         activeCompanyId,
         products,
+        posCatalogProducts,
+        catalogStatus,
+        productImagesReady,
+        posCheckoutReady,
+        setPosCatalogActive,
         movements,
         sales,
         accounts,

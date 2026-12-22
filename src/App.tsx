@@ -9,7 +9,7 @@ import { hasOrderPickers, isOrderManufacturing } from './domain/orderProducts';
 import { hasMakdCreditWorkspace } from './domain/makdCreditCompany';
 import { companyRoleDisplay } from './domain/companyRoleDisplay';
 import { readWorkspaceResume, rememberWorkspace, workspaceStartTab } from './domain/workspaceResume';
-import React, { useCallback, useEffect, useState, lazy, Suspense } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useState, lazy, Suspense } from 'react';
 import { Camera, Bot, ReceiptText, PackageSearch, ScanBarcode, ChevronUp, X } from 'lucide-react';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { Sidebar, Header, NavigationTab } from './components/Navbar';
@@ -70,7 +70,11 @@ function AppContent() {
   const [companyRole, setCompanyRole] = useState(() => localStorage.getItem('nexoss_active_company_role') || '');
   const [companyIndustry, setCompanyIndustry] = useState(() => localStorage.getItem('nexoss_active_company_industry') || 'other');
   const [mobileOpen, setMobileOpen] = useState(false);
-  const { userRole, currentUser, isAuthLoading, products, criticalStockProducts, logoutUserAction } = useStore();
+  const { userRole, currentUser, isAuthLoading, products, criticalStockProducts, logoutUserAction,
+    posCatalogProducts, catalogStatus, productImagesReady, syncStatus, setPosCatalogActive, forceSync } = useStore();
+  useLayoutEffect(() => {
+    setPosCatalogActive(companyIndustry === 'footwear' && activeTab === 'pos');
+  }, [activeTab, activeCompanyId, companyIndustry, setPosCatalogActive]);
   const isCompanyAdmin = companyRole === 'owner' || companyRole === 'admin';
   const [shelfAvailability, setShelfAvailability] = useState('');
   const canSeeShelf = activeCompanyId === FITGURT_SHELF_COMPANY && (isCompanyAdmin || (companyRole === 'collector' && shelfAvailability === activeCompanyId));
@@ -239,7 +243,11 @@ function AppContent() {
         <main data-billing-screen={activeTab === 'pos' || activeTab === 'clinicBilling' ? '' : undefined} className={`flex-1 overflow-y-auto pb-24 lg:pb-6 ${activeTab === 'pos' ? 'min-h-0 px-0 pt-0' : activeTab === 'reports' ? 'p-0' : 'p-3 sm:p-6'}`}>
           <Suspense fallback={<ViewFallback />}>
             {activeTab === 'pos' && <PointOfSale key={activeCompanyId} industryTemplate={companyIndustry} isMakdCompany={isMakdCompany} onNavigateToLayaways={isCompanyAdmin ? () => setActiveTab(isMakdCreditCompany ? 'credit' : 'layaways') : undefined} />}
-            {activeTab === 'inventory' && <InventoryManager key={activeCompanyId} groupShoeModels={isMakdCompany} canPrintProductionLabels={isCompanyAdmin && companyIndustry === 'food_manufacturing'} pendingAleReview={pendingAleReview} onAleReviewHandled={() => setPendingAleReview(null)} inventoryAiAction={inventoryAiAction} onInventoryAiActionHandled={() => setInventoryAiAction(null)} />}
+            {activeTab === 'inventory' && ((companyIndustry === 'footwear' && !productImagesReady)
+              ? <div role="status" className="space-y-2 p-4 text-slate-600">{catalogStatus === 'error' || syncStatus === 'error'
+                ? <><p>No se pudo cargar el inventario.</p><button type="button" className="font-semibold text-indigo-700 underline" onClick={() => void forceSync()}>Reintentar</button></>
+                : 'Cargando inventario…'}</div>
+              : <InventoryManager key={activeCompanyId} groupShoeModels={isMakdCompany} canPrintProductionLabels={isCompanyAdmin && companyIndustry === 'food_manufacturing'} pendingAleReview={pendingAleReview} onAleReviewHandled={() => setPendingAleReview(null)} inventoryAiAction={inventoryAiAction} onInventoryAiActionHandled={() => setInventoryAiAction(null)} />)}
             {activeTab === 'production' && isCompanyAdmin && isManufacturingIndustry && <ProductionManager key={activeCompanyId} companyId={activeCompanyId} canRelease={companyRole === 'owner'} />}
             {activeTab === 'inventoryReport' && <InventoryMovementReport />}
             {activeTab === 'credit' && isCompanyAdmin && companyIndustry !== 'health' &&
@@ -439,7 +447,7 @@ function AppContent() {
           </div>
 
           <div className="flex items-center space-x-3 text-slate-500">
-            {isCompanyAdmin && <span>Catálogo: <strong className="text-slate-700">{products.length}</strong> modelos</span>}
+            {isCompanyAdmin && <span>Catálogo: <strong className="text-slate-700">{catalogStatus === 'loading' ? 'Cargando…' : catalogStatus === 'error' ? 'No disponible' : (posCatalogProducts ?? products).length}</strong>{catalogStatus === 'ready' ? ' modelos' : ''}</span>}
             <span>•</span>
             <span className="uppercase font-bold text-indigo-600">{companyRoleDisplay(companyRole).badge}</span>
           </div>

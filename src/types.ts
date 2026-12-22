@@ -67,6 +67,8 @@ export interface ShoeProduct {
   stock_minimo: number;// Umbral de alerta para reposición
   activo: boolean;
   imagen?: string;
+  /** Only set by the compact point-of-sale catalog. Never a replacement image. */
+  foto_diferida?: boolean;
   descripcion?: string;
   genero?: string;
   es_original?: boolean; // true = producto original/auténtico, false = réplica
