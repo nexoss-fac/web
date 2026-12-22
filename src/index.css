@@ -71,7 +71,7 @@
     .nx-invoice *,
     [data-sale-print-sheet] *
   )) {
-    font-size: 16px;
+    font-size: var(--nx-screen-secondary, 16px);
   }
 
   /* Keep the existing sizing for receipt, ticket and document previews, including captures. */
@@ -105,7 +105,7 @@
     .nx-invoice, .nx-invoice *,
     [data-sale-print-sheet], [data-sale-print-sheet] *
   )) {
-    font-size: 18px;
+    font-size: var(--nx-screen-text, 18px);
     line-height: 1.25;
   }
 
@@ -121,7 +121,7 @@
     .nx-invoice, .nx-invoice *,
     [data-sale-print-sheet], [data-sale-print-sheet] *
   )) {
-    font-size: 16px;
+    font-size: var(--nx-screen-secondary, 16px);
     line-height: 1.35;
   }
 
@@ -174,18 +174,18 @@
   }
 
   .nx-workspace-type main [data-compact-shoe-card] :is(div, span, button) {
-    font-size: 16px;
+    font-size: var(--nx-screen-secondary, 16px);
     line-height: 1.3;
     overflow-wrap: anywhere;
   }
 
   .nx-workspace-type main [data-compact-shoe-card] h3 {
-    font-size: 18px;
+    font-size: var(--nx-screen-text, 18px);
     line-height: 1.25;
   }
 
   .nx-workspace-type main [data-compact-shoe-card] .text-xl {
-    font-size: 18px;
+    font-size: var(--nx-screen-text, 18px);
   }
 
   .nx-workspace-type main [data-compact-shoe-card] button {
@@ -198,6 +198,39 @@
       min-block-size: 44px;
       min-inline-size: 44px;
     }
+  }
+}
+
+/* Only the MAKD Shop mobile terminal uses the tighter screen scale. */
+@media screen and (max-width: 639px) {
+  .nx-workspace-type main [data-compact-mobile-pos] {
+    --nx-screen-text: 17px;
+    --nx-screen-secondary: 15px;
+    --text-xs: .9375rem;
+    --text-sm: 1.0625rem;
+    --text-base: 1.0625rem;
+  }
+
+  .nx-workspace-type main [data-compact-mobile-pos] :is(
+    [role="search"] input, select, button:not([aria-label])
+  ):not(:where(
+    #nexoss-receipt-print-area, #nexoss-receipt-print-area *,
+    .print-receipt-container, .print-receipt-container *,
+    #macizo-preprinted-invoice, #macizo-preprinted-invoice *,
+    .nx-invoice, .nx-invoice *,
+    [data-sale-print-sheet], [data-sale-print-sheet] *
+  )) {
+    min-block-size: 44px;
+  }
+
+  .nx-workspace-type main [data-compact-mobile-pos] [role="search"] button {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+
+  .nx-workspace-type main [data-compact-mobile-pos] [role="search"] input + button {
+    inset-block-start: 0;
+    inset-inline-end: 4px;
   }
 }
 

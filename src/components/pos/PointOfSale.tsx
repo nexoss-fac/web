@@ -38,6 +38,7 @@ import {
   List,
   Images,
   ShoppingBag,
+  SlidersHorizontal,
   Clock,
   ArrowRight,
   ArrowLeft
@@ -193,6 +194,9 @@ export const PointOfSale: React.FC<{
   const [selectedBrand, setSelectedBrand] = useState('Todas');
   const [selectedType, setSelectedType] = useState('Todos');
   const [selectedSize, setSelectedSize] = useState('Todas');
+  const [expandedFiltersFor, setExpandedFiltersFor] = useState<string | null>(null);
+  const showMoreFilters = expandedFiltersFor === activeCompanyId;
+  const extraFilterCount = Number(selectedBrand !== 'Todas') + Number(selectedType !== 'Todos');
 
   // Cart State
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -928,10 +932,19 @@ export const PointOfSale: React.FC<{
   };
 
   return (
-    <div ref={posLayoutRef} className="w-full min-w-0 max-w-none mx-0 space-y-4 px-2 sm:px-4 lg:px-5">
+    <div ref={posLayoutRef} data-compact-mobile-pos={isMakdCompany ? '' : undefined}
+      className={`w-full min-w-0 max-w-none mx-0 px-2 sm:px-4 lg:px-5 ${isMakdCompany ? 'space-y-2 sm:space-y-4' : 'space-y-4'}`}>
+      {isMakdCompany && (
+        <header className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1 py-1.5 sm:hidden">
+          <h1 className="font-black text-slate-900">Ventas y facturación</h1>
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-emerald-50 px-2 py-1 text-xs font-bold text-emerald-800">
+            <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-emerald-600" /> En vivo
+          </span>
+        </header>
+      )}
       
       {/* Top Banner / Stats */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs">
+      <div className={`${isMakdCompany ? 'hidden sm:flex' : 'flex'} flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs`}>
         <div>
           <h1 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
             <span>Terminal de Ventas & Facturación</span>
@@ -957,7 +970,7 @@ export const PointOfSale: React.FC<{
         <button
           type="button"
           onClick={() => setMobileActiveView('catalog')}
-          className={`flex-1 py-2.5 rounded-xl flex items-center justify-center gap-2 transition cursor-pointer ${
+          className={`min-w-0 flex-1 py-2.5 rounded-xl flex items-center justify-center gap-2 transition cursor-pointer ${isMakdCompany ? 'max-sm:py-1' : ''} ${
             mobileActiveView === 'catalog'
               ? 'bg-white text-indigo-700 shadow-sm font-black'
               : 'text-slate-600 hover:text-slate-900 font-semibold'
@@ -969,7 +982,7 @@ export const PointOfSale: React.FC<{
         <button
           type="button"
           onClick={() => setMobileActiveView('billing')}
-          className={`flex-1 py-2.5 rounded-xl flex items-center justify-center gap-2 transition cursor-pointer relative ${
+          className={`min-w-0 flex-1 py-2.5 rounded-xl flex items-center justify-center gap-2 transition cursor-pointer ${isMakdCompany ? 'max-sm:py-1' : ''} relative ${
             mobileActiveView === 'billing'
               ? 'bg-white text-indigo-700 shadow-sm font-black'
               : 'text-slate-600 hover:text-slate-900 font-semibold'
@@ -988,7 +1001,7 @@ export const PointOfSale: React.FC<{
         
         {/* Shoe Catalog Column */}
         <div
-          className={`self-stretch space-y-4 transition-all duration-200 ${
+          className={`min-w-0 self-stretch transition-all duration-200 ${isMakdCompany ? 'space-y-2 sm:space-y-4' : 'space-y-4'} ${
             mobileActiveView === 'billing' ? 'hidden lg:block' : 'block'
           } ${
             cart.length === 0
@@ -1002,7 +1015,7 @@ export const PointOfSale: React.FC<{
         >
           
           {/* The search and hardware scanner share one field on the scrolling sales view. */}
-          <div className="sticky top-0 z-10 rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm" role="search" aria-label="Buscar productos">
+          <div className={`sticky top-0 z-10 rounded-xl border border-slate-200 bg-white shadow-sm ${isMakdCompany ? 'p-1.5 sm:p-2.5' : 'p-2.5'}`} role="search" aria-label="Buscar productos">
             <div className="flex items-center gap-2">
             <div className="relative min-w-0 flex-1">
               <Search aria-hidden="true" className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
@@ -1019,8 +1032,8 @@ export const PointOfSale: React.FC<{
                     handleBarcodeScan(e.currentTarget.value);
                   }
                 }}
-                placeholder={`Buscar por ${industry.productLabel.toLowerCase()}, marca, código o ${industry.variantLabel.toLowerCase()}…`}
-                className="w-full pl-9 pr-16 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-indigo-500 focus:bg-white focus:ring-1 focus:ring-indigo-500"
+                placeholder={isMakdCompany ? "Buscar modelo o código…" : `Buscar por ${industry.productLabel.toLowerCase()}, marca, código o ${industry.variantLabel.toLowerCase()}…`}
+                className={`w-full pl-9 py-2.5 ${isMakdCompany ? (searchQuery ? 'pr-20 sm:pr-16' : 'pr-2 sm:pr-16') + ' max-sm:py-1' : 'pr-16'} bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-indigo-500 focus:bg-white focus:ring-1 focus:ring-indigo-500`}
               />
               {searchQuery && (
                 <button type="button" onClick={() => { setSearchQuery(''); setBarcodeNotice(''); }}
@@ -1057,9 +1070,29 @@ export const PointOfSale: React.FC<{
           </section>}
 
           {/* Search & Filter Bar */}
-          {!scannedProduct && <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+          {!scannedProduct && isMakdCompany && (
+            <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-1.5 sm:hidden">
+              <select aria-label="Categoría" className="min-w-0 rounded-lg border border-slate-200 bg-white px-1.5 text-xs text-slate-800"
+                value={selectedCategory} onChange={e => { setSelectedCategory(e.target.value); if (isFootwear) setSelectedSize('Todas'); }}>
+                <option value="Todas">Categoría</option>
+                {productCategories.map(category => <option key={category} value={category}>{category}</option>)}
+              </select>
+              <select aria-label={industry.variantLabel} className="min-w-0 rounded-lg border border-slate-200 bg-white px-1.5 text-xs text-slate-800"
+                value={selectedSize} onChange={e => setSelectedSize(e.target.value)}>
+                {variantOptions.map(size => <option key={size} value={size}>{size === 'Todas' ? industry.variantLabel : size}</option>)}
+              </select>
+              <button type="button" aria-expanded={showMoreFilters} aria-controls="pos-extra-filters"
+                onClick={() => setExpandedFiltersFor(showMoreFilters ? null : activeCompanyId)}
+                className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs font-bold text-indigo-700">
+                <SlidersHorizontal aria-hidden="true" className="h-4 w-4" /> Filtros{extraFilterCount > 0 && ` (${extraFilterCount})`}
+              </button>
+            </div>
+          )}
+          {!scannedProduct && <div id="pos-extra-filters" className={`bg-white rounded-2xl border border-slate-200 shadow-xs ${isMakdCompany
+            ? `${showMoreFilters ? 'block' : 'hidden sm:block'} p-2 sm:p-4 sm:space-y-3`
+            : 'p-3.5 sm:p-4 space-y-3'}`}>
             {/* Category Quick Filter Pills - Horizontally scrollable on mobile */}
-            <div className="flex items-center gap-1.5 pb-2.5 border-b border-slate-100 text-xs overflow-x-auto no-scrollbar scroll-smooth py-0.5">
+            <div className={`${isMakdCompany ? 'hidden sm:flex' : 'flex'} items-center gap-1.5 pb-2.5 border-b border-slate-100 text-xs overflow-x-auto no-scrollbar scroll-smooth py-0.5`}>
               <span className="text-slate-400 font-bold mr-1 text-[11px] shrink-0 uppercase tracking-wider">Categoría:</span>
               {[{ id: 'Todas', label: 'Todas' }, ...productCategories.map((category) => ({ id: category, label: category }))].map((cat) => (
                 <button
@@ -1078,7 +1111,7 @@ export const PointOfSale: React.FC<{
             </div>
 
             {/* Quick Filters */}
-            {(isFootwear || variantOptions.length > 1) && <div role="group" aria-label={isFootwear ? 'Filtrar por talla' : 'Filtrar por variante'} className="flex items-center gap-1.5 text-xs overflow-x-auto no-scrollbar py-0.5">
+            {(isFootwear || variantOptions.length > 1) && <div role="group" aria-label={isFootwear ? 'Filtrar por talla' : 'Filtrar por variante'} className={`${isMakdCompany ? 'hidden sm:flex' : 'flex'} items-center gap-1.5 text-xs overflow-x-auto no-scrollbar py-0.5`}>
               <span className="text-slate-500 font-bold flex items-center gap-1 mr-1 text-[11px] shrink-0 uppercase tracking-wider">
                 <Layers className="w-3.5 h-3.5 text-indigo-600" /> {industry.variantLabel}:
               </span>
@@ -1100,7 +1133,7 @@ export const PointOfSale: React.FC<{
             </div>}
 
             {/* Filter by Brand & Type */}
-            <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
+            <div className={`grid grid-cols-2 gap-2.5 ${isMakdCompany ? 'sm:border-t sm:pt-2' : 'border-t pt-2'} border-slate-100`}>
               <div>
                 <label htmlFor="pos-brand-filter" className="text-[10px] uppercase font-bold text-slate-500 block mb-1 tracking-wider">
                   {isFootwear ? 'Marca de Calzado' : 'Marca'}
