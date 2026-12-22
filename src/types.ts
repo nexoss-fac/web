@@ -161,6 +161,7 @@ export interface Sale {
   cliente_direccion?: string;
   orden_entrega?: string;
   condicion_pago?: 'credito' | 'contado';
+  plazo_credito_dias?: 7 | null;
   items: SaleItem[];
   subtotal_usd: number;
   descuento_usd: number;

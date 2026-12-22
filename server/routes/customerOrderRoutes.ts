@@ -1,3 +1,4 @@
+import { commercialCreditTermDays } from '../../src/domain/commercialDeliveryDate.ts';
 import type { Express, RequestHandler } from 'express';
 import { randomUUID } from 'node:crypto';
 import { companyHasOrderPickers, resolveCatalogOrderLines, searchOrderProducts } from './orderProductsCatalog.ts';
@@ -136,7 +137,8 @@ export function registerCustomerOrderRoutes(app: Express, deps: { getNeonSql: ()
       const invoiceSaleId = body.invoiceSaleId === undefined ? order.invoice_sale_id : clean(body.invoiceSaleId, 120);
       if (['dispatched','partial'].includes(nextStatus)) {
         if (!invoiceSaleId) return res.status(409).json({ error: 'Registra primero la factura en Ventas y vincúlala al pedido antes de confirmar el despacho.' });
-        const invoice = await sql`SELECT id, numero_factura, cliente_rif, cliente_nombre, cliente_apellido, cliente_telefono, condicion_pago, total_usd, estado FROM sales_transactions WHERE id = ${invoiceSaleId} LIMIT 1`;
+        const invoice = await sql`SELECT id, numero_factura, cliente_rif, cliente_nombre, cliente_apellido, cliente_telefono, condicion_pago, total_usd, estado,
+          to_jsonb(sales_transactions)->'plazo_credito_dias' AS plazo_credito_dias FROM sales_transactions WHERE id = ${invoiceSaleId} LIMIT 1`;
         if (!invoice.length || invoice[0].estado === 'anulada') return res.status(404).json({ error: 'La factura vinculada no existe o está anulada en esta empresa.' });
         const orderDocument = clean(order.customer_document, 60).toUpperCase().replace(/[.\s-]/g, '');
         const invoiceDocument = clean(invoice[0].cliente_rif, 60).toUpperCase().replace(/[.\s-]/g, '');
@@ -146,7 +148,8 @@ export function registerCustomerOrderRoutes(app: Express, deps: { getNeonSql: ()
           const assignment = await sql`SELECT collector_uid FROM nexoss_client_collection_assignments WHERE client_document = ${document} LIMIT 1`;
           if (!assignment[0]?.collector_uid) return res.status(409).json({ error: 'Asigna un cobrador al cliente en Cobranza antes de confirmar el despacho a crédito.' });
           const dispatchedAt = new Date();
-          const dueAt = new Date(dispatchedAt.getTime() + 15 * 86400000);
+          const term = commercialCreditTermDays(context.companyId, invoice[0].plazo_credito_dias);
+          const dueAt = new Date(dispatchedAt.getTime() + term * 86400000);
           const visitDueAt = new Date(dispatchedAt.getTime() + 3 * 86400000);
           const name = [invoice[0].cliente_nombre, invoice[0].cliente_apellido].filter(Boolean).join(' ').trim() || order.customer_name;
           await sql`INSERT INTO nexoss_dispatch_followups

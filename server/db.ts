@@ -1,3 +1,4 @@
+import { FITGURT_DELIVERY_COMPANY_ID } from '../src/domain/commercialDeliveryDate.ts';
 import { INVOICE_CHECKOUT_FUNCTION } from './sales/invoiceCheckout.ts';
 import { MN_RECTIFICATION_SCHEMA, MN_RECTIFICATION_FUNCTION } from './sales/invoiceRectification.ts';
 import { EXPENSE_DEDUP_SCHEMA } from './expenses/uniqueExpense.ts';
@@ -444,6 +445,9 @@ export async function initDatabaseSchema() {
     await sql`ALTER TABLE sales_transactions ADD COLUMN IF NOT EXISTS cliente_direccion TEXT`;
     await sql`ALTER TABLE sales_transactions ADD COLUMN IF NOT EXISTS orden_entrega VARCHAR(120)`;
     await sql`ALTER TABLE sales_transactions ADD COLUMN IF NOT EXISTS condicion_pago VARCHAR(20) DEFAULT 'contado'`;
+    if (tenantId === FITGURT_DELIVERY_COMPANY_ID) {
+      await sql`ALTER TABLE sales_transactions ADD COLUMN IF NOT EXISTS plazo_credito_dias SMALLINT CHECK (plazo_credito_dias IS NULL OR (plazo_credito_dias = 7 AND condicion_pago IS NOT DISTINCT FROM 'credito'))`;
+    }
     await sql`ALTER TABLE sales_transactions ADD COLUMN IF NOT EXISTS notas TEXT`;
     await sql`ALTER TABLE sales_transactions ADD COLUMN IF NOT EXISTS estado VARCHAR(20) DEFAULT 'completada'`;
     await sql`ALTER TABLE sales_transactions ADD COLUMN IF NOT EXISTS motivo_anulacion TEXT`;

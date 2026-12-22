@@ -318,3 +318,31 @@ test('rectificación MN: solo propietario de Macizo con declaración expresa', a
   assert.deepEqual(result.body,{success:true,invoice:'MN-000115',alreadySaved:false});
   assert.equal(calls,1);
 });
+
+test('plazo de 7 días se guarda en la misma transacción que el folio, solo para Fitgurt a crédito', async () => {
+  const id = '00000000-0000-4000-a000-000000000007';
+  const calls: string[][] = [];
+  let schemaChecks = 0;
+  const postgres = Object.assign((parts: TemplateStringsArray, ...values: unknown[]) => {
+    const query = parts.reduce((s, piece, n) => s + (n > 0 ? String(values[n - 1] ?? 'NULL') : '') + piece, '').trim();
+    if (/^SELECT (id FROM|\* FROM|1 FROM)/.test(query)) return Promise.resolve([]);
+    return query;
+  }, {
+    transaction: async (statements: string[]) => { calls.push(statements); return [[{ numero_factura: 'MN-000116' }]]; },
+  });
+  const ctx = setup({ requireInvoiceCheckout: true, getNeonSql: () => postgres, initInvoicePrintSchema: async () => {schemaChecks++;} });
+  const data = { id, numero_factura: '', plazo_credito_dias: 7, condicion_pago: 'credito', pagos: [] };
+  const member = { companyId: FITGURT_DELIVERY_COMPANY_ID, uid: 'test', role: 'owner' as const, industryTemplate: 'food_manufacturing' as const, connectionString: 'fake' };
+  const execute = (companyId: string, extra: Record<string, unknown> = {}) => tenantStorageContext.run({ ...member, companyId },
+    () => call(ctx.routes.get('POST /api/sales')!, { body: sale({ ...data, ...extra }) }));
+  assert.equal((await execute('otra-empresa')).status, 400);
+  assert.equal((await execute(member.companyId, { condicion_pago: 'contado' })).status, 400);
+  assert.equal(calls.length, 0);
+  const ok = await execute(member.companyId);
+  assert.equal(ok.body.numero_factura, 'MN-000116');
+  assert.equal(schemaChecks, 1);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0][0], /INSERT INTO sales_transactions/);
+  assert.match(calls[0].join('\n'), /SET plazo_credito_dias = 7/);
+  assert.match(calls[0].join('\n'), /UPDATE shoe_products/);
+});

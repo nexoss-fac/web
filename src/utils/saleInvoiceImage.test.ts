@@ -33,3 +33,8 @@ test('wrap is complete even for a long uninterrupted token',()=>{
   assert.ok(wrapped.every(line=>line.length<=6));
   assert.equal(wrapped.join('').replaceAll(' ',''),'UnoDOSLARGUISIMOtres');
 });
+
+test('un comprobante identifica el plazo corto, sin alterar los créditos históricos', () => {
+  assert.ok(saleInvoiceLines(fakeSale({condicion_pago:'credito',plazo_credito_dias:7}),brand).some(line=>line.text==='Condición: Crédito a 7 días desde la entrega'));
+  assert.ok(saleInvoiceLines(fakeSale({condicion_pago:'credito'}),brand).some(line=>line.text==='Condición: crédito'));
+});

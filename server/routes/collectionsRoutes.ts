@@ -1,5 +1,5 @@
 import {registerLexxGmailRoutes} from './lexxGmailRoutes.ts';
-import { commercialDeliveryDates, FITGURT_DELIVERY_COMPANY_ID } from '../../src/domain/commercialDeliveryDate.ts';
+import { commercialCreditTermDays, commercialDeliveryDates, FITGURT_DELIVERY_COMPANY_ID } from '../../src/domain/commercialDeliveryDate.ts';
 import { readCollectionDeliveryProof } from './collectionDeliveryProof.ts';
 import type { Express, RequestHandler } from 'express';
 import { createHash, randomUUID } from 'node:crypto';
@@ -33,7 +33,7 @@ async function useCompanyVatLedger(sql: Sql, context: ReturnType<typeof tenant>)
 
 
 type Sql = any;
-type SaleRow = { id: string; numero_factura: string; cliente_nombre: string; cliente_apellido: string; cliente_rif: string | null; cliente_telefono: string | null; condicion_pago: string; total_usd: string | number; pagos: unknown; estado: string | null };
+type SaleRow = { id: string; numero_factura: string; cliente_nombre: string; cliente_apellido: string; cliente_rif: string | null; cliente_telefono: string | null; condicion_pago: string; plazo_credito_dias?: unknown; total_usd: string | number; pagos: unknown; estado: string | null };
 
 const reminderTimers = new Map<string, ReturnType<typeof setInterval>>();
 
@@ -340,7 +340,8 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
     const sql = getNeonSql(); if (!sql) return res.status(503).json({ error: 'Base de datos de empresa no disponible.' });
     try {
       await ensureCollectionsSchema(sql);
-      const rows = await sql`SELECT s.id, s.numero_factura, s.cliente_nombre, s.cliente_apellido, s.cliente_rif, s.total_usd, s.fecha
+      const rows = await sql`SELECT s.id, s.numero_factura, s.cliente_nombre, s.cliente_apellido, s.cliente_rif, s.total_usd, s.fecha,
+        to_jsonb(s)->'plazo_credito_dias' AS plazo_credito_dias
         FROM sales_transactions s
         LEFT JOIN nexoss_dispatch_followups f ON f.sale_id = s.id
         WHERE s.condicion_pago = 'credito' AND COALESCE(s.estado,'completada') <> 'anulada' AND f.sale_id IS NULL
@@ -420,7 +421,8 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
     if (!context || !sql || !saleId) return res.status(400).json({ error: 'Indica la factura que se despachó.' });
     try {
       await ensureCollectionsSchema(sql);
-      const sales = await sql`SELECT id, numero_factura, cliente_nombre, cliente_apellido, cliente_rif, cliente_telefono, condicion_pago, total_usd, pagos, estado
+      const sales = await sql`SELECT id, numero_factura, cliente_nombre, cliente_apellido, cliente_rif, cliente_telefono, condicion_pago, total_usd, pagos, estado,
+        to_jsonb(sales_transactions)->'plazo_credito_dias' AS plazo_credito_dias
         FROM sales_transactions WHERE id = ${saleId} LIMIT 1`;
       const sale = sales[0] as SaleRow | undefined;
       if (!sale || sale.condicion_pago !== 'credito' || sale.estado === 'anulada') return res.status(404).json({ error: 'No se encontró una factura a crédito válida.' });
@@ -430,14 +432,15 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
       const assignment = await sql`SELECT collector_uid FROM nexoss_client_collection_assignments WHERE client_document = ${document} LIMIT 1`;
       if (!assignment[0]?.collector_uid) return res.status(409).json({ error: 'Asigna primero un cobrador a este cliente.' });
       const dispatchedAt = new Date();
-      const dueAt = new Date(dispatchedAt.getTime() + 15 * 86400000);
+      const term = commercialCreditTermDays(context.companyId, sale.plazo_credito_dias);
+      const dueAt = new Date(dispatchedAt.getTime() + term * 86400000);
       const visitDueAt = new Date(dispatchedAt.getTime() + 3 * 86400000);
       await sql`INSERT INTO nexoss_dispatch_followups
         (id, sale_id, invoice_number, client_document, client_name, client_address, client_phone, collector_uid, dispatched_at, due_at, visit_due_at)
         VALUES (${randomUUID()}, ${sale.id}, ${sale.numero_factura}, ${document}, ${displayName(sale)}, COALESCE((SELECT client_address FROM nexoss_customer_addresses WHERE client_document = ${document}), (SELECT client_address FROM nexoss_client_collection_assignments WHERE client_document = ${document}), ''), ${sale.cliente_telefono || ''}, ${assignment[0].collector_uid}, ${dispatchedAt.toISOString()}, ${dueAt.toISOString()}, ${visitDueAt.toISOString()})
         ON CONFLICT (sale_id) DO UPDATE SET collector_uid = EXCLUDED.collector_uid, updated_at = NOW()`;
-      await sendWebPushToRoles(sql, ['owner', 'admin'], { title: 'Macizo · Despacho a crédito', body: `Factura ${sale.numero_factura} despachada. Cobro en 15 días y visita de anaqueles programada.`, url: '/?tab=collections', tag: `dispatch-${sale.id}` });
-      await sendWebPushToUsers(sql, [assignment[0].collector_uid], { title: 'Macizo · Nueva cobranza asignada', body: `Cliente ${displayName(sale)} · Factura ${sale.numero_factura}. Vence en 15 días.`, url: '/?tab=collections', tag: `dispatch-${sale.id}` });
+      await sendWebPushToRoles(sql, ['owner', 'admin'], { title: 'Macizo · Despacho a crédito', body: `Factura ${sale.numero_factura} despachada. Cobro en ${term} días y visita de anaqueles programada.`, url: '/?tab=collections', tag: `dispatch-${sale.id}` });
+      await sendWebPushToUsers(sql, [assignment[0].collector_uid], { title: 'Macizo · Nueva cobranza asignada', body: `Cliente ${displayName(sale)} · Factura ${sale.numero_factura}. Vence en ${term} días.`, url: '/?tab=collections', tag: `dispatch-${sale.id}` });
       armReminderScheduler(context, sql);
       return res.status(201).json({ saved: true, dispatchedAt: dispatchedAt.toISOString(), dueAt: dueAt.toISOString(), visitDueAt: visitDueAt.toISOString() });
     } catch (error) { return res.status(503).json({ error: 'No se pudo registrar el despacho y su seguimiento.' }); }
@@ -447,14 +450,14 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
     const context = tenant(req); const sql = getNeonSql(); const saleId = String(req.body?.saleId || '').trim();
     if (!context || !sql || !saleId) return res.status(400).json({ error: 'Indica la factura que se entregó.' });
     if (!context.connectionString || context.companyId !== FITGURT_DELIVERY_COMPANY_ID || req.get('X-Company-Id') !== context.companyId) return res.status(409).json({error:'La empresa activa cambió. Vuelve a abrir el formulario.'});
-    const dates = commercialDeliveryDates(req.body?.deliveryDate);
-    if (!dates) return res.status(400).json({error:'Indica una fecha real de entrega válida y no futura.'});
+    if (!commercialDeliveryDates(req.body?.deliveryDate)) return res.status(400).json({error:'Indica una fecha real de entrega válida y no futura.'});
     const proof = req.body?.deliveryProof === undefined ? null : readCollectionDeliveryProof(req.body.deliveryProof);
     if (req.body?.deliveryProof !== undefined && !proof) return res.status(400).json({error:'Adjunta una foto JPG o PNG, o un PDF válido de hasta 5 MB, junto con la fecha de entrega.'});
     try {
       await ensureCollectionsSchema(sql);
       if (proof) await ensureCollectionDeliveryProofSchema(sql);
-      const sales = await sql`SELECT id, numero_factura, cliente_nombre, cliente_apellido, cliente_rif, cliente_telefono, condicion_pago, total_usd, pagos, estado
+      const sales = await sql`SELECT id, numero_factura, cliente_nombre, cliente_apellido, cliente_rif, cliente_telefono, condicion_pago, total_usd, pagos, estado,
+        to_jsonb(sales_transactions)->'plazo_credito_dias' AS plazo_credito_dias
         FROM sales_transactions WHERE id = ${saleId} LIMIT 1`;
       const sale = sales[0] as SaleRow | undefined;
       if (!sale || sale.condicion_pago !== 'credito' || sale.estado === 'anulada') return res.status(404).json({ error: 'No se encontró una factura a crédito válida.' });
@@ -463,6 +466,8 @@ export function registerCollectionsRoutes(app: Express, deps: CollectionsRouteDe
       if (balance.balance <= 0.01) return res.status(409).json({ error: 'La factura no tiene saldo pendiente y no requiere cobranza.' });
       const [assignment] = await sql`SELECT collector_uid FROM nexoss_client_collection_assignments WHERE client_document = ${document} LIMIT 1`;
       const collectorUid = assignment?.collector_uid || '';
+      const dates = commercialDeliveryDates(req.body?.deliveryDate, new Date(), commercialCreditTermDays(context.companyId, sale.plazo_credito_dias));
+      if (!dates) return res.status(400).json({error:'Indica una fecha real de entrega válida y no futura.'});
       const {dispatchedAt,dueAt,visitDueAt}=dates;
       const args = [randomUUID(), sale.id, sale.numero_factura, document, displayName(sale), sale.cliente_telefono || '', collectorUid, dispatchedAt.toISOString(), dueAt.toISOString(), visitDueAt.toISOString()];
       const insert = `INSERT INTO nexoss_dispatch_followups

@@ -1,3 +1,4 @@
+import { creditTermLabel } from '../../src/domain/commercialDeliveryDate.ts';
 import { salePaymentLabel } from '../../src/domain/saleBankTransfer.ts';
 import type { Sale } from '../../src/types.ts';
 
@@ -83,7 +84,7 @@ export function buildSaleInvoicePdf(sale: Sale, company: InvoicePdfCompany = {})
     '',
     'FORMAS DE PAGO',
     ...((sale.pagos || []).map((payment) => `- ${salePaymentLabel(payment)}: ${money(payment.monto, payment.moneda === 'Bs' ? 'Bs ' : '$')}`)),
-    sale.condicion_pago === 'credito' ? 'Condicion: CREDITO' : 'Condicion: CONTADO',
+    sale.condicion_pago === 'credito' ? (sale.plazo_credito_dias === 7 ? `Condicion: ${creditTermLabel(sale.plazo_credito_dias)}` : 'Condicion: CREDITO') : 'Condicion: CONTADO',
     sale.notas ? `Notas: ${sale.notas}` : '',
     '',
     'Documento generado por NEXOSS.',

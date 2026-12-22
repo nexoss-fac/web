@@ -103,6 +103,9 @@ BEGIN
     v_old.costo_total_usd,v_old.ganancia_neta_usd,v_old.tasa_cambio,v_old.items,'[]'::jsonb,NOW(),'Propietario',
     CONCAT_WS(E'\n',NULLIF(v_old.notas,''),'Sustituye el registro interno anulado '||v_old.numero_factura||'.'), 'completada',0,0,'sin_cashea'
   );
+  IF (to_jsonb(v_old)->'plazo_credito_dias') = '7'::jsonb THEN
+    UPDATE sales_transactions SET plazo_credito_dias=7 WHERE id=v_new_id;
+  END IF;
   INSERT INTO nexoss_mn_invoice_rectifications(original_sale_id,original_invoice,replacement_sale_id,replacement_invoice,actor_uid,reason)
     VALUES(p_original,v_old.numero_factura,v_new_id,v_new_invoice,p_actor,btrim(p_reason));
   UPDATE invoice_sequences SET last_number=v_new_number,updated_at=NOW() WHERE id='MN';

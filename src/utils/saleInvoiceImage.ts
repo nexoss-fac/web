@@ -1,3 +1,4 @@
+import { creditTermLabel } from '../domain/commercialDeliveryDate.ts';
 import { salePaymentLabel } from '../domain/saleBankTransfer.ts';
 import type { Sale } from '../types';
 import { invoiceImageName, MAX_INVOICE_SHARE_PAGES } from './invoiceShareImages.ts';
@@ -22,7 +23,7 @@ export function saleInvoiceLines(sale: Sale, brand: SaleShareBrand): Line[] {
     ...(hasText(customer) ? [{text:`Cliente: ${customer}`}] : []),
     ...(hasText(sale.cliente_rif) ? [{text:`Cédula/RIF del cliente: ${sale.cliente_rif}`}] : []),
     ...(hasText(sale.cliente_direccion) ? [{text:`Dirección: ${sale.cliente_direccion}`}] : []),
-    ...(sale.condicion_pago === 'credito' ? [{text:'Condición: crédito'}] :
+    ...(sale.condicion_pago === 'credito' ? [{text: sale.plazo_credito_dias === 7 ? `Condición: ${creditTermLabel(sale.plazo_credito_dias)}` : 'Condición: crédito'}] :
       sale.condicion_pago === 'contado' ? [{text:'Condición: contado'}] : []),
     {text:'Detalle',emphasis:true},
   ];
