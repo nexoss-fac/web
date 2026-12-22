@@ -1988,7 +1988,7 @@ async function startServer() {
     if (sql) {
       try {
         const [products, sales] = await Promise.all([
-          sql`SELECT id, stock, precio FROM shoe_products ORDER BY id`,
+          sql`SELECT id, stock, precio, talla, sku, codigo_barras, nombre, marca, modelo, updated_at FROM shoe_products ORDER BY id`,
           sql`SELECT id, fecha, total_usd FROM sales_transactions ORDER BY fecha, id`,
         ]);
         return res.json({
@@ -2008,7 +2008,56 @@ async function startServer() {
     res.json({ success: true, version: { products: prodHash, sales: salesHash } });
   });
 
-  app.get('/api/pos/state', async (_req, res) => {
+  // Tenant/role/plan checks run before these POS routes. Images are not copied to
+  // the metadata payload or used as editable product URLs by compact clients.
+  app.get('/api/pos/catalog', async (req, res) => {
+    if (!(req as TenantAuthenticatedRequest).tenant) {
+      return res.status(403).json({ error: 'Se requiere contexto de empresa.' });
+    }
+    res.set('Cache-Control', 'private, no-store');
+    const sql = getNeonSql();
+    if (!sql) {
+      if (process.env.NODE_ENV === 'production') return res.status(503).json({ error: 'Catálogo empresarial no disponible.' });
+      const store = await readServerStore();
+      return res.json({ data: normalizeProducts(store.products || []) });
+    }
+    try {
+      await initDatabaseSchema();
+      const rows = await sql`SELECT id, nombre, marca, modelo, tipo, color, genero, categoria,
+        clasificacion_inventario, talla, sku, codigo_barras, precio, costo, stock,
+        stock_minimo, stock_maximo, ubicacion, descripcion, es_original, created_at, updated_at,
+        CASE WHEN imagen_url ~* '^data:' THEN NULL ELSE imagen_url END AS imagen_url,
+        CASE WHEN imagen_url ~* '^data:image/(jpeg|png|webp|gif);base64,'
+          AND length(imagen_url) <= ${4 * 1024 * 1024 + 50} THEN true ELSE false END AS foto_diferida
+        FROM shoe_products ORDER BY nombre ASC, id ASC`;
+      return res.json({ data: normalizeProducts(rows as any[]) });
+    } catch (error) {
+      logger.error('No se pudo cargar el catálogo del punto de venta:', error);
+      return res.status(503).json({ error: 'No se pudo cargar el catálogo del punto de venta.' });
+    }
+  });
+
+  app.get('/api/pos/catalog/:id/photo', async (req, res) => {
+    if (!(req as TenantAuthenticatedRequest).tenant) {
+      return res.status(403).end();
+    }
+    res.set({ 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
+    const sql = getNeonSql();
+    if (!sql) return res.status(503).end();
+    try {
+      const [row] = await sql`SELECT imagen_url FROM shoe_products WHERE id = ${req.params.id}
+        AND length(imagen_url) <= ${4 * 1024 * 1024 + 50} LIMIT 1`;
+      const match = /^data:(image\/(?:jpeg|png|webp|gif));base64,([a-z0-9+/]+={0,2})$/i.exec(row?.imagen_url || '');
+      if (!match) return res.status(404).end();
+      return res.type(match[1].toLowerCase()).send(Buffer.from(match[2], 'base64'));
+    } catch (error) {
+      logger.error('No se pudo cargar una foto del punto de venta:', error);
+      return res.status(503).end();
+    }
+  });
+
+  app.get('/api/pos/state', async (req, res) => {
+    const omitCatalog = req.query.catalog === 'omit';
     const sql = getNeonSql();
     const store = await readServerStore();
     const posAccounts = (store.accounts?.length ? store.accounts : DEFAULT_ACCOUNTS)
@@ -2023,14 +2072,14 @@ async function startServer() {
       try {
         await initDatabaseSchema();
         const [products, sales] = await Promise.all([
-          sql`SELECT * FROM shoe_products ORDER BY nombre ASC`,
+          omitCatalog ? Promise.resolve([]) : sql`SELECT * FROM shoe_products ORDER BY nombre ASC`,
           sql`SELECT * FROM sales_transactions ORDER BY fecha DESC`,
         ]);
         return res.json({
           success: true,
           source: 'neon_postgres',
           data: {
-            products: normalizeProducts(products as any[]),
+            ...(!omitCatalog ? { products: normalizeProducts(products as any[]) } : {}),
             sales: normalizeSales(sales as any[]),
             accounts: posAccounts,
             exchangeRate: store.exchangeRate || 807.39,
@@ -2046,7 +2095,7 @@ async function startServer() {
       success: true,
       source: 'server_store',
       data: {
-        products: normalizeProducts(store.products || []),
+        ...(!omitCatalog ? { products: normalizeProducts(store.products || []) } : {}),
         sales: normalizeSales(store.sales || []),
         accounts: posAccounts,
         exchangeRate: store.exchangeRate || 807.39,
@@ -2089,13 +2138,14 @@ async function startServer() {
   });
 
   app.get('/api/store/state', async (req, res) => {
+    const omitCatalog = req.query.catalog === 'omit';
     const role = (req as any).tenant?.role as MembershipRole;
     const sql = getNeonSql();
     if (sql) {
       try {
         await initDatabaseSchema();
         const [products, sales, expenses, reconciliations, closures, layaways, manualMovements] = await Promise.all([
-          sql`SELECT * FROM shoe_products ORDER BY nombre ASC`,
+          omitCatalog ? Promise.resolve([]) : sql`SELECT * FROM shoe_products ORDER BY nombre ASC`,
           sql`SELECT * FROM sales_transactions ORDER BY fecha DESC`,
           sql`SELECT * FROM expenses ORDER BY fecha DESC, created_at DESC`,
           sql`SELECT * FROM bank_reconciliations ORDER BY fecha DESC, created_at DESC`,
@@ -2108,7 +2158,7 @@ async function startServer() {
           success: true,
           source: 'neon_postgres',
           data: {
-            products: normalizeProducts(products as any[]),
+            ...(!omitCatalog ? { products: normalizeProducts(products as any[]) } : {}),
             sales: normalizeSales(sales as any[]),
             movements: mergeManualStockMovements(manualMovements.map(row => row.movement), store.movements || []),
             cashClosures: closures || [],
@@ -2136,12 +2186,13 @@ async function startServer() {
       }
     }
     const store = sanitizeStoreForTenantRole(await readServerStore(), role);
+    const { products: legacyProducts, ...storeWithoutProducts } = store;
     res.json({
       success: true,
       source: 'server_store',
       data: {
-        ...store,
-        products: normalizeProducts(store.products || []),
+        ...storeWithoutProducts,
+        ...(!omitCatalog ? { products: normalizeProducts(legacyProducts || []) } : {}),
         sales: normalizeSales(store.sales || []),
         expenses: normalizeExpenses(store.expenses || []),
         layaways: normalizeLayaways(store.layaways || []),

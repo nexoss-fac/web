@@ -63,12 +63,48 @@ const catalogViewChoice = {
   galeria: { label: 'Galería', icon: Images },
 } as const;
 
-const CatalogPhoto = ({ src, alt, footwear, compact }: { src?: string; alt: string; footwear: boolean; compact: boolean }) => {
+const CatalogPhoto = ({ src, alt, footwear, compact, companyId, deferredId }: {
+  src?: string; alt: string; footwear: boolean; compact: boolean; companyId: string; deferredId?: string;
+}) => {
+  const frame = useRef<HTMLSpanElement>(null);
   const [unavailableSrc, setUnavailableSrc] = useState<string>();
-  return src && src !== unavailableSrc
-    ? <img src={src} alt={alt} loading="lazy" decoding="async" referrerPolicy="no-referrer"
-        className="h-full w-full object-contain" onError={() => setUnavailableSrc(src)} />
-    : <span aria-label="Sin foto" role="img" className={compact ? 'text-xl' : 'text-3xl'}>{footwear ? '👟' : '📦'}</span>;
+  const [photo, setPhoto] = useState<{ key: string; url: string }>();
+  const key = deferredId ? companyId + ':' + deferredId : '';
+  useEffect(() => {
+    if (src || !deferredId || !companyId || !frame.current) return;
+    const controller = new AbortController();
+    const node = frame.current;
+    let url: string | undefined;
+    const fetchPhoto = () => {
+      void fetch('/api/pos/catalog/' + encodeURIComponent(deferredId) + '/photo', {
+        signal: controller.signal,
+        headers: { 'X-Company-Id': companyId },
+      }).then(response => response.ok ? response.blob() : null).then(blob => {
+        if (!blob || controller.signal.aborted || !blob.type.startsWith('image/')) return;
+        url = URL.createObjectURL(blob);
+        setPhoto({ key, url });
+      }).catch(() => {});
+    };
+    const observer = typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      observer?.disconnect();
+      fetchPhoto();
+    }, { rootMargin: '160px' }) : null;
+    if (observer) observer.observe(node);
+    else fetchPhoto();
+    return () => {
+      observer?.disconnect();
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [src, deferredId, companyId, key]);
+  const resolved = src || (key && photo?.key === key ? photo.url : undefined);
+  return <span ref={frame} className="flex h-full w-full items-center justify-center">
+    {resolved && resolved !== unavailableSrc
+      ? <img src={resolved} alt={alt} loading="lazy" decoding="async" referrerPolicy="no-referrer"
+          className="h-full w-full object-contain" onError={() => setUnavailableSrc(resolved)} />
+      : <span aria-label="Sin foto" role="img" className={compact ? 'text-xl' : 'text-3xl'}>{footwear ? '👟' : '📦'}</span>}
+  </span>;
 };
 
 const normalizedType = (value: string) => value.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -99,7 +135,11 @@ export const PointOfSale: React.FC<{
 }> = ({ onNavigateToLayaways, industryTemplate = 'other', isMakdCompany = false }) => {
   const {
     activeCompanyId,
-    products,
+    products: fullProducts,
+    posCatalogProducts,
+    catalogStatus,
+    posCheckoutReady,
+    forceSync,
     sales,
     exchangeRate,
     accounts,
@@ -109,6 +149,7 @@ export const PointOfSale: React.FC<{
     getExchangeRateForDate,
     setExchangeRateForDate,
   } = useStore();
+  const products = posCatalogProducts ?? fullProducts;
   const industryKey = resolveIndustryTemplate(industryTemplate);
   const industry = COMPANY_INDUSTRIES[industryKey];
   const isMacizoNatural = /macizo\s*natural/i.test(localStorage.getItem('nexoss_active_company_name') || '');
@@ -430,6 +471,10 @@ export const PointOfSale: React.FC<{
   const handleBarcodeScan = (rawCode: string, fromCamera = false) => {
     const code = String(rawCode || '').replace(/\s+/g, '').trim().toUpperCase();
     if (!code) return;
+    if (catalogStatus !== 'ready') {
+      setSearchQuery(code);
+      return;
+    }
     const matches = findProductsByBarcode(products, code);
     setScannedProductId(null);
     if (matches.length === 0) {
@@ -914,7 +959,7 @@ export const PointOfSale: React.FC<{
           }`}
         >
           <ShoppingBag className="w-4 h-4" />
-          <span>Catálogo ({filteredProducts.length})</span>
+          <span>{catalogStatus === 'loading' ? 'Cargando inventario…' : catalogStatus === 'error' ? 'Catálogo no disponible' : `Catálogo (${filteredProducts.length})`}</span>
         </button>
         <button
           type="button"
@@ -981,6 +1026,7 @@ export const PointOfSale: React.FC<{
             </div>
               <BarcodeCameraButton key={activeCompanyId}
                 validateCode={code => {
+                  if (catalogStatus !== 'ready') return catalogStatus === 'loading' ? 'Todavía se está cargando el inventario.' : 'Vuelve a cargar el catálogo antes de escanear.';
                   const matches = findProductsByBarcode(products, code);
                   if (!matches.length) return 'El código leído no coincide con un producto del catálogo. Alinea las barras completas o usa una foto.';
                   if (matches.length > 1) return 'El código está repetido en el catálogo. Elige el producto de forma manual.';
@@ -1118,19 +1164,26 @@ export const PointOfSale: React.FC<{
           } ${chooseSizeAfterScan ? '' : 'max-h-[min(72vh,900px)] overflow-y-auto overscroll-contain pr-1 pb-1'}`}>
             {(scannedSizes ?? filteredProducts).length === 0 ? !scannedProduct && (
               <div className="col-span-full py-12 text-center bg-white rounded-xl border border-dashed border-slate-200 text-slate-500">
+                {catalogStatus === 'loading'
+                  ? <p role="status" aria-live="polite" className="font-semibold text-slate-700">Cargando inventario…</p>
+                  : catalogStatus === 'error'
+                    ? <><p role="status" className="font-semibold text-slate-700">No se pudo cargar el catálogo.</p>
+                        <button type="button" className="mt-2 font-semibold text-indigo-700 underline" onClick={() => void forceSync()}>Reintentar</button></>
+                    : <>
                 <p className="text-sm font-semibold text-slate-700">No se encontraron {industry.productLabel.toLowerCase()}s con esos criterios.</p>
                 <p className="text-xs text-slate-400 mt-1">Prueba cambiando los filtros o limpiando la búsqueda.</p>
+                      </>}
               </div>
             ) : chooseSizeAfterScan ? groupedModels.map(({ key, label, representative, variants }) => {
               const footwear = isFootwearCatalogProduct(representative);
-              const image = variants.find(product => product.imagen)?.imagen;
+              const photoVariant = variants.find(product => product.imagen || product.foto_diferida);
               return (
                 <article key={key} className={`min-w-0 rounded-2xl border border-slate-200 bg-white shadow-sm only:col-span-full ${isListView ? 'p-2.5' : 'p-3.5'}`}>
                   <div className={`flex gap-3 ${isGalleryView ? 'mb-3 flex-col' : 'mb-2 items-center'}`}>
                     <div className={`flex shrink-0 items-center justify-center rounded-xl border border-slate-100 bg-slate-50 p-1.5 ${
                       isListView ? 'h-12 w-12' : isGalleryView ? 'h-64 w-full sm:h-72' : 'h-28 w-28 max-w-[48%] sm:h-36 sm:w-40 xl:h-40 xl:w-44'
                     }`}>
-                      <CatalogPhoto src={image} alt={label} footwear={footwear} compact={isListView} />
+                      <CatalogPhoto src={photoVariant?.imagen} companyId={activeCompanyId} deferredId={photoVariant?.foto_diferida ? photoVariant.id : undefined} alt={label} footwear={footwear} compact={isListView} />
                     </div>
                     <div className="min-w-0">
                       <div className="text-[10px] font-bold uppercase text-indigo-600">{representative.marca} {representative.modelo && `· ${representative.modelo}`}</div>
@@ -1178,7 +1231,7 @@ export const PointOfSale: React.FC<{
                       <div className={`flex shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200/70 bg-slate-50 ${
                         isListView ? 'h-12 w-12 p-0.5' : isGalleryView ? 'mb-3 h-64 w-full p-1 sm:h-72' : 'mb-3 h-36 w-full p-1 sm:h-40'
                       }`}>
-                        <CatalogPhoto src={prod.imagen} alt={prod.nombre} footwear={isFootwear} compact={isListView} />
+                        <CatalogPhoto src={prod.imagen} companyId={activeCompanyId} deferredId={prod.foto_diferida ? prod.id : undefined} alt={prod.nombre} footwear={isFootwear} compact={isListView} />
                       </div>
 
                       <div className="min-w-0 flex-1">
@@ -2397,11 +2450,11 @@ export const PointOfSale: React.FC<{
                   <button
                     id="complete-sale-btn"
                     onClick={handleFinalizeSale}
-                    disabled={cart.length === 0 || isFinalizing || !invoiceKeyReady}
+                    disabled={cart.length === 0 || isFinalizing || !invoiceKeyReady || !posCheckoutReady}
                     className="w-full py-3 sm:py-3.5 px-4 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-xs sm:text-sm uppercase tracking-wider rounded-xl shadow-md shadow-indigo-600/25 flex items-center justify-center gap-2 transition-all cursor-pointer disabled:cursor-not-allowed whitespace-nowrap truncate"
                   >
                     <Check className="w-4 h-4 stroke-[3] shrink-0" />
-                    <span className="truncate">{isFinalizing ? 'Registrando venta…' : `Confirmar y Facturar Venta (${totalUsd.toFixed(2)})`}</span>
+                    <span className="truncate">{isFinalizing ? 'Registrando venta…' : !posCheckoutReady ? 'Cargando datos de facturación…' : `Confirmar y Facturar Venta (${totalUsd.toFixed(2)})`}</span>
                   </button>
 
                 </div>

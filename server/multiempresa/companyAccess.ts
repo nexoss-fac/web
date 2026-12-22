@@ -100,7 +100,7 @@ const ROLE_POLICY: Record<MembershipRole, RolePolicy> = {
     allow: [
       { methods: ['GET'], route: /^\/health\/billing\/(?:queue|fee-professional-options|charges\/[^/]+\/receipts)$/ },
       { methods: ['POST'], route: /^\/health\/billing\/charges\/[^/]+\/(?:issue|receipts)$/ },
-      { methods: 'read', route: /^\/pos\/(?:state|version)$/ },
+      { methods: 'read', route: /^\/pos\/(?:state|version|catalog(?:\/[^/]+\/photo)?)$/ },
       { methods: ['GET','PUT'], route: /^\/pos\/vat-agent$/ },
       { methods: 'read', route: /^\/company\/identity$/ },
       { methods: 'read', route: /^\/company\/invoice-layout$/ },

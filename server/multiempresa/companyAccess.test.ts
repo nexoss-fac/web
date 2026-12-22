@@ -52,6 +52,8 @@ test('auditor conserva lectura de rutas operativas', () => {
 test('cajera tiene acceso al POS y a las operaciones necesarias para vender', () => {
   for (const [method, url, body] of [
     ['GET', '/api/pos/state'],
+    ['GET', '/api/pos/catalog'],
+    ['GET', '/api/pos/catalog/prod-1/photo'],
     ['GET', '/api/pos/version'],
     ['GET', '/api/sales'],
     ['POST', '/api/sales'],
@@ -69,6 +71,8 @@ test('cajera no tiene acceso a módulos distintos de ventas ni a otros contactos
     ['GET', '/api/store/version'],
     ['GET', '/api/products'],
     ['POST', '/api/products'],
+    ['POST', '/api/pos/catalog'],
+    ['DELETE', '/api/pos/catalog/prod-1/photo'],
     ['GET', '/api/accounts'],
     ['GET', '/api/layaways'],
     ['POST', '/api/layaways'],
