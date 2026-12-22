@@ -156,7 +156,7 @@ test('rectificación MN no impresa conserva la anulada, revierte en fallo y asig
 CREATE TABLE invoice_checkout_cancelled(id text PRIMARY KEY);
 CREATE TABLE sales_transactions (
   id text PRIMARY KEY, numero_factura text UNIQUE, cliente_nombre text,cliente_apellido text,cliente_rif text,cliente_telefono text,
-  cliente_correo text,cliente_direccion text,orden_entrega text,condicion_pago text,
+  cliente_correo text,cliente_direccion text,orden_entrega text,condicion_pago text,plazo_credito_dias smallint,
   subtotal_usd numeric,descuento_usd numeric,aplica_iva boolean,iva_incluido boolean,porcentaje_iva numeric,iva_monto_usd numeric,
   total_usd numeric,total_bs numeric,costo_total_usd numeric,ganancia_neta_usd numeric,tasa_cambio numeric,
   items jsonb,pagos jsonb,fecha timestamptz,usuario text,notas text,estado text,anulada_at timestamptz,
@@ -174,6 +174,7 @@ INSERT INTO invoice_sequences (id,last_number) VALUES ('MN',148);
 INSERT INTO sales_transactions (id,numero_factura,estado) VALUES ('older','MN-000114','completada'),('cancelled','MN-000108','anulada');
 INSERT INTO sales_transactions (id,numero_factura,cliente_nombre,condicion_pago,tasa_cambio,items,pagos,fecha,estado,anulada_at,total_usd,total_bs,estado_cashea)
 VALUES ('original','MN-000148','Cliente de prueba','credito',947.40,'[{"producto_id":"a","cantidad":93},{"producto_id":"b","cantidad":12}]','[]',NOW(),'anulada',NOW(),219.76,208203.13,'sin_cashea');
+UPDATE sales_transactions SET plazo_credito_dias=7 WHERE id='original';
 INSERT INTO shoe_products VALUES ('a',93),('b',11);`);
     await client.query(MN_RECTIFICATION_SCHEMA);
     await client.query(MN_RECTIFICATION_FUNCTION);
@@ -204,6 +205,7 @@ INSERT INTO shoe_products VALUES ('a',93),('b',11);`);
       {numero_factura:'MN-000108',estado:'anulada'},{numero_factura:'MN-000114',estado:'completada'},
       {numero_factura:'MN-000115',estado:'completada'},{numero_factura:'MN-000148',estado:'anulada'},
     ]);
+    assert.equal((await client.query("SELECT plazo_credito_dias FROM sales_transactions WHERE numero_factura='MN-000115'")).rows[0].plazo_credito_dias,7);
     const issued = await client.query("INSERT INTO sales_transactions(id,numero_factura) VALUES($1,(SELECT invoice FROM nexoss_invoice_checkout('MN',$1,'issue-direct',NULL))) RETURNING numero_factura", [randomUUID()]);
     assert.equal(issued.rows[0].numero_factura,'MN-000116');
   } finally {

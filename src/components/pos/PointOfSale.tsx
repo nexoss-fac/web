@@ -1,3 +1,4 @@
+import { FITGURT_DELIVERY_COMPANY_ID } from '../../domain/commercialDeliveryDate';
 import { BANK_TRANSFER, buildSaleTransfer, emptySaleTransfer, salePaymentLabel, validateSaleTransfers } from '../../domain/saleBankTransfer';
 import { isPointOfSaleAccount, normalizePointOfSaleReference, validatePointOfSaleReferences } from '../../domain/pointOfSaleReference';
 import { expenseTransferBankOptions } from '../../domain/expenseTransfer';
@@ -224,6 +225,8 @@ export const PointOfSale: React.FC<{
   const [customerAddress, setCustomerAddress] = useState('');
   const [deliveryOrder, setDeliveryOrder] = useState('');
   const [paymentCondition, setPaymentCondition] = useState<'contado' | 'credito'>('contado');
+  const [creditDays, setCreditDays] = useState<7 | 15>(15);
+  const allowShortCredit = activeCompanyId === FITGURT_DELIVERY_COMPANY_ID;
   const [customerContactStatus, setCustomerContactStatus] = useState('');
   const [customerContacts, setCustomerContacts] = useState<Array<{ nombre: string; apellido?: string; documento?: string; telefono?: string; direccion?: string; correo?: string; trade_name?: string }>>([]);
 
@@ -584,6 +587,7 @@ export const PointOfSale: React.FC<{
   };
 
   const handleClearCart = () => {
+    setCreditDays(15);
     setBarcodeNotice('');
     setCart([]);
     setCustomerName('');
@@ -857,6 +861,7 @@ export const PointOfSale: React.FC<{
       cliente_direccion: customerAddress.trim() || undefined,
       orden_entrega: deliveryOrder.trim() || undefined,
       condicion_pago: saleCondition,
+      ...(allowShortCredit && paymentCondition === 'credito' && creditDays === 7 ? { plazo_credito_dias: 7 as const } : {}),
       items: saleItems,
       subtotal_usd: subtotalUsd,
       descuento_usd: discountUsd,
@@ -2002,6 +2007,13 @@ export const PointOfSale: React.FC<{
                     {paymentCondition === 'credito' && (
                       <div className="p-3 rounded-xl border border-amber-200 bg-amber-50 text-xs sm:text-sm text-amber-900">
                         <strong>Venta a crédito:</strong> no se registra cobro ni movimiento de caja al facturar. El importe queda pendiente de pago del cliente.
+                        {allowShortCredit && <label className="mt-2 flex flex-wrap items-center gap-2 font-semibold">
+                          Plazo desde la entrega
+                          <select aria-label="Plazo desde la entrega" value={creditDays} onChange={(event) => setCreditDays(event.target.value === '7' ? 7 : 15)} className="rounded border border-amber-300 bg-white px-2 py-1">
+                            <option value={15}>15 días</option>
+                            <option value={7}>7 días</option>
+                          </select>
+                        </label>}
                       </div>
                     )}
                     <div className={paymentCondition === 'credito' ? 'hidden' : ''}>

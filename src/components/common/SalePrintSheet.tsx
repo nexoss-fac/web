@@ -1,3 +1,4 @@
+import { creditTermLabel } from '../../domain/commercialDeliveryDate';
 import React from 'react';
 import type {Sale} from '../../types';
 import {invoicePageCss,type InvoicePrintSettings,type PaperKey} from '../../domain/invoicePrintLayout';
@@ -5,7 +6,7 @@ import {InvoiceDocument} from './InvoiceDocument';
 
 const cash=(n:number|undefined)=>Number(n||0).toLocaleString('es-VE',{minimumFractionDigits:2,maximumFractionDigits:2});
 export function SalePrintSheet({sale,settings,paper}:{sale:Sale;settings:InvoicePrintSettings;paper:PaperKey}){
- const condition=sale.condicion_pago==='credito'?'Crédito':'Contado';
+ const condition=sale.condicion_pago==='credito'?creditTermLabel(sale.plazo_credito_dias):'Contado';
  return <InvoiceDocument brand={settings.brand} preprinted={settings.layout.margins[paper].hideCompanyHeader===true}
   title="Comprobante de venta" number={sale.numero_factura||sale.id} status={sale.estado==='anulada'?'ANULADA':undefined}
   date={new Date(sale.fecha).toLocaleDateString('es-VE',{timeZone:'America/Caracas'})}

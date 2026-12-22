@@ -1,3 +1,4 @@
+import { creditTermLabel } from '../../domain/commercialDeliveryDate';
 import React from 'react';
 import { Sale } from '../../types';
 
@@ -73,7 +74,7 @@ export const MacizoPreprintedInvoice: React.FC<MacizoPreprintedInvoiceProps> = (
           </div>
           <div className="mt-1 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1">
             <div className="min-w-0"><strong>Nombre o razón social: </strong><span className="font-semibold">{[sale.cliente_nombre, sale.cliente_apellido].filter(Boolean).join(' ') || 'Consumidor Final'}</span></div>
-            <div><strong>Cond. de pago: </strong><span className="font-bold uppercase">{isCredit ? 'Crédito' : 'Contado'}</span></div>
+            <div><strong>Cond. de pago: </strong><span className="font-bold uppercase">{isCredit ? creditTermLabel(sale.plazo_credito_dias) : 'Contado'}</span></div>
             <div><strong>Dirección: </strong><span>{sale.cliente_direccion || '—'}</span></div>
             <div><strong>No. RIF: </strong><span className="font-semibold">{sale.cliente_rif || '—'}</span></div>
             <div><strong>Teléfono: </strong><span>{sale.cliente_telefono || '—'}</span></div>

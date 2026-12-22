@@ -1,5 +1,5 @@
 import { validatePointOfSaleReferences } from '../../src/domain/pointOfSaleReference.ts';
-import { FITGURT_DELIVERY_COMPANY_ID } from '../../src/domain/commercialDeliveryDate.ts';
+import { FITGURT_DELIVERY_COMPANY_ID, requestedFitgurtCreditTerm } from '../../src/domain/commercialDeliveryDate.ts';
 import { INVOICE_CHECKOUT_UUID } from '../sales/invoiceCheckout.ts';
 import { validateSaleTransfers } from '../../src/domain/saleBankTransfer.ts';
 import type { Express } from 'express';
@@ -155,6 +155,14 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
     const managedCheckout = deps.requireInvoiceCheckout === true;
     const tenant = tenantStorageContext.getStore();
     const invoicePrefix = tenant?.companyId === FITGURT_DELIVERY_COMPANY_ID ? 'MN' : 'MK';
+    const shortTerm = requestedFitgurtCreditTerm(tenant?.companyId, s.condicion_pago, s.plazo_credito_dias);
+    if (shortTerm === undefined) return res.status(400).json({ saved: false, error: 'El plazo elegido solo está disponible para facturas de Fitgurt a crédito.' });
+    if (shortTerm === 7) {
+      if (!sql || !managedCheckout || !deps.initInvoicePrintSchema) return res.status(503).json({ saved: false, error: 'No se pudo validar el plazo de la factura.' });
+      try { await deps.initInvoicePrintSchema(); }
+      catch { return res.status(503).json({ saved: false, error: 'No se pudo preparar el plazo de la factura.' }); }
+    }
+    if (shortTerm === null) delete s.plazo_credito_dias;
     const requestedNumber = String(s.numero_factura || '').trim();
     const alreadyIssued = async () => {
       const [row] = await sql`SELECT * FROM sales_transactions WHERE id = ${String(s.id)} LIMIT 1`;
@@ -270,6 +278,10 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
               ${s.estado_cashea || 'sin_cashea'}
             ) RETURNING numero_factura
           `];
+
+          if (shortTerm === 7) {
+            statements.push(sql`UPDATE sales_transactions SET plazo_credito_dias = ${shortTerm} WHERE id = ${s.id}`);
+          }
 
           // Mantiene el directorio operativo de clientes de esta empresa sincronizado
           // con las facturas emitidas, sin mezclar datos entre empresas.

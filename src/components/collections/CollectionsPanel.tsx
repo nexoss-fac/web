@@ -1,4 +1,4 @@
-import { caracasDeliveryDay, commercialDeliveryDates, FITGURT_DELIVERY_COMPANY_ID } from '../../domain/commercialDeliveryDate';
+import { caracasDeliveryDay, commercialCreditTermDays, commercialDeliveryDates, FITGURT_DELIVERY_COMPANY_ID } from '../../domain/commercialDeliveryDate';
 import React, { useCallback, useEffect, useState } from 'react';
 import { BellRing, CalendarClock, CheckCircle2, ClipboardList, RefreshCw, Store, Wallet } from 'lucide-react';
 import { PushNotificationSettings } from '../common/PushNotificationSettings';
@@ -8,7 +8,7 @@ import {formatVatBs,vatAmountCents} from './vatReceiptDraft';
 
 type Member = { userId: string; email: string; displayName: string; role: string };
 type Client = { document: string; name: string; phone: string; address: string; invoices: number; collectorUid: string };
-type SaleOption = { id: string; numero_factura: string; cliente_nombre: string; cliente_apellido: string; cliente_rif: string; total_usd: number; fecha: string };
+type SaleOption = { id: string; numero_factura: string; cliente_nombre: string; cliente_apellido: string; cliente_rif: string; total_usd: number; fecha: string; plazo_credito_dias?: 7 | null };
 type AssignedClient = { client_document: string; client_name: string; client_address?: string; collector_uid: string; };
 type Task = { hasDeliveryProof?: boolean; sale_id: string; invoice_number: string; client_name: string; client_document: string; client_address?: string; client_phone?: string; collector_uid?: string; payments?: Array<{id:string;amount_usd:number;amount_bs:number;exchange_rate:number;method:string;reference:string;paid_at:string}>; due_at: string; dispatched_at: string; visit_due_at: string; visit_completed_at: string | null; status: string; total: number; totalBs?: string | number | null; paid: number; retained?: number; retainedBs?: string | number | null; balance: number };
 async function proofPayload(file:File) {
@@ -40,7 +40,8 @@ export const CollectionsPanel: React.FC<{ companyId: string; role: string }> = (
   const [deliveryDate,setDeliveryDate]=useState('');
   const [deliveryFile,setDeliveryFile]=useState<File|null>(null);
   const allowRealDelivery=isAdmin && companyId===FITGURT_DELIVERY_COMPANY_ID;
-  const deliveryDates=deliveryDate?commercialDeliveryDates(deliveryDate):null;
+  const selectedCreditTerm = commercialCreditTermDays(companyId, sales.find(sale => sale.id === selectedSale)?.plazo_credito_dias);
+  const deliveryDates=deliveryDate?commercialDeliveryDates(deliveryDate, new Date(), selectedCreditTerm):null;
   const [amounts, setAmounts] = useState<Record<string, string>>({});
   const [amountsBs, setAmountsBs] = useState<Record<string, string>>({});
   const [rates, setRates] = useState<Record<string, string>>({});
@@ -201,7 +202,7 @@ export const CollectionsPanel: React.FC<{ companyId: string; role: string }> = (
 
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="mb-3 flex items-center gap-2"><Store className="h-5 w-5 text-indigo-600" /><h2 className="font-bold text-slate-900">Confirmar despacho a crédito</h2></div>
-          <p className="mb-3 text-sm text-slate-500">Al confirmar la entrega, NEXOSS inicia el plazo de 15 días y programa la revisión de anaqueles para 3 días después.</p>
+          <p className="mb-3 text-sm text-slate-500">Al confirmar la entrega, NEXOSS inicia el plazo de {selectedCreditTerm} días y programa la revisión de anaqueles para 3 días después.</p>
           <div className="flex flex-col gap-2 sm:flex-row">
             <select value={selectedSale} onChange={(event) => {setSelectedSale(event.target.value); setDeliveryDate(''); setDeliveryFile(null);}} className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm">
               <option value="">Seleccionar factura a crédito pendiente de despacho</option>
