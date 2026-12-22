@@ -2,7 +2,7 @@ import { BANK_TRANSFER, buildSaleTransfer, emptySaleTransfer, salePaymentLabel, 
 import { isPointOfSaleAccount, normalizePointOfSaleReference, validatePointOfSaleReferences } from '../../domain/pointOfSaleReference';
 import { expenseTransferBankOptions } from '../../domain/expenseTransfer';
 import { SaleBankTransferFields } from './SaleBankTransferFields';
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Search,
   ShoppingCart,
