@@ -1,3 +1,4 @@
+import { companyBdvVerificationAvailable, resolveCompanyPaymentProcesses, type CompanyPaymentProcesses } from '../../src/domain/companyPaymentProcesses.ts';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { FirebaseAuthenticatedRequest } from '../auth/firebaseAuth.ts';
@@ -14,6 +15,8 @@ export interface TenantStorageContext {
   collectorPermissions?: import('./tenantResolver.ts').CollectorPermissions;
   industryTemplate: ReturnType<typeof resolveIndustryTemplate>;
   healthSpecialty?: 'dentistry';
+  paymentProcesses?: CompanyPaymentProcesses;
+  bdvVerificationAvailable?: boolean;
   companySlug?: string;
   connectionString?: string;
   maxProducts?: number;
@@ -103,7 +106,7 @@ const ROLE_POLICY: Record<MembershipRole, RolePolicy> = {
       { methods: 'read', route: /^\/pos\/(?:state|version|catalog(?:\/[^/]+\/photo)?)$/ },
       { methods: ['GET','PUT'], route: /^\/pos\/vat-agent$/ },
       { methods: 'read', route: /^\/company\/identity$/ },
-      { methods: 'read', route: /^\/company\/invoice-layout$/ },
+      { methods: 'read', route: /^\/company\/(?:invoice-layout|payment-processes)$/ },
       { methods: 'read', route: /^\/sales$/ },
       { methods: 'read', route: /^\/contacts$/, when: isCustomerContact },
       { methods: ['POST'], route: /^\/sales$/ },
@@ -145,11 +148,21 @@ function checkTenantPermissions(
   modules: string[],
   industryTemplate: ReturnType<typeof resolveIndustryTemplate>,
   collectorPermissions?: import('./tenantResolver.ts').CollectorPermissions,
+  paymentProcesses?: CompanyPaymentProcesses,
+  bdvVerificationAvailable?: boolean,
 ): boolean {
   const method = req.method.toUpperCase();
   const route = normalizeApiRoute(req.originalUrl);
   const readOnly = method === 'GET' || method === 'HEAD';
 
+  // Disable new verification requests and do not expose global receiver
+  // configuration for a tenant whose process is unavailable. Historical verification
+  // logs remain readable according to the existing role policy.
+  if ((route === '/bdv/verificar' && !readOnly || route === '/bdv/status') &&
+      (bdvVerificationAvailable === false || !resolveCompanyPaymentProcesses(paymentProcesses).bdvVerification)) {
+    res.status(403).json({ aprobado: false, error: 'La verificación de Pago Móvil no está habilitada o conectada para esta empresa.' });
+    return false;
+  }
   const moduleName = MODULE_BY_ROUTE.find((entry) => entry.route.test(route))?.module ?? null;
   if (moduleName && !modules.includes(moduleName)) {
     res.status(403).json({ error: 'El módulo no está incluido en el plan de la empresa.' });
@@ -211,11 +224,14 @@ export function createCompanyAccessMiddleware(store: LocalPlatformStore): Reques
       const subscription = state.subscriptions.find((item) => item.companyId === companyId)!;
       const plan = state.plans.find((item) => item.id === subscription.planId)!;
       const industryTemplate = resolveIndustryTemplate(company.workspace?.industryTemplate, company.activity || '');
-      if (!checkTenantPermissions(req, res, membership.role, plan.modules, industryTemplate, membership.collectorPermissions)) return;
+      const paymentProcesses = resolveCompanyPaymentProcesses(company.workspace?.paymentProcesses);
+      const bdvVerificationAvailable = companyBdvVerificationAvailable(company.id, company.workspace?.paymentProcesses);
+      if (!checkTenantPermissions(req, res, membership.role, plan.modules, industryTemplate, membership.collectorPermissions, paymentProcesses, bdvVerificationAvailable)) return;
       const tenant = {
         platformUserId: user.id, companyId, uid: identity.uid, role: membership.role, ...(membership.collectorPermissions ? { collectorPermissions: membership.collectorPermissions } : {}),
         industryTemplate: resolveIndustryTemplate(company.workspace?.industryTemplate, company.activity || ''),
         ...(company.workspace?.healthSpecialty === 'dentistry' ? { healthSpecialty: 'dentistry' as const } : {}),
+        paymentProcesses, bdvVerificationAvailable,
         maxProducts: plan.limits.products,
       } satisfies TenantStorageContext;
       (req as TenantAuthenticatedRequest).tenant = tenant;
@@ -243,7 +259,7 @@ export function createPostgresCompanyAccessMiddleware(
         repository,
         secrets,
       });
-      if (!checkTenantPermissions(req, res, tenant.role, tenant.modules, tenant.industryTemplate, tenant.collectorPermissions)) return;
+      if (!checkTenantPermissions(req, res, tenant.role, tenant.modules, tenant.industryTemplate, tenant.collectorPermissions, tenant.paymentProcesses, tenant.bdvVerificationAvailable)) return;
       const context: TenantStorageContext = {
         platformUserId: tenant.platformUserId,
         companyId: tenant.companyId,
@@ -253,6 +269,8 @@ export function createPostgresCompanyAccessMiddleware(
         collectorPermissions: tenant.collectorPermissions,
         industryTemplate: tenant.industryTemplate,
         ...(tenant.healthSpecialty === 'dentistry' ? { healthSpecialty: 'dentistry' } : {}),
+        paymentProcesses: resolveCompanyPaymentProcesses(tenant.paymentProcesses),
+        bdvVerificationAvailable: tenant.bdvVerificationAvailable,
         connectionString: tenant.connectionString,
         maxProducts: tenant.maxProducts,
       };

@@ -1,3 +1,4 @@
+import { CompanyPaymentProcessSettings } from './CompanyPaymentProcessSettings';
 import { normalizeInternalNamespace, normalizeInternalUsername, validInternalPassword } from '../../domain/internalUser';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -438,6 +439,7 @@ export const CompanyAdminPanel: React.FC<{ companyId: string }> = ({ companyId }
             </div>
             <p className="mt-3 text-xs text-slate-500">El perfil define las categorías iniciales y el flujo operativo recomendado para esta rama.</p>
           </section>
+          <CompanyPaymentProcessSettings key={companyId} companyId={companyId} />
           <section className="rounded-2xl border border-indigo-100 bg-indigo-50/60 p-5 shadow-sm sm:p-6 lg:col-span-2">
             <h3 className="text-lg font-bold text-slate-900">Flujo operativo · {activeIndustry.label}</h3>
             <div className="mt-4 grid gap-5 md:grid-cols-2">
