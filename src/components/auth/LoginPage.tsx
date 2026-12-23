@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { AlertCircle, Building2, LoaderCircle, ShieldCheck } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { MakdLogo } from '../common/MakdLogo';
-import { createEmailAccount, signInWithEmail } from '../../lib/firebase';
+import { createEmailAccount, signInWithEmail, signInWithInternalUsername } from '../../lib/firebase';
 
 export const LoginPage: React.FC = () => {
   const { loginWithGoogleAction, isFirebaseConnected } = useStore();
@@ -10,6 +10,8 @@ export const LoginPage: React.FC = () => {
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [internalMode, setInternalMode] = useState(false);
+  const switchMode = () => { setInternalMode(value => !value); setEmail(''); setPassword(''); setErrorMessage(''); };
 
   const handleLogin = async () => {
     setErrorMessage('');
@@ -36,10 +38,11 @@ export const LoginPage: React.FC = () => {
       if (create) {
         await createEmailAccount(email, password);
         setErrorMessage('Cuenta creada. Firebase envió el enlace de verificación al emulador; verifícala y vuelve a entrar antes de registrar la empresa.');
-      } else await signInWithEmail(email, password);
+      } else if (internalMode) await signInWithInternalUsername(email, password);
+      else await signInWithEmail(email, password);
     } catch (error: any) {
       setErrorMessage(error?.code === 'auth/email-already-in-use' ? 'Ese correo ya tiene una cuenta. Inicia sesión.' : 'No se pudo completar la autenticación. Revisa el correo y la contraseña.');
-    } finally { setIsSigningIn(false); }
+    } finally { setIsSigningIn(false); setPassword(''); }
   };
 
   return (
@@ -95,9 +98,10 @@ export const LoginPage: React.FC = () => {
         </div>
 
         <div className="mt-5 space-y-2 border-t border-slate-800 pt-5">
-          <label className="block text-xs text-slate-400">Correo electrónico<input type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"/></label>
+          <button type="button" onClick={switchMode} disabled={isSigningIn} className="text-sm font-semibold text-emerald-400">{internalMode ? 'Usar correo electrónico' : 'Entrar con usuario interno'}</button>
+          <label className="block text-xs text-slate-400">{internalMode ? 'Usuario interno (ej. caja1@makdshop)' : 'Correo electrónico'}<input type={internalMode ? "text" : "email"} autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"/></label>
           <label className="block text-xs text-slate-400">Contraseña<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"/></label>
-          <div className="grid grid-cols-2 gap-2"><button type="button" onClick={() => void handleEmailAuth(false)} disabled={!isFirebaseConnected || isSigningIn || !email || !password} className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold hover:bg-slate-800 disabled:opacity-50">Entrar con correo</button><button type="button" onClick={() => void handleEmailAuth(true)} disabled={!isFirebaseConnected || isSigningIn || !email || password.length < 6} className="rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold hover:bg-indigo-500 disabled:opacity-50">Crear cuenta y verificar</button></div>
+          <div className="grid grid-cols-2 gap-2"><button type="button" onClick={() => void handleEmailAuth(false)} disabled={!isFirebaseConnected || isSigningIn || !email || !password} className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold hover:bg-slate-800 disabled:opacity-50">{internalMode ? 'Entrar a caja' : 'Entrar con correo'}</button>{!internalMode && <button type="button" onClick={() => void handleEmailAuth(true)} disabled={!isFirebaseConnected || isSigningIn || !email || password.length < 6} className="rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold hover:bg-indigo-500 disabled:opacity-50">Crear cuenta y verificar</button>}</div>
         </div>
 
         <div className="mt-6 flex items-start gap-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs leading-relaxed text-slate-400">

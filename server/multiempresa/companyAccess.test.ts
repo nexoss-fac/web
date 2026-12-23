@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createCompanyAccessMiddleware } from './companyAccess.ts';
+import { createCompanyAccessMiddleware, isRoleAllowed } from './companyAccess.ts';
 import type { LocalPlatformStore, MembershipRole, PlatformState } from './platformStore.ts';
 
 const COMPANY = '11111111-1111-4111-8111-111111111111';
@@ -237,4 +237,11 @@ test('evaluación dental no abre el expediente a caja ni a empresas no clínicas
  assert.equal(run('doctor','POST',route,{},'health').nextCalled,true);
  assert.equal(run('cashier','GET',route,{},'health').nextCalled,false);
  assert.equal(run('doctor','POST',route,{},'footwear').nextCalled,false);
+});
+
+test('caja interna conserva los permisos estrictos del rol de caja', () => {
+  assert.equal(isRoleAllowed('cashier',{method:'POST',route:'/sales',readOnly:false,contactType:''}),true);
+  for(const route of ['/company/internal-users','/company/internal-users/test/password','/company/members','/db','/accounting/journal','/health/patients/test/record']) {
+    assert.equal(isRoleAllowed('cashier',{method:'POST',route,readOnly:false,contactType:''}),false);
+  }
 });

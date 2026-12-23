@@ -1,3 +1,4 @@
+import { internalLoginAddress, isInternalUser, isReservedInternalAddress } from '../domain/internalUser';
 import { getApps, initializeApp, type FirebaseOptions } from 'firebase/app';
 import {
   connectAuthEmulator,
@@ -49,7 +50,19 @@ export async function signInWithEmail(email: string, password: string): Promise<
   return result.user;
 }
 
+export async function signInWithInternalUsername(username: string, password: string): Promise<User> {
+  const address = internalLoginAddress(username);
+  if (!address) throw new Error('Usuario interno inválido.');
+  const user = await signInWithEmail(address, password);
+  if (!isInternalUser(user)) {
+    await signOutFirebaseUser();
+    throw new Error('No es un usuario interno autorizado.');
+  }
+  return user;
+}
+
 export async function createEmailAccount(email: string, password: string): Promise<User> {
+  if (isReservedInternalAddress(email)) throw new Error('Solo la persona propietaria puede crear un usuario interno.');
   if (!auth) throw new Error('Falta configurar Firebase Authentication en el entorno local.');
   const result = await createUserWithEmailAndPassword(auth, email.trim(), password);
   await sendEmailVerification(result.user);

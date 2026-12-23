@@ -182,3 +182,52 @@ test('los cupos clínicos se guardan y auditan solo en la empresa Salud solicita
     assert.equal(pool.queries.some(q => q.text.includes("jsonb_build_object('clinicalExtraDoctorSeats'")), expected);
   }
 });
+
+test('provisión interna verifica primero propietario de la empresa, namespace y cupos', async () => {
+  let provisioned = 0;
+  for (const mode of ['denied','namespace','quota','duplicate','valid'] as const) {
+    const pool = mockPool((sql, values) => {
+      if (sql.includes('SELECT p.max_users, c.workspace')) {
+        assert.match(sql, /m\.company_id = \$2 AND m\.status = 'active' AND m\.role = 'owner'/);
+        assert.match(sql, /FOR UPDATE OF c/);
+        assert.deepEqual(values,['owner-a','company-a']);
+        return result(mode==='denied' ? [] : [{max_users:3,workspace:{},activity:'commerce',slug:'makd-shop-a',trade_name:mode==='namespace'?'Otro comercio':'MAKD Shop',legal_name:'MAKD Comercio'}]);
+      }
+      if (sql.includes('AS doctor_count')) return result([{count:mode==='quota'?'3':'1',doctor_count:'0'}]);
+      if (sql.includes('SELECT 1 FROM platform_users WHERE lower(email)')) return result(mode==='duplicate'?[{exists:1}]:[]);
+      if (sql.includes('INSERT INTO platform_users')) {
+        assert.match(String(values[1]), /^nx-internal-/); assert.equal(values[2],'caja1@makdshop.nexoss.invalid');
+        return result([{id:'new-cashier'}]);
+      }
+      if (sql.includes('INSERT INTO company_memberships')) {assert.match(sql, /'cashier','active'/);assert.deepEqual(values,['company-a','new-cashier']);}
+      return result();
+    });
+    const repo = new PostgresControlPlaneRepository(pool);
+    const out = await repo.createInternalCashier('company-a','owner-a','Caja1@makdshop.com',async ({uid,email,username}) => {
+      provisioned++;
+      assert.match(uid,/^nx-internal-/); assert.equal(email,'caja1@makdshop.nexoss.invalid'); assert.equal(username,'caja1@makdshop');
+    });
+    if (mode==='denied') assert.equal(out,null);
+    else if(mode==='valid') assert.ok(out && 'userId' in out);
+    else assert.ok(out && 'error' in out);
+  }
+  assert.equal(provisioned,1);
+});
+
+test('restablecimiento interno está limitado al dueño, empresa y cajero activo', async () => {
+  let resets=0;
+  for (const matches of [false,true]) {
+    const pool=mockPool((sql,values)=>{
+      if(sql.includes('SELECT target.auth_subject')) {
+        assert.match(sql,/owner\.company_id = \$2 AND owner\.role = 'owner'/);
+        assert.match(sql,/m\.user_id = \$3 AND m\.role = 'cashier' AND m\.status = 'active'/);
+        assert.match(sql,/target\.auth_subject LIKE 'nx-internal-%'/);
+        assert.deepEqual(values,['owner-a','company-a','cashier-a']);
+        return result(matches?[{auth_subject:'nx-internal-test'}]:[]);
+      }
+      return result();
+    });
+    assert.equal(await new PostgresControlPlaneRepository(pool).resetInternalCashierPassword('company-a','owner-a','cashier-a',async uid=>{assert.equal(uid,'nx-internal-test');resets++;}),matches);
+  }
+  assert.equal(resets,1);
+});

@@ -73,7 +73,9 @@ import { analyzeProductImage } from './server/productAi.ts';
 import { analyzeReceiptImage, analyzeCurrencyOperation } from './server/receiptAi.ts';
 import { scanFiscalDocument } from './server/fiscalDocumentAi.ts';
 import { compressFiscalPdfDataUrl } from './server/fiscalPdfCompression.ts';
-import { requireFirebaseAuth } from './server/auth/firebaseAuth.ts';
+import { getFirebaseAdminApp, requireFirebaseAuth, type FirebaseAuthenticatedRequest } from './server/auth/firebaseAuth.ts';
+import { getAuth as getFirebaseAdminAuth } from 'firebase-admin/auth';
+import { isReservedInternalAddress, validInternalPassword } from './src/domain/internalUser.ts';
 import { createMakdCloseJob } from './server/reports/makdCloseJob.ts';
 import { MAKD_CREDIT_COMPANY_ID } from './src/domain/makdCreditCompany.ts';
 import { LocalPlatformStore, acceptCompanyInvitation, createCompanyForVerifiedUser, createCompanyInvitation, findCompanyEmailMatches, getCompanyOnboardingMembership, hasActiveSubscription, isInvitationPending, normalizeInventoryCategories, isPlatformAdmin, type MembershipRole, type Plan, canInviteRoleForIndustry, isInvitableMembershipRole,
@@ -623,6 +625,16 @@ async function startServer() {
   }));
 
   app.use('/api', requireFirebaseAuth);
+  // Internal staff cannot use email verification, owner recovery, onboarding,
+  // invitations, SaaS administration, or the accounting-firm access API.
+  app.use('/api', (req, res, next) => {
+    const identity = (req as FirebaseAuthenticatedRequest).firebaseIdentity;
+    if (identity?.internalAccount && /^\/(?:platform|accounting-firm)(?:\/|$)/i.test(req.path)
+        && !(req.method === 'GET' && req.path === '/platform/companies')) {
+      return res.status(403).json({ error: 'Este usuario interno solo puede operar su caja asignada.' });
+    }
+    next();
+  });
   registerAccountingFirmRoutes(app);
 
   // Onboarding y administración central necesitan identidad Firebase, pero
@@ -1071,7 +1083,7 @@ async function startServer() {
     const identity = (req as any).firebaseIdentity;
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const role = req.body?.role;
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !isInvitableMembershipRole(role)) return res.status(400).json({ error: 'Correo o rol inválido.' });
+    if (isReservedInternalAddress(email) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !isInvitableMembershipRole(role)) return res.status(400).json({ error: 'Correo o rol inválido.' });
     if (usePostgresControlPlane()) {
       try {
         const invitation = await getPostgresControlPlane().createInvitation(
@@ -1470,7 +1482,7 @@ async function startServer() {
     if (usePostgresControlPlane()) {
       try {
         const result = await getPostgresControlPlane().listForIdentity({ uid: tenant.uid });
-        return res.json({ members: result.managedMembers.filter((member) => member.companyId === tenant.companyId) });
+        return res.json({ members: result.managedMembers.filter((member) => member.companyId === tenant.companyId), internalUsersEnabled: tenant.role === 'owner' && process.env.NEXOSS_INTERNAL_USERS_ENABLED === 'true' });
       } catch (error) {
         logger.error('No se pudo leer el equipo de empresa:', error);
         return res.status(503).json({ error: 'No se pudo cargar el equipo de la empresa.' });
@@ -1492,6 +1504,52 @@ async function startServer() {
       logger.error('No se pudo leer el equipo local:', error);
       return res.status(503).json({ error: 'No se pudo cargar el equipo de la empresa.' });
     }
+  });
+
+  app.post('/api/company/internal-users', requireTenantRole('owner'), async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!usePostgresControlPlane() || process.env.NEXOSS_INTERNAL_USERS_ENABLED !== 'true') return res.status(503).json({ error: 'Los usuarios internos aún no están habilitados.' });
+    const tenant = (req as TenantAuthenticatedRequest).tenant!;
+    const password = req.body?.password;
+    if (!validInternalPassword(password)) return res.status(400).json({ error: 'Usa una contraseña privada de 12 a 128 caracteres.' });
+    if (req.body?.role !== undefined && req.body.role !== 'cashier') return res.status(400).json({ error: 'Esta modalidad solo admite el rol Cajero.' });
+    try {
+      const firebase = getFirebaseAdminAuth(getFirebaseAdminApp());
+      const result = await getPostgresControlPlane().createInternalCashier(tenant.companyId, tenant.uid, req.body?.username, async ({ uid, email, username }) => {
+        await firebase.createUser({ uid, email, password, displayName: username, emailVerified: false, disabled: true });
+      });
+      if (!result) return res.status(403).json({ error: 'Solo la persona propietaria activa puede crear usuarios internos.' });
+      if ('error' in result) return res.status(409).json({ error: result.error });
+      try {
+        await firebase.updateUser(result.uid, { disabled: false });
+      } catch {
+        // Membership has committed; resetting the password can recover the
+        // disabled account. Never silently advertise it as ready to sign in.
+        return res.status(201).json({ success: true, username: result.username, activationPending: true });
+      }
+      return res.status(201).json({ success: true, username: result.username });
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      if (code === 'auth/email-already-exists') return res.status(409).json({ error: 'Ese identificador ya está reservado. Elige otro.' });
+      // Do not log raw upstream error objects (may contain credentials).
+      return res.status(503).json({ error: 'No se pudo completar la creación. Revisa el equipo antes de reintentar.' });
+    }
+  });
+
+  app.put('/api/company/internal-users/:userId/password', requireTenantRole('owner'), async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!usePostgresControlPlane() || process.env.NEXOSS_INTERNAL_USERS_ENABLED !== 'true') return res.status(503).json({ error: 'Los usuarios internos aún no están habilitados.' });
+    const tenant = (req as TenantAuthenticatedRequest).tenant!;
+    const password = req.body?.password;
+    if (!validInternalPassword(password)) return res.status(400).json({ error: 'Usa una contraseña privada de 12 a 128 caracteres.' });
+    try {
+      const firebase = getFirebaseAdminAuth(getFirebaseAdminApp());
+      const ok = await getPostgresControlPlane().resetInternalCashierPassword(tenant.companyId, tenant.uid, req.params.userId, async uid => {
+        await firebase.updateUser(uid, { password, disabled: false });
+        await firebase.revokeRefreshTokens(uid);
+      });
+      return ok ? res.json({ success: true }) : res.status(403).json({ error: 'Solo puedes restablecer un cajero interno activo de tu empresa.' });
+    } catch { return res.status(503).json({ error: 'No se pudo confirmar el restablecimiento de la contraseña.' }); }
   });
 
   app.put('/api/company/members/:userId/collector-permissions', adminOnly, async (req, res) => {
