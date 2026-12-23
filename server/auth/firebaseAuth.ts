@@ -3,12 +3,14 @@ import { applicationDefault, cert, getApps, initializeApp, type App } from 'fire
 import { getAuth } from 'firebase-admin/auth';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { logger } from '../logger.ts';
+import { INTERNAL_UID_PREFIX, isInternalUser, isReservedInternalAddress } from '../../src/domain/internalUser.ts';
 
 export interface FirebaseIdentity {
   uid: string;
   email?: string;
   emailVerified?: boolean;
   signInProvider?: string;
+  internalAccount?: boolean;
 }
 
 export interface VerifiedFirebaseToken extends FirebaseIdentity {
@@ -46,7 +48,7 @@ export function assertFirebaseAdminCredentialSource(
   throw new FirebaseAdminConfigurationError();
 }
 
-function getFirebaseAdminApp(): App {
+export function getFirebaseAdminApp(): App {
   if (adminApp) return adminApp;
 
   const projectId = process.env.FIREBASE_PROJECT_ID?.trim() || process.env.GOOGLE_CLOUD_PROJECT?.trim();
@@ -96,10 +98,18 @@ export function createFirebaseAuthMiddleware(verifyToken: FirebaseIdTokenVerifie
         return;
       }
 
+      const internal = isInternalUser(decoded);
+      // The reserved transport domain and UID are only accepted together, with
+      // password sign-in. A public sign-up or a fabricated email never grants access.
+      if ((decoded.uid.startsWith(INTERNAL_UID_PREFIX) || isReservedInternalAddress(decoded.email))
+          && (!internal || decoded.signInProvider !== 'password')) {
+        res.status(403).json({ error: 'Identidad interna inválida.' });
+        return;
+      }
       (req as FirebaseAuthenticatedRequest).firebaseIdentity = {
         uid: decoded.uid,
         ...(typeof decoded.email === 'string' ? { email: decoded.email } : {}),
-        ...(typeof decoded.emailVerified === 'boolean' ? { emailVerified: decoded.emailVerified } : {}),
+        ...(internal ? { emailVerified: false, internalAccount: true } : (typeof decoded.emailVerified === 'boolean' ? { emailVerified: decoded.emailVerified } : {})),
         ...(typeof decoded.signInProvider === 'string' ? { signInProvider: decoded.signInProvider } : {}),
       };
       next();

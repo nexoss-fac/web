@@ -1,5 +1,6 @@
 import { initialHealthSpecialty } from '../../src/domain/dentalCatalog.ts';
 import { randomUUID } from 'node:crypto';
+import { INTERNAL_UID_PREFIX, internalLoginAddress, internalUsernameFromAddress, isReservedInternalAddress, normalizeInternalNamespace, normalizeInternalUsername } from '../../src/domain/internalUser.ts';
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
 import {
   canInviteRoleForIndustry,
@@ -71,7 +72,7 @@ export interface CompanyListResult {
   }>;
   invitations: Array<{ id: string; companyId: string; companyName: string; role: MembershipRole; expiresAt: string }>;
   managedInvitations: Array<{ id: string; companyId: string; companyName: string; email: string; role: MembershipRole; expiresAt: string }>;
-  managedMembers: Array<{ companyId: string; userId: string; email: string; displayName: string; role: MembershipRole }>;
+  managedMembers: Array<{ companyId: string; userId: string; email: string; displayName: string; role: MembershipRole; internalUsername?: string }>;
   emailMatches: Array<{ id: string; legalName: string; tradeName: string; status: PlatformCompany['status'] }>;
 }
 
@@ -266,6 +267,7 @@ export class PostgresControlPlaneRepository implements TenantRepository {
            LEFT JOIN tenant_database_connections t ON t.company_id = c.id
            WHERE u.auth_provider = $1 AND u.auth_subject = $2
              AND c.id = $3 AND m.status = 'active'
+             AND (u.auth_subject NOT LIKE 'nx-internal-%' OR (m.role = 'cashier' AND u.status = 'active'))
            LIMIT 1`,
           [identity.provider, identity.subject, requestedCompanyId],
         );
@@ -338,6 +340,7 @@ export class PostgresControlPlaneRepository implements TenantRepository {
          LEFT JOIN company_subscriptions s ON s.company_id = c.id
          LEFT JOIN platform_plans p ON p.id = s.plan_id
          WHERE u.auth_provider = 'firebase' AND u.auth_subject = $1
+           AND (u.auth_subject NOT LIKE 'nx-internal-%' OR (m.role = 'cashier' AND u.status = 'active'))
            AND (c.status <> 'onboarding' OR m.role IN ('owner', 'admin'))
          ORDER BY c.created_at`,
         [identity.uid],
@@ -359,7 +362,7 @@ export class PostgresControlPlaneRepository implements TenantRepository {
         : { rows: [] };
       const managedMembers = companyIds.length
         ? await client.query(
-          `SELECT c.id AS company_id, u.id AS user_id, u.email, u.display_name, m.role, to_jsonb(m)->'permissions' AS collector_permissions
+          `SELECT c.id AS company_id, u.id AS user_id, u.email, u.auth_subject, u.display_name, m.role, to_jsonb(m)->'permissions' AS collector_permissions
            FROM platform_users actor
            JOIN company_memberships admin_membership ON admin_membership.user_id = actor.id
              AND admin_membership.status = 'active' AND admin_membership.role IN ('owner', 'admin')
@@ -423,6 +426,7 @@ export class PostgresControlPlaneRepository implements TenantRepository {
         managedMembers: managedMembers.rows.filter((row) => isRole(row.role)).map((row) => ({
           companyId: row.company_id, userId: row.user_id, email: row.email,
           displayName: row.display_name || '', role: row.role, collectorPermissions: row.collector_permissions || {},
+          ...(String(row.auth_subject || '').startsWith(INTERNAL_UID_PREFIX) ? { internalUsername: internalUsernameFromAddress(row.email) || undefined } : {}),
         })),
         emailMatches: emailMatches.rows.map((row) => ({
           id: row.id, legalName: row.legal_name, tradeName: row.trade_name || '', status: row.status,
@@ -655,7 +659,68 @@ export class PostgresControlPlaneRepository implements TenantRepository {
     });
   }
 
+  /** Owner decides the tenant and staff identity. Firebase handles passwords;
+   * PostgreSQL grants a single cashier membership after checking the seat limit. */
+  async createInternalCashier(companyId: string, actorUid: string, usernameInput: unknown,
+    provisionDisabled: (input: { uid: string; email: string; username: string }) => Promise<void>,
+  ): Promise<{ userId: string; uid: string; username: string } | { error: string } | null> {
+    const username = normalizeInternalUsername(usernameInput);
+    const email = internalLoginAddress(usernameInput);
+    if (!username || !email) return { error: 'Usuario interno inválido.' };
+    return this.transaction(async (client) => {
+      const access = await client.query(
+        `SELECT p.max_users, c.workspace, c.economic_activity AS activity, c.slug, c.trade_name, c.legal_name
+         FROM platform_users actor
+         JOIN company_memberships m ON m.user_id = actor.id AND m.company_id = $2 AND m.status = 'active' AND m.role = 'owner'
+         JOIN platform_companies c ON c.id = m.company_id AND c.status = 'active'
+         JOIN company_subscriptions s ON s.company_id = c.id AND s.status IN ('trialing','active') AND s.current_period_end > NOW()
+         JOIN platform_plans p ON p.id = s.plan_id AND p.active = TRUE
+         WHERE actor.auth_provider = 'firebase' AND actor.auth_subject = $1 AND actor.status = 'active'
+         FOR UPDATE OF c`, [actorUid, companyId]);
+      const owner = access.rows[0];
+      if (!owner) return null;
+      const namespace = username.split('@')[1];
+      const allowedNames = [owner.trade_name, owner.legal_name, owner.slug].filter(Boolean).map(normalizeInternalNamespace);
+      if (!allowedNames.includes(namespace)) return { error: 'El identificador debe corresponder a esta empresa.' };
+      const seats = await client.query<{ count: string; doctor_count: string }>(
+        `SELECT ((SELECT count(*) FROM company_memberships WHERE company_id = $1 AND status = 'active') +
+                 (SELECT count(*) FROM company_invitations WHERE company_id = $1 AND status = 'pending' AND expires_at > NOW()))::text AS count,
+                ((SELECT count(*) FROM company_memberships WHERE company_id = $1 AND status = 'active' AND role = 'doctor') +
+                 (SELECT count(*) FROM company_invitations WHERE company_id = $1 AND status = 'pending' AND expires_at > NOW() AND role = 'doctor'))::text AS doctor_count`, [companyId]);
+      if (!hasInvitationSeat(Number(seats.rows[0].count), Number(seats.rows[0].doctor_count), Number(owner.max_users), clinicalExtraDoctorSeats(owner.workspace, owner.activity), 'cashier')) return { error: 'No quedan cupos de usuario para esta empresa.' };
+      const existing = await client.query(`SELECT 1 FROM platform_users WHERE lower(email) = lower($1) LIMIT 1`, [email]);
+      if (existing.rows.length) return { error: 'Ese usuario interno ya existe, incluso si fue retirado.' };
+      const uid = INTERNAL_UID_PREFIX + randomUUID();
+      // Disabled until the database transaction commits. If an external call or
+      // commit fails, the unlinked identity cannot operate any company.
+      await provisionDisabled({ uid, email, username });
+      const userId = await this.ensureUser(client, { uid, email, displayName: username });
+      await client.query(`INSERT INTO company_memberships (company_id,user_id,role,status) VALUES ($1,$2,'cashier','active')`, [companyId,userId]);
+      await this.audit(client, actorUid, 'membership.internal_cashier_created', companyId, { userId, username });
+      return { userId, uid, username };
+    });
+  }
+
+  async resetInternalCashierPassword(companyId: string, actorUid: string, userId: string,
+    reset: (uid: string) => Promise<void>,
+  ): Promise<boolean> {
+    return this.transaction(async client => {
+      const selected = await client.query(
+        `SELECT target.auth_subject FROM platform_users actor
+         JOIN company_memberships owner ON owner.user_id = actor.id AND owner.company_id = $2 AND owner.role = 'owner' AND owner.status = 'active'
+         JOIN company_memberships m ON m.company_id = owner.company_id AND m.user_id = $3 AND m.role = 'cashier' AND m.status = 'active'
+         JOIN platform_users target ON target.id = m.user_id AND target.auth_provider = 'firebase' AND target.auth_subject LIKE 'nx-internal-%'
+         WHERE actor.auth_provider = 'firebase' AND actor.auth_subject = $1 AND actor.status = 'active' AND target.status = 'active'
+         FOR UPDATE OF m`, [actorUid, companyId, userId]);
+      if (!selected.rows[0]) return false;
+      await reset(selected.rows[0].auth_subject);
+      await this.audit(client, actorUid, 'membership.internal_password_reset', companyId, { userId });
+      return true;
+    });
+  }
+
   async createInvitation(companyId: string, email: string, role: Exclude<MembershipRole, 'owner'>, identity: { uid: string }): Promise<{ id: string; expiresAt: string } | { error: string } | null> {
+    if (isReservedInternalAddress(email)) return { error: 'Los usuarios internos no reciben invitaciones.' };
     return this.transaction(async (client) => {
       const authorized = await client.query(
         `SELECT u.id AS user_id, p.max_users, c.workspace, c.economic_activity AS activity
@@ -742,6 +807,7 @@ export class PostgresControlPlaneRepository implements TenantRepository {
          FROM platform_companies c
          WHERE c.id = m.company_id AND m.company_id = $1 AND m.user_id = $2 AND m.status = 'active' AND m.role <> 'owner'
            AND ($3 <> 'doctor' OR c.workspace->>'industryTemplate' = 'health')
+           AND NOT EXISTS (SELECT 1 FROM platform_users target WHERE target.id = m.user_id AND target.auth_subject LIKE 'nx-internal-%')
            AND EXISTS (
              SELECT 1 FROM platform_users actor
              JOIN company_memberships admin_membership ON admin_membership.user_id = actor.id
@@ -792,6 +858,8 @@ export class PostgresControlPlaneRepository implements TenantRepository {
                AND admin_membership.role IN ('owner', 'admin')
              WHERE actor.auth_provider = 'firebase' AND actor.auth_subject = $3
                AND actor.id <> m.user_id
+               AND (admin_membership.role = 'owner' OR NOT EXISTS (
+                 SELECT 1 FROM platform_users target WHERE target.id = m.user_id AND target.auth_subject LIKE 'nx-internal-%'))
            )
          RETURNING m.company_id`,
         [companyId, userId, actorUid],
@@ -881,7 +949,7 @@ export class PostgresControlPlaneRepository implements TenantRepository {
       const company = await client.query(`SELECT id FROM platform_companies WHERE id = $1 FOR UPDATE`, [companyId]);
       if (!company.rows[0]) return 'company_missing';
       const target = await client.query(
-        `SELECT id FROM platform_users WHERE auth_provider = 'firebase' AND lower(email) = $1 LIMIT 1 FOR UPDATE`,
+        `SELECT id FROM platform_users WHERE auth_provider = 'firebase' AND lower(email) = $1 AND auth_subject NOT LIKE 'nx-internal-%' LIMIT 1 FOR UPDATE`,
         [email],
       );
       if (!target.rows[0]) return 'target_missing';

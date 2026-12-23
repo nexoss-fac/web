@@ -93,3 +93,32 @@ test('acepta identidad verificada e ignora rol y empresa enviados por el navegad
     signInProvider: 'google.com',
   });
 });
+
+test('identidad interna verificada por Firebase no se convierte en correo verificado', async () => {
+  const result = await invoke(createFirebaseAuthMiddleware(async () => ({
+    uid: 'nx-internal-test-a', email: 'caja1@makdshop.nexoss.invalid', emailVerified: true,
+    signInProvider: 'password', role: 'owner', companyId: 'fake',
+  })), 'Bearer interno', { role: 'owner' });
+  assert.equal(result.nextCalled, true);
+  assert.equal(result.identity?.internalAccount, true);
+  assert.equal(result.identity?.emailVerified, false);
+  assert.equal((result.identity as any)?.role, undefined);
+});
+
+test('un registro público con dirección reservada no consigue identidad interna', async () => {
+  const result = await invoke(createFirebaseAuthMiddleware(async () => ({
+    uid: 'public-signup', email: 'caja1@makdshop.nexoss.invalid', emailVerified: false,
+    signInProvider: 'password', internalAccount: true,
+  })), 'Bearer no-autorizado');
+  assert.equal(result.status, 403);
+  assert.equal(result.nextCalled, false);
+});
+
+test('rechaza identidad interna con proveedor de autenticación no autorizado', async () => {
+  const result = await invoke(createFirebaseAuthMiddleware(async () => ({
+    uid: 'nx-internal-test-a', email: 'caja1@makdshop.nexoss.invalid', emailVerified: true,
+    signInProvider: 'google.com',
+  })), 'Bearer no-autorizado');
+  assert.equal(result.status, 403);
+  assert.equal(result.nextCalled, false);
+});

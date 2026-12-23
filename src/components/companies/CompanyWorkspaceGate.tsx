@@ -1,3 +1,4 @@
+import { internalUsernameFromAddress, isInternalUser } from '../../domain/internalUser';
 import { clearWorkspaceResume, readWorkspaceResume } from '../../domain/workspaceResume';
 import { STARTER_DENTAL_SERVICES } from '../../domain/dentalCatalog';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -103,6 +104,8 @@ export const CompanyWorkspaceGate: React.FC<Props> = ({ user, loading, onTenantS
   const [activeOwner, setActiveOwner] = useState<string | null>(null);
   const attemptedResume = useRef<string | null>(null);
   const uid = user?.uid || '';
+  const internalAccount = isInternalUser(user);
+  const identityReady = Boolean(user?.emailVerified || internalAccount);
 
 
 
@@ -147,7 +150,7 @@ export const CompanyWorkspaceGate: React.FC<Props> = ({ user, loading, onTenantS
       clearWorkspaceResume();
       return;
     }
-    if (!user.emailVerified) return;
+    if (!identityReady) return;
     setCompanies([]);
     setEmailMatches([]);
     setInvitations([]);
@@ -158,10 +161,10 @@ export const CompanyWorkspaceGate: React.FC<Props> = ({ user, loading, onTenantS
     const controller = new AbortController();
     void loadCompanies(controller.signal);
     return () => controller.abort();
-  }, [uid, user?.emailVerified, loading, loadCompanies]);
+  }, [uid, identityReady, loading, loadCompanies]);
 
   useEffect(() => {
-    if (!uid || companiesOwner !== uid || !user?.emailVerified) return;
+    if (!uid || companiesOwner !== uid || !identityReady) return;
     const validateSelectedCompany = (selectedId: string, restoring: boolean) => {
       const selected = companies.find((company) => company.id === selectedId);
       const subscription = selected?.subscription;
@@ -200,7 +203,7 @@ export const CompanyWorkspaceGate: React.FC<Props> = ({ user, loading, onTenantS
     };
     window.addEventListener('nexoss:company-selected', syncSelectedCompany);
     return () => window.removeEventListener('nexoss:company-selected', syncSelectedCompany);
-  }, [companies, companiesOwner, uid, user?.emailVerified, onTenantSelected]);
+  }, [companies, companiesOwner, uid, identityReady, onTenantSelected]);
 
 
 
@@ -280,7 +283,7 @@ export const CompanyWorkspaceGate: React.FC<Props> = ({ user, loading, onTenantS
 
   if (!user) return <LoginPage />;
 
-  if (!user.emailVerified) return <main className="min-h-screen grid place-items-center bg-slate-950 px-4 text-slate-100"><section className="max-w-lg rounded-2xl border border-slate-800 bg-slate-900 p-7"><h1 className="text-xl font-bold">Verifica tu correo</h1><p className="mt-3 text-sm text-slate-300">Firebase todavía no marca {user.email} como verificado. La identidad debe estar verificada antes de registrar empresas o aceptar invitaciones.</p><p className="mt-2 text-xs text-slate-400">En el emulador local, abre Firebase Emulator UI → Authentication → Users y utiliza el enlace de verificación generado.</p><div className="mt-5 grid gap-2 sm:grid-cols-2"><button onClick={() => void resendVerificationEmail().then(()=>setError('Enlace solicitado. Revisa Firebase Emulator UI.')).catch(()=>setError('No se pudo solicitar el enlace.'))} className="rounded-lg border border-slate-700 px-3 py-2 text-sm">Solicitar enlace</button><button onClick={() => void refreshCurrentFirebaseUser().then(()=>window.location.reload()).catch(()=>setError('No se pudo actualizar la sesión.'))} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-bold">Ya verifiqué · actualizar</button></div>{error && <p role="alert" className="mt-3 text-sm text-rose-300">{error}</p>}<button onClick={() => void onLogout()} className="mt-4 text-xs text-slate-400">Cerrar sesión</button></section></main>;
+  if (!identityReady) return <main className="min-h-screen grid place-items-center bg-slate-950 px-4 text-slate-100"><section className="max-w-lg rounded-2xl border border-slate-800 bg-slate-900 p-7"><h1 className="text-xl font-bold">Verifica tu correo</h1><p className="mt-3 text-sm text-slate-300">Firebase todavía no marca {user.email} como verificado. La identidad debe estar verificada antes de registrar empresas o aceptar invitaciones.</p><p className="mt-2 text-xs text-slate-400">En el emulador local, abre Firebase Emulator UI → Authentication → Users y utiliza el enlace de verificación generado.</p><div className="mt-5 grid gap-2 sm:grid-cols-2"><button onClick={() => void resendVerificationEmail().then(()=>setError('Enlace solicitado. Revisa Firebase Emulator UI.')).catch(()=>setError('No se pudo solicitar el enlace.'))} className="rounded-lg border border-slate-700 px-3 py-2 text-sm">Solicitar enlace</button><button onClick={() => void refreshCurrentFirebaseUser().then(()=>window.location.reload()).catch(()=>setError('No se pudo actualizar la sesión.'))} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-bold">Ya verifiqué · actualizar</button></div>{error && <p role="alert" className="mt-3 text-sm text-rose-300">{error}</p>}<button onClick={() => void onLogout()} className="mt-4 text-xs text-slate-400">Cerrar sesión</button></section></main>;
 
   if (companiesOwner !== uid && !error) return <div role="status" className="min-h-screen grid place-items-center bg-slate-950 text-slate-300">Verificando acceso a tu empresa…</div>;
 
@@ -541,7 +544,7 @@ onTenantSelected(company.id, company.role);
 
         <header className="mb-6 flex items-center justify-between gap-4">
 
-          <div><div className="text-sm font-black uppercase tracking-widest text-emerald-400">NEXOSS</div><p className="mt-1 text-xs text-slate-400">Espacio empresarial privado · {user.email}</p></div>
+          <div><div className="text-sm font-black uppercase tracking-widest text-emerald-400">NEXOSS</div><p className="mt-1 text-xs text-slate-400">Espacio empresarial privado · {internalAccount ? internalUsernameFromAddress(user.email) : user.email}</p></div>
 
           <button onClick={() => void onLogout()} className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"><LogOut size={16} /> Salir</button>
 
@@ -555,7 +558,7 @@ onTenantSelected(company.id, company.role);
 
         {mode === 'list' && <>
 
-          <h1 className="text-2xl font-bold">Tus empresas</h1><p className="mt-2 text-sm text-slate-400">Cada espacio tiene miembros, plan y datos independientes.</p>
+          <h1 className="text-2xl font-bold">Tus empresas</h1><p className="mt-2 text-sm text-slate-400">Cada espacio tiene miembros, plan y datos independientes.</p>{internalAccount && !companies.length && <p className="mt-4 text-sm text-amber-300">No tienes una caja activa. Solicita acceso a la persona propietaria.</p>}
 
           <div className="mt-5 grid gap-3">{companies.map((company) => <button key={company.id} onClick={() => void selectCompany(company)} className="flex items-center justify-between gap-4 rounded-xl border border-slate-700 p-4 text-left hover:border-emerald-500"><span><strong className="block">{company.tradeName || company.legalName}</strong><small className="text-slate-400">{company.role} · {company.status === 'onboarding' ? 'Configuración pendiente' : `${company.subscription?.plan || 'Plan'} · vence ${company.subscription?.currentPeriodEnd ? new Date(company.subscription.currentPeriodEnd).toLocaleDateString() : '—'}`}</small></span><span className="text-emerald-400">{company.status === 'onboarding' ? 'Continuar →' : 'Entrar →'}</span></button>)}</div>
           {emailMatches.length > 0 && <section className="mt-5 rounded-xl border border-amber-500/40 bg-amber-500/5 p-4"><h2 className="font-semibold text-amber-100">Empresas registradas con tu correo verificado</h2><p className="mt-1 text-xs text-slate-300">Estas empresas tienen registrado tu correo verificado, pero están vinculadas a otra identidad de Firebase. Puedes recuperar la propiedad sin crear otra empresa ni borrar sus datos.</p><div className="mt-3 grid gap-2">{emailMatches.map((company) => <div key={company.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-700 bg-slate-950 p-3"><span><strong className="block text-sm text-white">{company.tradeName || company.legalName}</strong><span className="text-xs text-slate-400">{company.status === 'onboarding' ? 'Configuración pendiente' : 'Empresa registrada'}</span></span><button type="button" disabled={busy} onClick={() => void recoverCompanyAccess(company)} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Recuperar acceso</button></div>)}</div></section>}
@@ -565,7 +568,7 @@ onTenantSelected(company.id, company.role);
 
           {managedInvitations.length > 0 && <section className="mt-5 rounded-xl border border-slate-700 p-4"><h2 className="font-semibold">Invitaciones pendientes de tus empresas</h2><div className="mt-3 grid gap-2">{managedInvitations.map((invitation) => <div key={invitation.id} className="flex items-center justify-between gap-3 rounded-lg bg-slate-950 p-3"><span className="text-sm">{invitation.companyName} · {invitation.email}<small className="block text-slate-400">{invitation.role} · vence {new Date(invitation.expiresAt).toLocaleDateString()}</small></span><button disabled={busy} onClick={() => void revokeInvitation(invitation)} className="rounded-lg border border-rose-500/50 px-3 py-2 text-sm text-rose-200 disabled:opacity-50">Revocar</button></div>)}</div></section>}
 
-          <button onClick={() => setMode('register')} className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 font-bold hover:bg-emerald-500"><Plus size={18}/> Crear cuenta empresarial</button>
+          {!internalAccount && <button onClick={() => setMode('register')} className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 font-bold hover:bg-emerald-500"><Plus size={18}/> Crear cuenta empresarial</button>}
 
           {platformAdmin && <button onClick={() => void loadAdmin()} className="mt-3 w-full rounded-xl border border-slate-700 px-4 py-3 text-sm hover:bg-slate-800">Administración central SaaS</button>}
 
@@ -573,7 +576,7 @@ onTenantSelected(company.id, company.role);
 
 
 
-        {mode === 'register' && <form onSubmit={registerCompany} className="space-y-4">
+        {!internalAccount && mode === 'register' && <form onSubmit={registerCompany} className="space-y-4">
 
           <button type="button" onClick={() => setMode('list')} className="text-sm text-slate-400">← Volver a empresas</button><h1 className="text-2xl font-bold">Crear cuenta empresarial</h1>
 

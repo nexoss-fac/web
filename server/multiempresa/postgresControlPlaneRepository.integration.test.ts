@@ -58,6 +58,41 @@ test('PostgreSQL rejects cross-company reads, onboarding writes, invites and rev
     assert.equal(await repository.createInvitation(companyB.id, 'attacker@example.invalid', 'cashier', { uid: 'integration-user-a' }), null);
     assert.equal(await repository.revokeInvitation(companyA.id, ownInvite!.id, 'integration-user-b'), false);
     assert.equal(await repository.revokeInvitation(companyB.id, ownInvite!.id, 'integration-user-a'), false);
+
+    // Fixtures only: an active company accepts owner-created staff without email.
+    await scopedPool.query(`UPDATE platform_companies SET status = 'active' WHERE id = ANY($1::uuid[])`, [[companyA.id,companyB.id]]);
+    const fakeFirebase = new Map<string, string>();
+    const provision = async (input: { uid: string; email: string; username: string }) => {
+      assert.equal(fakeFirebase.has(input.uid),false); fakeFirebase.set(input.uid,input.email);
+    };
+    assert.equal(await repository.createInternalCashier(companyB.id,'integration-user-a','caja1@empresaintegracionb',provision),null);
+    const mismatched = await repository.createInternalCashier(companyA.id,'integration-user-a','caja1@empresaintegracionb',provision);
+    assert.ok(mismatched && 'error' in mismatched);
+    const staff=await repository.createInternalCashier(companyA.id,'integration-user-a','caja1@empresaintegraciona.com',provision);
+    assert.ok(staff && 'userId' in staff);
+    if(!staff || !('userId' in staff)) throw new Error('fixture staff failed');
+    assert.equal(fakeFirebase.size,1);
+    assert.equal(fakeFirebase.get(staff.uid),'caja1@empresaintegraciona.nexoss.invalid');
+    assert.equal((await repository.findMembership({provider:'firebase',subject:staff.uid},companyA.id))?.role,'cashier');
+    assert.equal(await repository.findMembership({provider:'firebase',subject:staff.uid},companyB.id),null);
+    const list=await repository.listForIdentity({uid:staff.uid,email:fakeFirebase.get(staff.uid),emailVerified:false});
+    assert.deepEqual(list.companies.map(c=>c.id),[companyA.id]);
+    assert.equal(list.managedInvitations.length,0);
+    assert.equal((await repository.listForIdentity({uid:'integration-user-a'})).managedMembers.find(m=>m.userId===staff.userId)?.internalUsername,staff.username);
+    const quota=await repository.createInternalCashier(companyA.id,'integration-user-a','caja2@empresaintegraciona',provision);
+    assert.ok(quota && 'error' in quota); // owner's seat, pending invite, internal cashier
+    assert.equal(fakeFirebase.size,1);
+    assert.equal(await repository.updateMembershipRole(companyA.id,staff.userId,'admin','integration-user-a'),false);
+    let resetCount=0;
+    const reset=async(uid:string)=>{assert.equal(uid,staff.uid);resetCount++;};
+    assert.equal(await repository.resetInternalCashierPassword(companyA.id,'integration-user-b',staff.userId,reset),false);
+    assert.equal(await repository.resetInternalCashierPassword(companyB.id,'integration-user-b',staff.userId,reset),false);
+    assert.equal(await repository.resetInternalCashierPassword(companyA.id,'integration-user-a',staff.userId,reset),true);
+    assert.equal(resetCount,1);
+    assert.equal(await repository.revokeMembership(companyA.id,staff.userId,'integration-user-a'),true);
+    assert.equal(await repository.findMembership({provider:'firebase',subject:staff.uid},companyA.id),null);
+    assert.equal(await repository.resetInternalCashierPassword(companyA.id,'integration-user-a',staff.userId,reset),false);
+
   } finally {
     if (repository) await repository.close();
     else if (scopedPool) await scopedPool.end();

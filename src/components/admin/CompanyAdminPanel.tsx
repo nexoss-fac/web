@@ -1,3 +1,4 @@
+import { normalizeInternalNamespace, normalizeInternalUsername, validInternalPassword } from '../../domain/internalUser';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity, Briefcase, BriefcaseMedical, Building2, Calculator, Check, ClipboardList,
@@ -16,7 +17,7 @@ type CompanyProfile = {
   mainBranchName: string; mainBranchAddress: string;
 };
 type CollectorPermissions = { collectionsPayments: boolean; visitSchedule: boolean; visitExecute: boolean; shelfReview: boolean; shelfPhotos: boolean; shelfArrange: boolean };
-type TeamMember = { companyId: string; userId: string; email: string; displayName: string; role: string; collectorPermissions?: Partial<CollectorPermissions> };
+type TeamMember = { companyId: string; userId: string; email: string; displayName: string; role: string; internalUsername?: string; collectorPermissions?: Partial<CollectorPermissions> };
 type Invitation = { id: string; companyId: string; email: string; role: string; expiresAt: string };
 type Category = { id: string; name: string; kind: 'product' | 'service'; legacy?: boolean };
 
@@ -99,6 +100,14 @@ export const CompanyAdminPanel: React.FC<{ companyId: string }> = ({ companyId }
   const [categories, setCategories] = useState<Category[]>([]);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState('cashier');
+  const [internalUsersEnabled, setInternalUsersEnabled] = useState(false);
+  const [internalName, setInternalName] = useState('');
+  const [internalPassword, setInternalPassword] = useState('');
+  const [resetMember, setResetMember] = useState<TeamMember | null>(null);
+  const internalNamespace = normalizeInternalNamespace(profile.tradeName || profile.legalName);
+  const fullInternalName = normalizeInternalUsername(internalName.includes('@') ? internalName : internalName + '@' + internalNamespace);
+  useEffect(() => { setInternalName(''); setInternalPassword(''); setResetMember(null); setInternalUsersEnabled(false); }, [companyId]);
+  useEffect(() => { if (tab !== 'team') { setInternalPassword(''); setResetMember(null); } }, [tab]);
   const [categoryKind, setCategoryKind] = useState<'product' | 'service'>('product');
   const [categoryName, setCategoryName] = useState('');
   const [editingCategoryId, setEditingCategoryId] = useState('');
@@ -120,7 +129,7 @@ export const CompanyAdminPanel: React.FC<{ companyId: string }> = ({ companyId }
     try {
       const [companyData, memberData, categoryData, platformData] = await Promise.all([
         apiRequest<{ company: CompanyProfile }>(`/api/company/profile`),
-        apiRequest<{ members: TeamMember[] }>('/api/company/members'),
+        apiRequest<{ members: TeamMember[]; internalUsersEnabled?: boolean }>('/api/company/members'),
         apiRequest<{ categories: Category[] }>('/api/company/categories'),
         apiRequest<{ managedInvitations: Invitation[] }>('/api/platform/companies'),
       ]);
@@ -129,6 +138,7 @@ export const CompanyAdminPanel: React.FC<{ companyId: string }> = ({ companyId }
       setProfile({ ...emptyProfile, ...company, industryTemplate: industry });
       localStorage.setItem('nexoss_active_company_industry', industry);
       setMembers(memberData.members.filter((item) => item.companyId === companyId));
+      setInternalUsersEnabled(memberData.internalUsersEnabled === true);
       setCategories(categoryData.categories);
       setInvitations(platformData.managedInvitations.filter((item) => item.companyId === companyId));
     } catch (loadError) {
@@ -200,6 +210,28 @@ export const CompanyAdminPanel: React.FC<{ companyId: string }> = ({ companyId }
     }
   };
 
+  const saveInternalUser = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!internalUsersEnabled || !validInternalPassword(internalPassword) || (!resetMember && !fullInternalName)) return;
+    setBusy(true); setError(''); setNotice('');
+    try {
+      if (resetMember) {
+        await apiRequest(`/api/company/internal-users/${encodeURIComponent(resetMember.userId)}/password`, {
+          method: 'PUT', headers: { 'X-Company-Id': companyId }, body: JSON.stringify({ password: internalPassword }),
+        });
+        setNotice(`Contraseña restablecida para ${resetMember.internalUsername}. La sesión anterior fue revocada.`);
+      } else {
+        const result = await apiRequest<{ username: string; activationPending?: boolean }>('/api/company/internal-users', {
+          method: 'POST', headers: { 'X-Company-Id': companyId }, body: JSON.stringify({ username: fullInternalName, password: internalPassword }),
+        });
+        setNotice(result.activationPending ? `Usuario ${result.username} registrado. Restablece la contraseña para completar la activación.` : `Usuario interno ${result.username} creado. Puede iniciar sesión con su contraseña.`);
+        await loadPanel();
+      }
+      setInternalName(''); setResetMember(null);
+    } catch (e) { setError(e instanceof Error ? e.message : 'No se pudo completar el acceso interno.'); }
+    finally { setInternalPassword(''); setBusy(false); }
+  };
+
   const changeMemberRole = async (member: TeamMember, role: string) => {
     setBusy(true);
     setError('');
@@ -225,11 +257,11 @@ export const CompanyAdminPanel: React.FC<{ companyId: string }> = ({ companyId }
   };
 
   const removeMember = async (member: TeamMember) => {
-    if (!window.confirm(`¿Retirar a ${member.email} del equipo de esta empresa?`)) return;
+    if (!window.confirm(`¿Retirar el acceso de ${member.internalUsername || member.email} a esta empresa?`)) return;
     setBusy(true);
     setError('');
     try {
-      await apiRequest(`/api/company/members/${member.userId}`, { method: 'DELETE' });
+      await apiRequest(`/api/company/members/${member.userId}`, { method: 'DELETE', headers: { 'X-Company-Id': companyId } });
       await loadPanel();
       setNotice('Miembro retirado de la empresa.');
     } catch (memberError) {
@@ -432,16 +464,31 @@ export const CompanyAdminPanel: React.FC<{ companyId: string }> = ({ companyId }
             <button disabled={busy} className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-indigo-700 disabled:opacity-50"><Plus className="h-4 w-4" /> Invitar</button>
           </form>
 
+          {internalUsersEnabled && <form onSubmit={saveInternalUser} className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div><h3 className="font-bold text-slate-900">{resetMember ? 'Restablecer contraseña del cajero' : 'Crear usuario interno de caja'}</h3>
+              <p className="text-xs text-slate-500">Acceso solo a caja de esta empresa; no requiere correo real ni invitación.</p></div>
+            {resetMember ? <p className="font-semibold text-slate-800">{resetMember.internalUsername}</p> : <label className="space-y-1 text-xs font-semibold text-slate-600">Identificador
+              <input type="text" required value={internalName} onChange={e => setInternalName(e.target.value)} placeholder={`caja1@${internalNamespace || 'empresa'}`} autoComplete="off" maxLength={90} className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900"/>
+              {fullInternalName && <span className="block text-slate-500">Usuario: {fullInternalName} · Cajero</span>}</label>}
+            <label className="space-y-1 text-xs font-semibold text-slate-600">{resetMember ? 'Nueva contraseña' : 'Contraseña privada (mín. 12 caracteres)'}
+              <input type="password" autoComplete="new-password" required minLength={12} maxLength={128} value={internalPassword} onChange={e => setInternalPassword(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900"/></label>
+            <div className="flex flex-wrap gap-2"><button disabled={busy || !validInternalPassword(internalPassword) || (!resetMember && !fullInternalName)} className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"><Plus size={16}/>{resetMember ? 'Restablecer contraseña' : 'Crear cajero'}</button>
+              {resetMember && <button type="button" onClick={() => { setResetMember(null); setInternalPassword(''); }} className="px-3 text-sm text-slate-600">Cancelar</button>}</div>
+          </form>}
           <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
             <div className="border-b border-slate-200 px-5 py-4"><h3 className="font-bold text-slate-900">Miembros activos</h3><p className="text-xs text-slate-500">Asigna un rol predefinido o retira el acceso a la empresa.</p></div>
             <div className="divide-y divide-slate-100">
               {members.map((member) => (
                 <div key={member.userId} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-900">{member.displayName || member.email}</p><p className="truncate text-xs text-slate-500">{member.email}</p></div>
+                  <div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-900">{member.displayName || member.email}</p><p className="truncate text-xs text-slate-500">{member.internalUsername ? `${member.internalUsername} · Usuario interno` : member.email}</p></div>
                   <div className="flex items-center gap-2">
                     {member.role === 'owner'
                       ? <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800"><ShieldCheck className="h-4 w-4" /> Propietario</span>
-                      : <>
+                      : member.internalUsername ? <>
+                        <span className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-semibold">Cajero</span>
+                        {internalUsersEnabled && <><button type="button" disabled={busy} onClick={() => { setResetMember(member); setInternalPassword(''); }} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold">Restablecer clave</button>
+                         <button type="button" disabled={busy} onClick={() => void removeMember(member)} aria-label={`Bloquear ${member.internalUsername}`} className="rounded-lg border border-rose-200 p-2 text-rose-600"><Trash2 className="h-4 w-4"/></button></>}
+                      </> : <>
                         <select aria-label={`Rol de ${member.email}`} disabled={busy} value={member.role} onChange={(event) => void changeMemberRole(member, event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800">
                           {availableRoleOptions.map((role) => <option key={role.value} value={role.value}>{role.label}</option>)}
                         </select>

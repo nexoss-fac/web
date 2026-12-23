@@ -1,3 +1,4 @@
+import { isInternalUser } from './domain/internalUser';
 import {allowsLexxWorkspace} from './domain/lexxWorkspace';
 import { FITGURT_DELIVERY_COMPANY_ID } from './domain/commercialDeliveryDate';
 import { hasOrderPickers, isOrderManufacturing } from './domain/orderProducts';
@@ -177,7 +178,7 @@ function AppContent() {
   const setActiveTab = (tab: NavigationTab) => {
     const allowed = workspaceStartTab(companyIndustry, companyRole, selectedCompanyName, userRole, tab);
     setActiveTabState(tab);
-    if (currentUser?.emailVerified && localStorage.getItem('nexoss_active_company_id') === activeCompanyId) {
+    if ((currentUser?.emailVerified || isInternalUser(currentUser)) && localStorage.getItem('nexoss_active_company_id') === activeCompanyId) {
       rememberWorkspace(uid, activeCompanyId, allowed);
     }
   };

@@ -237,7 +237,7 @@ export function platformAdminUids(): Set<string> {
 }
 
 export function isPlatformAdmin(identity: { uid?: string; email?: string; emailVerified?: boolean } | null | undefined): boolean {
-  if (!identity?.uid) return false;
+  if (!identity?.uid || identity.uid.startsWith('nx-internal-')) return false;
 
   // When an email allowlist is configured, it takes precedence over legacy UID
   // entries so a former platform administrator cannot retain access by UID alone.
