@@ -1,3 +1,4 @@
+import { NEW_COMPANY_PAYMENT_PROCESSES, type CompanyPaymentProcesses } from '../../domain/companyPaymentProcesses';
 import { internalUsernameFromAddress, isInternalUser } from '../../domain/internalUser';
 import { clearWorkspaceResume, readWorkspaceResume } from '../../domain/workspaceResume';
 import { STARTER_DENTAL_SERVICES } from '../../domain/dentalCatalog';
@@ -89,6 +90,7 @@ export const CompanyWorkspaceGate: React.FC<Props> = ({ user, loading, onTenantS
 
   const [step, setStep] = useState(2);
 
+  const [paymentProcesses, setPaymentProcesses] = useState<CompanyPaymentProcesses>({ ...NEW_COMPANY_PAYMENT_PROCESSES });
   const [form, setForm] = useState<Record<string, string>>({ legalName: '', tradeName: '', taxId: '', activity: '', industryTemplate: '', healthSpecialty: '', address: '', phone: '', email: '' });
 
   const [fiscal, setFiscal] = useState<Record<string, string>>({ countryCode: 'VE', currency: 'USD', taxRegime: '', taxRate: '', invoicePrefix: '' });
@@ -363,7 +365,7 @@ onTenantSelected(company.id, company.role);
     try {
 
       const industryTemplate = resolveIndustryTemplate(form.industryTemplate, form.activity || '');
-      const response = await fetch('/api/platform/companies', { method: 'POST', headers, body: JSON.stringify({ ...form, industryTemplate, healthSpecialty: industryTemplate === 'health' ? form.healthSpecialty : '', email: form.email || user.email || '' }) });
+      const response = await fetch('/api/platform/companies', { method: 'POST', headers, body: JSON.stringify({ ...form, industryTemplate, paymentProcesses, healthSpecialty: industryTemplate === 'health' ? form.healthSpecialty : '', email: form.email || user.email || '' }) });
       const data = await response.json();
       if (!response.ok) {
         if (response.status === 409) {
@@ -607,6 +609,13 @@ onTenantSelected(company.id, company.role);
             </div>}
           </div>
 
+          <fieldset className="rounded-lg border border-slate-700 bg-slate-900 p-3">
+            <legend className="px-1 text-xs font-semibold text-slate-300">Procesos de cobro del punto de venta</legend>
+            {([{ key: 'cashea', label: 'Cashea' }, { key: 'bdvVerification', label: 'Solicitar verificación de Pago Móvil BDV' }, { key: 'binancePayRequested', label: 'Solicitar Binance Pay (pendiente de integración)' }] as const).map(option => (
+              <label key={option.key} className="mb-2 flex gap-2 text-sm text-slate-200"><input type="checkbox" checked={paymentProcesses[option.key]} onChange={event => setPaymentProcesses(current => ({ ...current, [option.key]: event.target.checked }))} /> {option.label}</label>
+            ))}
+            <p className="text-xs text-slate-400">Seleccionar no conecta una cuenta bancaria ni Binance; las verificaciones en línea requieren configuración de esta empresa. Podrás cambiarlo como propietaria en Administración.</p>
+          </fieldset>
           <button disabled={busy} className="w-full rounded-xl bg-emerald-600 px-4 py-3 font-bold disabled:opacity-50">Registrar empresa y configurar →</button>
 
         </form>}

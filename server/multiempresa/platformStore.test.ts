@@ -113,6 +113,8 @@ test('acepta membresía válida y aplica el rol del servidor, nunca el rol del n
       uid: 'uid-owner',
       role: 'owner',
       industryTemplate: 'other',
+      paymentProcesses: { cashea: false, bdvVerification: false, binancePayRequested: false },
+      bdvVerificationAvailable: false,
       maxProducts: 500,
     });
     store.update((state) => { state.memberships[0].role = 'cashier'; });
@@ -183,8 +185,8 @@ test('conserva Odontología solo para el alta explícita dentro de Salud', () =>
     const form = { legalName: 'Clínica de prueba', activity: 'Clínica odontológica', address: 'Local', phone: '0000', industryTemplate: 'health' };
     const dental = createCompanyForVerifiedUser(store, { ...form, healthSpecialty: 'dentistry' }, identity);
     const general = createCompanyForVerifiedUser(store, { ...form, healthSpecialty: 'general' }, identity);
-    assert.deepEqual(dental.workspace, { industryTemplate: 'health', healthSpecialty: 'dentistry' });
-    assert.deepEqual(general.workspace, { industryTemplate: 'health' });
+    assert.deepEqual(dental.workspace, { industryTemplate: 'health', healthSpecialty: 'dentistry', paymentProcesses: { cashea: false, bdvVerification: false, binancePayRequested: false } });
+    assert.deepEqual(general.workspace, { industryTemplate: 'health', paymentProcesses: { cashea: false, bdvVerification: false, binancePayRequested: false } });
     assert.notEqual(dental.id, general.id);
     assert.equal(store.readState().companies.find(row => row.id === company.id)?.workspace.healthSpecialty, undefined);
     assert.equal(isDentalWorkspace('commerce', 'dentistry'), false);

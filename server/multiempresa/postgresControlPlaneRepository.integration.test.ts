@@ -61,6 +61,15 @@ test('PostgreSQL rejects cross-company reads, onboarding writes, invites and rev
 
     // Fixtures only: an active company accepts owner-created staff without email.
     await scopedPool.query(`UPDATE platform_companies SET status = 'active' WHERE id = ANY($1::uuid[])`, [[companyA.id,companyB.id]]);
+    const requestedProcesses = { cashea: true, bdvVerification: true, binancePayRequested: true };
+    assert.equal(await repository.updatePaymentProcesses(companyB.id,'integration-user-a',requestedProcesses),false);
+    assert.equal(await repository.updatePaymentProcesses(companyA.id,'integration-user-a',requestedProcesses),true);
+    const prefA = await repository.findMembership({ provider:'firebase', subject:'integration-user-a' }, companyA.id);
+    const prefB = await repository.findMembership({ provider:'firebase', subject:'integration-user-b' }, companyB.id);
+    assert.deepEqual(prefA?.paymentProcesses, requestedProcesses);
+    assert.equal(prefA?.bdvVerificationAvailable,false); // synthetic new company never inherits global BDV
+    assert.deepEqual(prefB?.paymentProcesses,{cashea:false,bdvVerification:false,binancePayRequested:false});
+
     const fakeFirebase = new Map<string, string>();
     const provision = async (input: { uid: string; email: string; username: string }) => {
       assert.equal(fakeFirebase.has(input.uid),false); fakeFirebase.set(input.uid,input.email);

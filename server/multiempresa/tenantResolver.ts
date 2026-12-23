@@ -1,3 +1,5 @@
+import type { CompanyPaymentProcesses } from '../../src/domain/companyPaymentProcesses.ts';
+import { resolveCompanyPaymentProcesses } from '../../src/domain/companyPaymentProcesses.ts';
 import type { IndustryTemplate } from '../../src/domain/companyIndustries.ts';
 
 /**
@@ -28,6 +30,8 @@ export interface MembershipRecord {
   slug: string;
   industryTemplate: IndustryTemplate;
   healthSpecialty?: 'dentistry';
+  paymentProcesses?: CompanyPaymentProcesses;
+  bdvVerificationAvailable?: boolean;
   companyStatus: 'onboarding' | 'active' | 'suspended' | 'archived';
   membershipStatus: 'invited' | 'active' | 'revoked';
   role: TenantRole;
@@ -56,6 +60,8 @@ export interface AuthorizedTenantContext {
   companySlug: string;
   industryTemplate: IndustryTemplate;
   healthSpecialty?: 'dentistry';
+  paymentProcesses?: CompanyPaymentProcesses;
+  bdvVerificationAvailable?: boolean;
   role: TenantRole;
   collectorPermissions: CollectorPermissions;
   modules: string[];
@@ -139,6 +145,8 @@ export async function resolveAuthorizedTenant(input: {
     companySlug: membership.slug,
     industryTemplate: membership.industryTemplate,
     ...(membership.healthSpecialty === 'dentistry' ? { healthSpecialty: 'dentistry' as const } : {}),
+    paymentProcesses: resolveCompanyPaymentProcesses(membership.paymentProcesses),
+    bdvVerificationAvailable: membership.bdvVerificationAvailable !== false && resolveCompanyPaymentProcesses(membership.paymentProcesses).bdvVerification,
     role: membership.role,
     collectorPermissions: { ...DEFAULT_COLLECTOR_PERMISSIONS, ...(membership.collectorPermissions || {}) },
     modules: membership.modules,

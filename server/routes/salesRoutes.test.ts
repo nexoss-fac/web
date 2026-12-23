@@ -346,3 +346,34 @@ test('plazo de 7 días se guarda en la misma transacción que el folio, solo par
   assert.match(calls[0].join('\n'), /SET plazo_credito_dias = 7/);
   assert.match(calls[0].join('\n'), /UPDATE shoe_products/);
 });
+
+test('disabled Cashea blocks direct new-sale API before stock changes; other company keeps legacy flow', async () => {
+  const one=setup(), two=setup();
+  const data=sale({ pagos:[{cuenta:'CASHEA',monto:100}] });
+  const denied=await tenantStorageContext.run({
+    companyId:'company-a', uid:'cashier-a', role:'cashier', industryTemplate:'footwear',
+    paymentProcesses:{cashea:false,bdvVerification:false,binancePayRequested:true},
+  },()=>call(one.routes.get('POST /api/sales')!, {body:data}));
+  assert.equal(denied.status,403); assert.equal(one.getStore().products[0].stock,5);
+  assert.equal(one.getStore().sales.length,0);
+  const normal=await tenantStorageContext.run({
+    companyId:'company-b',uid:'cashier-b',role:'cashier',industryTemplate:'footwear',
+  },()=>call(two.routes.get('POST /api/sales')!,{body:sale()}));
+  assert.equal(normal.status,200);assert.equal(two.getStore().products[0].stock,3);
+  const forged=await tenantStorageContext.run({
+    companyId:'company-a', uid:'cashier-a', role:'cashier', industryTemplate:'footwear',
+    paymentProcesses:{cashea:false,bdvVerification:false,binancePayRequested:false},
+  },()=>call(one.routes.get('POST /api/sales')!,{body:sale({total_cashea_pendiente_usd:100})}));
+  assert.equal(forged.status,403);assert.equal(one.getStore().products[0].stock,5);
+  // Historical reads/updates still function with the new-sale preference off.
+  await tenantStorageContext.run({
+    companyId:'company-b',uid:'owner-b',role:'owner',industryTemplate:'footwear',
+    paymentProcesses:{cashea:false,bdvVerification:false,binancePayRequested:false},
+  },async()=>{
+    const updated=await call(two.routes.get('PATCH /api/sales/:id')!,{params:{id:'v1'},body:{notas:'histórico'}});
+    assert.equal(updated.status,200); assert.equal(two.getStore().products[0].stock,3);
+    const forged=await call(two.routes.get('PATCH /api/sales/:id')!,{params:{id:'v1'},body:{pagos:[{cuenta:'Cashea',monto:100}]}});
+    assert.equal(forged.status,403);
+    assert.equal(two.getStore().sales[0].pagos[0].cuenta,'Zelle');
+  });
+});
