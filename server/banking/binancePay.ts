@@ -5,19 +5,15 @@
  */
 import { createHash, createHmac } from 'node:crypto';
 import { MAKD_CREDIT_COMPANY_ID } from '../../src/domain/makdCreditCompany.ts';
-import type { TenantStorageContext } from '../multiempresa/companyAccess.ts';
+import { approvedUsdCents, decimalAtoms, guardBinancePayPolicy, type BinancePayScope, type BinancePayCompanyPolicy, type BinancePayEnvironment } from './binancePayPolicy.ts';
 
 const HISTORY_ENDPOINT = 'https://api.binance.com/sapi/v1/pay/transactions';
 const HISTORY_WINDOW_MS = 24 * 60 * 60 * 1000;
 const HISTORY_LIMIT = 100;
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
-const BINANCE_UID = /^\d{1,32}$/;
-const ALLOWED_ROLES = new Set(['owner', 'admin', 'cashier', 'supervisor']);
-type Environment = Record<string, string | undefined>;
 type VerifyInput = { transactionId: unknown; amountUsdt: unknown };
-type PilotScope = Pick<TenantStorageContext, 'uid' | 'companyId' | 'role' | 'industryTemplate'>;
 type ResultCode = 'DISABLED' | 'FORBIDDEN' | 'CONFIGURATION_REQUIRED' | 'INVALID_INPUT' | 'PROVIDER_UNAVAILABLE' |
-  'HISTORY_INCOMPLETE' | 'NOT_FOUND' | 'AMBIGUOUS' | 'NOT_ELIGIBLE' | 'WRONG_RECIPIENT' | 'AMOUNT_MISMATCH' | 'INVALID_TIME';
+  'CUTOVER_PENDING' | 'VALUATION_INACTIVE' | 'BEFORE_CUTOVER' | 'HISTORY_INCOMPLETE' | 'NOT_FOUND' | 'AMBIGUOUS' | 'NOT_ELIGIBLE' | 'WRONG_RECIPIENT' | 'AMOUNT_MISMATCH' | 'INVALID_TIME';
 
 export interface VerifiedBinancePayReceipt {
   provider: 'binance-pay';
@@ -27,17 +23,14 @@ export interface VerifiedBinancePayReceipt {
   amountCents: string;
   recipientHash: string;
   transactionTime: number;
+  cutoffUtc: string;
+  valuationPolicyId: string;
+  usdPerUsdt: string;
+  usdEquivalentCents: string;
 }
 export type BinancePayVerification = { ok: true; receipt: VerifiedBinancePayReceipt } |
   { ok: false; code: ResultCode };
 const denied = (code: ResultCode): BinancePayVerification => ({ ok: false, code });
-
-/** String arithmetic, never float or tolerance. Binance returns up to eight decimals. */
-function decimalAtoms(value: unknown, places: number): bigint | null {
-  if (typeof value !== 'string' || !new RegExp('^(0|[1-9][0-9]{0,9})(?:\\.[0-9]{1,' + places + '})?$').test(value)) return null;
-  const [whole, fraction=''] = value.split('.');
-  return BigInt(whole) * (10n ** BigInt(places)) + BigInt(fraction.padEnd(places, '0'));
-}
 
 function object(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -49,27 +42,22 @@ function object(value: unknown): Record<string, unknown> | null {
  * Never return this object as proof to be trusted from a client.
  */
 export async function verifyBinancePayReceipt(
-  tenant: PilotScope | null,
+  tenant: BinancePayScope | null,
   input: VerifyInput,
-  options: { env?: Environment; now?: () => number; fetchImpl?: typeof fetch } = {},
+  options: { env?: BinancePayEnvironment; companyPolicy?: BinancePayCompanyPolicy | null; now?: () => number; fetchImpl?: typeof fetch } = {},
 ): Promise<BinancePayVerification> {
   const env = options.env ?? process.env;
-  if (!tenant?.uid || tenant.companyId !== MAKD_CREDIT_COMPANY_ID ||
-      tenant.industryTemplate !== 'footwear' || !ALLOWED_ROLES.has(tenant.role)) return denied('FORBIDDEN');
-  if (env.NEXOSS_BINANCE_PAY_PILOT_ENABLED !== 'true') return denied('DISABLED');
-  const apiKey = env.MAKD_BINANCE_PAY_API_KEY?.trim();
-  const secret = env.MAKD_BINANCE_PAY_API_SECRET?.trim();
-  const receiver = env.MAKD_BINANCE_PAY_RECEIVER_UID?.trim();
-  if (!apiKey || !secret || !receiver || !BINANCE_UID.test(receiver)) return denied('CONFIGURATION_REQUIRED');
+  const now = (options.now ?? Date.now)();
+  const guard = guardBinancePayPolicy(tenant,options.companyPolicy,env,now);
+  if (guard.ok===false) return denied(guard.code);
+  const {apiKey,secret,receiver,notBefore,cutoff,policyId,rate,rateAtoms,validUntil}=guard.config;
 
   const transactionId = input?.transactionId;
   const expectedCents = decimalAtoms(input?.amountUsdt, 2);
   if (typeof transactionId !== 'string' || !ID.test(transactionId) || expectedCents === null || expectedCents <= 0n) {
     return denied('INVALID_INPUT');
   }
-  const now = (options.now ?? Date.now)();
-  if (!Number.isSafeInteger(now) || now < HISTORY_WINDOW_MS) return denied('PROVIDER_UNAVAILABLE');
-  const start = now-HISTORY_WINDOW_MS;
+  const start = Math.max(now-HISTORY_WINDOW_MS,notBefore);
   const params = new URLSearchParams({
     timestamp: String(now), startTime: String(start), endTime: String(now),
     limit: String(HISTORY_LIMIT), recvWindow: '5000',
@@ -101,14 +89,19 @@ export async function verifyBinancePayReceipt(
   if ((row.orderType !== 'C2C' && row.orderType !== 'PAY') || row.currency !== 'USDT' ||
       receivedAtoms === null || receivedAtoms <= 0n) return denied('NOT_ELIGIBLE');
   if (object(row.receiverInfo)?.binanceId !== receiver) return denied('WRONG_RECIPIENT');
-  if (typeof row.transactionTime !== 'number' || !Number.isSafeInteger(row.transactionTime) ||
-      row.transactionTime < start || row.transactionTime > now) return denied('INVALID_TIME');
+  if (typeof row.transactionTime !== 'number' || !Number.isSafeInteger(row.transactionTime) || row.transactionTime > now) return denied('INVALID_TIME');
+  if (row.transactionTime <= cutoff) return denied('BEFORE_CUTOVER');
+  if (row.transactionTime < notBefore || row.transactionTime >= validUntil) return denied('VALUATION_INACTIVE');
+  if (row.transactionTime < start) return denied('INVALID_TIME');
   if (receivedAtoms !== expectedCents * 1_000_000n) return denied('AMOUNT_MISMATCH');
+  const usdEquivalentCents=approvedUsdCents(expectedCents,rateAtoms);
+  if(usdEquivalentCents===null)return denied('VALUATION_INACTIVE');
   return { ok: true, receipt: {
     provider: 'binance-pay', companyId: MAKD_CREDIT_COMPANY_ID, transactionId,
     amountUsdt: (expectedCents / 100n).toString() + '.' + (expectedCents % 100n).toString().padStart(2,'0'),
     amountCents: expectedCents.toString(),
     recipientHash: createHash('sha256').update(receiver).digest('hex'),
-    transactionTime: row.transactionTime,
+    transactionTime: row.transactionTime, cutoffUtc:new Date(cutoff).toISOString(),
+    valuationPolicyId:policyId, usdPerUsdt:rate, usdEquivalentCents:usdEquivalentCents.toString(),
   } };
 }

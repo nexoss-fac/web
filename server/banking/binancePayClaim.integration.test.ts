@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { Pool, type PoolClient } from 'pg';
 import { MAKD_CREDIT_COMPANY_ID } from '../../src/domain/makdCreditCompany.ts';
-import { BINANCE_PAY_CLAIMS_SCHEMA, BINANCE_PAY_CLAIM_INSERT } from './binancePayClaim.ts';
+import { BINANCE_PAY_CLAIMS_SCHEMA, BINANCE_PAY_CLAIM_INSERT, BINANCE_PAY_EXCLUSIONS_SCHEMA, BINANCE_PAY_READ_AVAILABILITY } from './binancePayClaim.ts';
 import { INVOICE_CHECKOUT_FUNCTION } from '../sales/invoiceCheckout.ts';
 import { MN_RECTIFICATION_SCHEMA } from '../sales/invoiceRectification.ts';
 
@@ -16,7 +16,7 @@ CREATE TABLE shoe_products(id text PRIMARY KEY,stock integer);
 INSERT INTO shoe_products VALUES ('test-product',2);
 `;
 const values = (id: string, sale: string, company=MAKD_CREDIT_COMPANY_ID) =>
-  [id,company,sale,'c'.repeat(64),'2200','2026-12-23T21:59:00Z'];
+  [id,company,sale,'c'.repeat(64),'2200','2026-12-23T21:59:00Z','2026-12-22T00:00:00.000Z','fixture-policy','0.99','2178'];
 const issue = "INSERT INTO sales_transactions(id,numero_factura) VALUES ($1::text,(SELECT invoice FROM nexoss_invoice_checkout('MK',$1::text,'issue-direct',NULL))) RETURNING numero_factura";
 const decrement = "UPDATE shoe_products SET stock=stock-1 WHERE id='test-product'";
 
@@ -28,6 +28,17 @@ test('isolated PostgreSQL engine: duplicate claim and failed sale rollback; void
   try{
     for(const sql of [FIXTURE_SQL,MN_RECTIFICATION_SCHEMA,INVOICE_CHECKOUT_FUNCTION,BINANCE_PAY_CLAIMS_SCHEMA]) await db.exec(sql);
     const sale1=randomUUID(),sale2=randomUUID();
+    // Missing historical registry cannot be interpreted as a free payment.
+    await assert.rejects(db.query(BINANCE_PAY_READ_AVAILABILITY,[MAKD_CREDIT_COMPANY_ID,'PAY_A']));
+    await db.exec(BINANCE_PAY_EXCLUSIONS_SCHEMA);
+    await db.query('INSERT INTO nexoss_binance_pay_exclusions(transaction_id,company_id,source_type,review_reference) VALUES ($1,$2,$3,$4)',
+      ['OLD_FIXTURE',MAKD_CREDIT_COMPANY_ID,'historical_sale','audit-fixture']);
+    const read=async(id:string,company:string=MAKD_CREDIT_COMPANY_ID)=>(await db.query(BINANCE_PAY_READ_AVAILABILITY,[company,id])).rows[0].availability;
+    assert.equal(await read('OLD_FIXTURE'),'excluded');
+    assert.equal(await read('PAY_A'),'available');
+    assert.equal(await read('PAY_A','00000000-0000-4000-8000-000000000001'),'unknown');
+    assert.equal(await read(''),'unknown');
+    assert.equal((await db.query(BINANCE_PAY_READ_AVAILABILITY,[null,'PAY_A'])).rows[0].availability,'unknown');
     // Claim before invoice allocation, in same transaction.
     const emit=(txid:string,saleId:string,company:string=MAKD_CREDIT_COMPANY_ID,fail=false)=>db.transaction(async(tx:any)=>{
       await tx.query(BINANCE_PAY_CLAIM_INSERT,values(txid,saleId,company));
@@ -41,6 +52,11 @@ test('isolated PostgreSQL engine: duplicate claim and failed sale rollback; void
     assert.equal((await db.query("SELECT stock FROM shoe_products")).rows[0].stock,2);
     assert.equal((await db.query("SELECT * FROM nexoss_binance_pay_claims")).rows.length,0);
     assert.equal((await emit('PAY_A',sale1)).numero_factura,'MK-000001');
+    assert.equal(await read('PAY_A'),'claimed');
+    const wrongValuation=values('WRONG_VALUATION',sale1);wrongValuation[9]='2200';
+    await assert.rejects(db.query(BINANCE_PAY_CLAIM_INSERT,wrongValuation),{code:'23514'});
+    const beforeCutoff=values('BEFORE_CUTOVER',sale1);beforeCutoff[5]=beforeCutoff[6];
+    await assert.rejects(db.query(BINANCE_PAY_CLAIM_INSERT,beforeCutoff),{code:'23514'});
     await assert.rejects(emit('PAY_A',sale2));
     await db.query("UPDATE sales_transactions SET estado='anulada' WHERE id=$1",[sale1]);
     await assert.rejects(emit('PAY_A',sale2));

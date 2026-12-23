@@ -2,6 +2,8 @@
 
 Autorizado para pruebas de GitHub, **no desplegar**. Esta primera fase no registra rutas, no toca Facturación, no habilita la configuración al arrancar y no ejecuta migraciones. No se han consultado fondos ni cuentas reales. No presenta pagos ficticios como confirmados.
 
+> Etapa de corte posterior: [contrato operativo no montado](binance-pay-corte-operativo.md). El verificador también requiere una política de empresa aprobada, corte UTC y valoración explícita (la bandera por sí sola no habilita). Las atestaciones y el acceso regional/egreso seguro son requisitos adicionales.
+
 ## Contrato y mecanismo
 
 - Documentación oficial: [Get Pay Trade History](https://developers.binance.com/docs/pay/rest-api/Get-Pay-Trade-History). Ruta **GET** `https://api.binance.com/sapi/v1/pay/transactions`, autenticada con API key en cabecera y firma HMAC SHA256. Búsqueda por intervalo temporal, hasta 100 registros. La API indica dirección por signo; no autoriza una compra de divisas, una salida de fondos ni un retiro. Se limita la búsqueda piloto a las últimas 24 horas y se rechazan respuestas truncadas sin coincidencia.

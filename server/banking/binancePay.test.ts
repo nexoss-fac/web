@@ -4,8 +4,10 @@ import { createHmac } from 'node:crypto';
 import { MAKD_CREDIT_COMPANY_ID } from '../../src/domain/makdCreditCompany.ts';
 import { verifyBinancePayReceipt } from './binancePay.ts';
 import { binancePayClaimParameters } from './binancePayClaim.ts';
+import { syntheticPolicy } from './binancePayTestFixtures.ts';
 
 const now = Date.parse('2026-12-23T22:00:00Z');
+const companyPolicy=syntheticPolicy(now);
 const tenant = { companyId: MAKD_CREDIT_COMPANY_ID, uid: 'cashier-a', role: 'cashier', industryTemplate: 'footwear' } as const;
 const env = {
   NEXOSS_BINANCE_PAY_PILOT_ENABLED: 'true', MAKD_BINANCE_PAY_API_KEY: 'synthetic-api-key',
@@ -21,12 +23,12 @@ const fixture = {
 const payload = (rows: unknown[]) => ({ code: '000000', success: true, data: rows });
 const reply = (body: unknown, status = 200) => async () => new Response(JSON.stringify(body), { status });
 const check = (rows: unknown[], amount: unknown = input.amountUsdt) => verifyBinancePayReceipt(
-  tenant, { ...input, amountUsdt: amount }, { env, now: () => now, fetchImpl: reply(payload(rows)) },
+  tenant, { ...input, amountUsdt: amount }, { env, companyPolicy, now: () => now, fetchImpl: reply(payload(rows)) },
 );
 
 test('uses only signed GET on the documented official host, returns minimal exact receipt for an authenticated cashier', async () => {
   const result = await verifyBinancePayReceipt(tenant, input, {
-    env, now: () => now, fetchImpl: async (url, init) => {
+    env, companyPolicy, now: () => now, fetchImpl: async (url, init) => {
       const full = new URL(String(url));
       assert.equal(full.origin + full.pathname, 'https://api.binance.com/sapi/v1/pay/transactions');
       assert.equal(init?.method, 'GET');
@@ -48,7 +50,7 @@ test('uses only signed GET on the documented official host, returns minimal exac
   if (!result.ok) throw Error('Expected receipt');
   assert.equal(result.receipt.amountCents, '2200');
   assert.equal(result.receipt.amountUsdt, '22.00');
-  assert.deepEqual(Object.keys(result.receipt).sort(), ['provider','companyId','transactionId','amountUsdt','amountCents','recipientHash','transactionTime'].sort());
+  assert.deepEqual(Object.keys(result.receipt).sort(), ['provider','companyId','transactionId','amountUsdt','amountCents','recipientHash','transactionTime','cutoffUtc','valuationPolicyId','usdPerUsdt','usdEquivalentCents'].sort());
   assert.ok(!JSON.stringify(result).includes('SYNTHETIC'));
   assert.ok(!JSON.stringify(result).includes('123456789'));
   assert.ok(!JSON.stringify(result).includes(env.MAKD_BINANCE_PAY_API_SECRET));
@@ -62,7 +64,7 @@ test('uses only signed GET on the documented official host, returns minimal exac
 test('fails before network for disabled flag, no membership, other tenant, unauthorized roles and missing keys', async () => {
   let requests = 0;
   const noRequest: typeof fetch = async () => { requests++; throw Error('unexpected'); };
-  const opts = { env, now: () => now, fetchImpl: noRequest };
+  const opts = { env, companyPolicy, now: () => now, fetchImpl: noRequest };
   for (const scope of [null, {...tenant,uid:''}, {...tenant,companyId:'another-company'}, {...tenant,industryTemplate:'health' as const}, {...tenant,role:'auditor' as const}, {...tenant,role:'doctor' as const}]) {
     assert.deepEqual(await verifyBinancePayReceipt(scope, input, opts), {ok:false,code:'FORBIDDEN'});
   }
@@ -115,6 +117,6 @@ test('provider errors and malformed responses remain unverified, disclose no sen
     reply(payload([null])),reply(payload(Array(101).fill(fixture))),
     async()=>new Response('not json'),async()=>{throw Error('private error');},
   ]){
-    assert.deepEqual(await verifyBinancePayReceipt(tenant,input,{env,now:()=>now,fetchImpl}),{ok:false,code:'PROVIDER_UNAVAILABLE'});
+    assert.deepEqual(await verifyBinancePayReceipt(tenant,input,{env,companyPolicy,now:()=>now,fetchImpl}),{ok:false,code:'PROVIDER_UNAVAILABLE'});
   }
 });

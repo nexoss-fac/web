@@ -5,6 +5,8 @@ import { randomUUID } from 'node:crypto';
 import React from 'react';
 import { SyntheticBinanceCheckout, previewScope, type PreviewVerification } from './fixture.ts';
 import { BinancePayPreview, type PreviewBackend } from './Preview.tsx';
+import { BinancePayReadonlyPreview } from '../../src/components/pos/BinancePayReadonlyPreview.tsx';
+import type { BinancePayPreviewResult } from '../../src/domain/binancePayPreview.ts';
 
 const pglite=process.env.PGLITE_ENTRY;
 const domEntry=process.env.HAPPY_DOM_ENTRY;
@@ -127,6 +129,27 @@ test('DOM preview: real form interaction, partial/mixed transfer, draft reset, d
     assert.equal(q('[aria-label="USDT verificados"]').textContent,'');
     assert.equal(button('Emitir factura simulada').disabled,true);
     assert.deepEqual(await backend.snapshot(),after);
+    // Production-shaped read-only component is unmounted in real POS. Exercise
+    // it directly with the server contract; never let an observation apply a payment.
+    let resolveObservation:((value:BinancePayPreviewResult)=>void)|undefined;
+    const observed:BinancePayPreviewResult={ok:true,status:'OBSERVED_ONLY',applyAllowed:false,transactionId:'OBSERVE-22',
+      amountUsdt:'22.00',usdEquivalent:'21.41',usdPerUsdt:'0.973',valuationPolicyId:'fixture-policy',transactionTime:'2026-12-23T22:40:00.000Z'};
+    const requestPreview=()=>new Promise<BinancePayPreviewResult>(resolve=>{resolveObservation=resolve;});
+    await act(async()=>{root.render(<BinancePayReadonlyPreview scopeKey="makd:cashier:draft-a" enabled requestPreview={requestPreview}/>);});
+    await fill('label:nth-of-type(1) input','OBSERVE-22');await fill('label:nth-of-type(2) input','22.00');
+    await act(async()=>{button('Consultar pago').click();});
+    await act(async()=>{root.render(<BinancePayReadonlyPreview scopeKey="makd:cashier:draft-b" enabled requestPreview={requestPreview}/>);});
+    await act(async()=>{resolveObservation!(observed);});
+    assert.equal(container.querySelector('[role="status"]'),null);
+    await fill('label:nth-of-type(1) input','OBSERVE-22');await fill('label:nth-of-type(2) input','22.00');
+    await act(async()=>{button('Consultar pago').click();});
+    await act(async()=>{resolveObservation!(observed);});
+    assert.match(q('[role="status"]').textContent,/21.41 USD/);
+    assert.match(q('[role="status"]').textContent,/Aún no aplicado/);
+    assert.equal([...container.querySelectorAll('button')].length,1);
+    assert.deepEqual(await backend.snapshot(),after);
+    await act(async()=>{root.render(<BinancePayReadonlyPreview scopeKey="makd:cashier:draft-b" enabled={false} requestPreview={requestPreview}/>);});
+    assert.equal(container.textContent,'');
   }finally{
     await act(async()=>{root.unmount();});await backend.close();await win.happyDOM.close();
     for(const [name,d] of prev){if(d)Object.defineProperty(globalThis,name,d);else Reflect.deleteProperty(globalThis,name);}

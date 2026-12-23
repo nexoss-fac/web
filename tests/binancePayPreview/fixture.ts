@@ -3,6 +3,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { MAKD_CREDIT_COMPANY_ID } from '../../src/domain/makdCreditCompany.ts';
+import { syntheticPolicy } from '../../server/banking/binancePayTestFixtures.ts';
 import { verifyBinancePayReceipt, type VerifiedBinancePayReceipt } from '../../server/banking/binancePay.ts';
 import { BINANCE_PAY_CLAIMS_SCHEMA, BINANCE_PAY_CLAIM_INSERT, binancePayClaimParameters } from '../../server/banking/binancePayClaim.ts';
 import { INVOICE_CHECKOUT_FUNCTION, INVOICE_CHECKOUT_UUID } from '../../server/sales/invoiceCheckout.ts';
@@ -65,7 +66,7 @@ export class SyntheticBinanceCheckout {
   private async check(scope:PreviewScope,input:ReceiptInput):Promise<VerifiedBinancePayReceipt|null>{
     if(!authorized(scope)) return null;
     const result = await verifyBinancePayReceipt({...scope,role:'cashier',industryTemplate:'footwear'},
-      {transactionId:input.reference,amountUsdt:input.amountUsdt},{env,now:()=>now,fetchImpl:fixtureFetch});
+      {transactionId:input.reference,amountUsdt:input.amountUsdt},{env,companyPolicy:syntheticPolicy(now,previewUsdtUsdRate,env.MAKD_BINANCE_PAY_RECEIVER_UID,env.MAKD_BINANCE_PAY_API_KEY),now:()=>now,fetchImpl:fixtureFetch});
     return result.ok ? result.receipt : null;
   }
   async verify(scope:PreviewScope,input:ReceiptInput):Promise<PreviewVerification>{
@@ -74,7 +75,7 @@ export class SyntheticBinanceCheckout {
     if(!receipt)return error('Referencia o importe no confirmado en la simulación.');
     if((await this.db.query('SELECT 1 FROM nexoss_binance_pay_claims WHERE transaction_id=$1',[receipt.transactionId])).rows.length)
       return error('La referencia ya fue utilizada en una factura de prueba.');
-    return {ok:true,receipt:{reference:receipt.transactionId,amountUsdt:receipt.amountUsdt,usdCents:Number(receipt.amountCents)}};
+    return {ok:true,receipt:{reference:receipt.transactionId,amountUsdt:receipt.amountUsdt,usdCents:Number(receipt.usdEquivalentCents)}};
   }
   async issue(scope:PreviewScope,input:IssueInput):Promise<PreviewIssue>{
     if(!authorized(scope)||!INVOICE_CHECKOUT_UUID.test(input.draftId)||!Array.isArray(input.binance)||!input.binance.length||
@@ -99,17 +100,17 @@ export class SyntheticBinanceCheckout {
           transfer=buildSaleTransfer(randomUUID(),t.details,asCents(t.amountUsd)/100,1);
           if(!transfer)return error('Completa los datos de la otra transferencia.');
         }
-        const cryptoAmount=receipts.reduce((sum,r)=>sum+Number(r.amountCents),0);
+        const cryptoAmount=receipts.reduce((sum,r)=>sum+Number(r.usdEquivalentCents),0);
         // Preserve USDT as a distinct asset. Use a separate explicitly synthetic equivalent
         // for existing USD arithmetic; never send a fabricated USD payment to production.
         const amountPaid=cryptoAmount+(transfer?Math.round(transfer.monto_equivalente_usd*100):0);
         if(amountPaid!==previewPriceCents)return error('El cobro debe cubrir exactamente el total USD de prueba.');
-        if(transfer&&validateSaleTransfers([transfer,...receipts.map(r=>({cuenta:'Binance Pay (simulado)',monto_equivalente_usd:Number(r.amountCents)/100}))],previewPriceCents/100,1,'contado'))
+        if(transfer&&validateSaleTransfers([transfer,...receipts.map(r=>({cuenta:'Binance Pay (simulado)',monto_equivalente_usd:Number(r.usdEquivalentCents)/100}))],previewPriceCents/100,1,'contado'))
           return error('Los cobros mixtos no cuadran.');
         if(!validateSaleTotals({items:[{cantidad:1,precio_unitario:55,costo_unitario:20,subtotal:55}],subtotal_usd:55,total_usd:55,total_bs:55,tasa_cambio:1,
           costo_total_usd:20,ganancia_neta_usd:35}).ok)return error('El total no coincide con la venta de prueba.');
         const payments=receipts.map(receipt=>({method:'binance-pay',asset:'USDT',amount:receipt.amountUsdt,
-          usdEquivalent:(Number(receipt.amountCents)/100).toFixed(2),conversionFixture:previewUsdtUsdRate,reference:receipt.transactionId}));
+          usdEquivalent:(Number(receipt.usdEquivalentCents)/100).toFixed(2),conversionFixture:previewUsdtUsdRate,reference:receipt.transactionId}));
         // Claim first, then issue + stock, all in SAME transaction. Throws, not error return, after first write.
         for(const proof of receipts) await tx.query(BINANCE_PAY_CLAIM_INSERT,[...binancePayClaimParameters(proof,input.draftId,scope.companyId)]);
         const [saved]=(await tx.query(`INSERT INTO sales_transactions(id,numero_factura,total_usd,pagos,request_hash)
