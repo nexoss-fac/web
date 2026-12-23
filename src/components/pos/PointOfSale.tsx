@@ -50,7 +50,7 @@ import { useStore } from '../../context/StoreContext';
 import { VatAgentPreference } from './VatAgentPreference';
 import { POINT_OF_SALE_CATALOG_VIEWS, readPointOfSaleCatalogView, writePointOfSaleCatalogView } from './pointOfSaleCatalogView';
 import type { PointOfSaleCatalogView } from './pointOfSaleCatalogView';
-import { ShoeProduct, SaleItem, SalePayment, Sale, ProductCategory } from '../../types';
+import { ShoeProduct, SaleItem, SalePayment, Sale, ProductCategory, BdvVerificationResponse } from '../../types';
 import { ReceiptModal } from '../common/ReceiptModal';
 import { BdvVerificationModal } from '../common/BdvVerificationModal';
 import { getTodayVenezuela, createSaleTimestamp } from '../../utils/dateUtils';
@@ -58,6 +58,13 @@ import { COMPANY_INDUSTRIES, resolveIndustryTemplate } from '../../domain/compan
 
 import { calculateCasheaSplit } from '../../domain/casheaSplit';
 import { availableScannedFootwearSizes, catalogVariantLabel, descendingFootwearTags, groupFootwearModels, isFootwearCatalogProduct, orderFootwearCatalog } from '../../domain/footwearDisplayOrder';
+
+type CheckoutPayment = SalePayment & { bdvApprovalCode?: string };
+const isBdvMobileAccount = (name: string) => {
+  const label = name.normalize('NFD').replace(/\p{M}/gu, '').trim().toLowerCase();
+  return label.startsWith('pago movil') && /\b(?:bdv|banco de venezuela|0102)\b/.test(label);
+};
+const cents = (amount: number) => Math.round(amount * 100);
 
 const catalogViewChoice = {
   lista: { label: 'Lista', icon: List },
@@ -260,7 +267,7 @@ export const PointOfSale: React.FC<{
   const transferBanks = useMemo(() => expenseTransferBankOptions(
     accounts, bankMovements.map(item => item.banco), transfer.currency),
     [accounts, bankMovements, transfer.currency]);
-  const [mixedPayments, setMixedPayments] = useState<SalePayment[]>([]);
+  const [mixedPayments, setMixedPayments] = useState<CheckoutPayment[]>([]);
 
   // Cashea Special Split State
   const [isCasheaSplitOpen, setIsCasheaSplitOpen] = useState(false);
@@ -272,12 +279,15 @@ export const PointOfSale: React.FC<{
 
   // BDV Verification State
   const [showBdvModal, setShowBdvModal] = useState(false);
-  const [bdvVerifiedData, setBdvVerifiedData] = useState<{
-    referencia: string;
-    codigo_aprobacion: string;
-    monto_bs: number;
-    fecha: string;
-  } | null>(null);
+  const bdvAccounts = accounts.filter(account => account.moneda === 'Bs' && isBdvMobileAccount(account.nombre));
+  const pendingCasheaBdv = isMixedPaymentOpen ? mixedPayments.find(payment =>
+    payment.id.startsWith('pay-inicial-') && bdvAccounts.some(account => account.nombre === payment.cuenta)
+  ) : undefined;
+  const bdvAccount = bdvAccounts.find(account =>
+    account.nombre === (pendingCasheaBdv?.cuenta || (isMixedPaymentOpen ? selectedMixedAccount : singlePaymentAccount))
+  ) || (isMixedPaymentOpen && bdvAccounts.length === 1 ? bdvAccounts[0] : undefined);
+  const bdvVerifiedPayments = mixedPayments.filter(payment => payment.bdvApprovalCode);
+  const bdvVerifiedPayment = bdvVerifiedPayments.at(-1);
 
   // Post-sale Receipt Modal
   const [lastSale, setLastSale] = useState<Sale | null>(null);
@@ -541,6 +551,10 @@ export const PointOfSale: React.FC<{
   };
 
   const handleUpdateQuantity = (productId: string, delta: number) => {
+    if (cart.length === 1 && cart[0].product.id === productId && cart[0].quantity + delta <= 0) {
+      handleClearCart();
+      return;
+    }
     setCart((prev) => {
       return prev
         .map((item) => {
@@ -587,6 +601,10 @@ export const PointOfSale: React.FC<{
   };
 
   const handleRemoveFromCart = (productId: string) => {
+    if (cart.length === 1 && cart[0].product.id === productId) {
+      handleClearCart();
+      return;
+    }
     setCart((prev) => prev.filter((item) => item.product.id !== productId));
   };
 
@@ -604,13 +622,14 @@ export const PointOfSale: React.FC<{
     setApplyIva(false);
     setIvaIncluded(true);
     setMixedPayments([]);
+    setIsMixedPaymentOpen(false);
     setSingleVoucher('');
     setMixedVoucher('');
     setCasheaVoucher('');
     setMixedAccount('');
     setCasheaInitialMode('percent');
     setCasheaInitialUsd('');
-    setBdvVerifiedData(null);
+    setShowBdvModal(false);
     setTransfer(emptySaleTransfer);
     setMixedTransferOpen(false);
     setTransferAmount('');
@@ -625,6 +644,8 @@ export const PointOfSale: React.FC<{
   }, [mixedPayments]);
 
   const remainingToPayUsd = Math.max(0, totalUsd - totalPaidUsd);
+  const bdvExpectedAmount = pendingCasheaBdv?.monto ??
+    (isMixedPaymentOpen ? remainingToPayUsd : totalUsd) * effectiveExchangeRate;
 
   const handleAddMixedPayment = (accountName: string, amountInput: number, ref?: string, voucher?: string) => {
     const acc = accounts.find((a) => a.nombre === accountName);
@@ -651,6 +672,43 @@ export const PointOfSale: React.FC<{
     setMixedPayments((prev) => [...prev, newPayment]);
   };
 
+  const handleBdvVerified = (result: BdvVerificationResponse) => {
+    const reference = result.referencia.trim();
+    const amount = result.monto_bs;
+    if (!bdvAccount || !Number.isFinite(amount) || amount <= 0 || effectiveExchangeRate <= 0 || !reference) {
+      alert('El pago fue verificado, pero no se pudo agregar. Revisa la cuenta de Pago Móvil BDV y la tasa de la venta.');
+      return;
+    }
+    if (mixedPayments.some(payment => bdvAccounts.some(account => account.nombre === payment.cuenta) && payment.referencia === reference)) {
+      alert('Esta referencia ya está en el cobro. No se agregó otra vez.');
+      return;
+    }
+    if (pendingCasheaBdv && (cents(amount) !== cents(pendingCasheaBdv.monto) ||
+        effectiveExchangeRate !== pendingCasheaBdv.tasa)) {
+      alert('El pago fue verificado, pero no coincide con la inicial de Cashea indicada. No se agregó al cobro.');
+      return;
+    }
+    if (cents(amount) > cents(bdvExpectedAmount)) {
+      alert('El pago fue verificado, pero supera el saldo de la factura y no se agregó.');
+      return;
+    }
+    const payment: CheckoutPayment = {
+      id: `pay-bdv-${crypto.randomUUID()}`,
+      cuenta: bdvAccount.nombre,
+      moneda: 'Bs',
+      monto: amount,
+      tasa: effectiveExchangeRate,
+      monto_equivalente_usd: amount / effectiveExchangeRate,
+      referencia: reference,
+      bdvApprovalCode: result.codigo_aprobacion || 'Aprobado',
+    };
+    setMixedPayments(prev => pendingCasheaBdv
+      ? prev.map(row => row.id === pendingCasheaBdv.id ? payment : row)
+      : [...(isMixedPaymentOpen ? prev : []), payment]);
+    setIsMixedPaymentOpen(true);
+    setShowBdvModal(false);
+  };
+
   const handleRemoveMixedPayment = (id: string) => {
     setMixedPayments((prev) => prev.filter((p) => p.id !== id));
   };
@@ -674,6 +732,13 @@ export const PointOfSale: React.FC<{
     if (!casheaSplit || !casheaCanApply) return;
     const { initialUsd: downUsd, pendingUsd: casheaPendingUsd, installmentUsd, initialPercent } = casheaSplit;
     const downAcc = selectedDownAccount;
+    if (bdvVerifiedPayment && (!downAcc || bdvVerifiedPayments.some(payment =>
+        payment.cuenta !== downAcc.nombre || payment.tasa !== effectiveExchangeRate) ||
+        cents(bdvVerifiedPayments.reduce((sum, payment) => sum + payment.monto_equivalente_usd, 0)) !== cents(downUsd) ||
+        mixedPayments.some(payment => !payment.bdvApprovalCode && !payment.cuenta.toLowerCase().includes('cashea')))) {
+      alert('La inicial de Cashea no coincide con el Pago Móvil verificado. Revisa la cuenta y el monto para no duplicarlo.');
+      return;
+    }
     const isDownBs = downAcc?.moneda === 'Bs';
     const downAmount = isDownBs ? Number((downUsd * effectiveExchangeRate).toFixed(2)) : downUsd;
 
@@ -703,7 +768,8 @@ export const PointOfSale: React.FC<{
       porcentaje_inicial: initialPercent,
     };
 
-    setMixedPayments(initialPay ? [initialPay, casheaPay] : [casheaPay]);
+    setMixedPayments(bdvVerifiedPayment ? [...bdvVerifiedPayments, casheaPay]
+      : initialPay ? [initialPay, casheaPay] : [casheaPay]);
     setCasheaVoucher('');
     setIsMixedPaymentOpen(true);
     setIsCasheaSplitOpen(false);
@@ -800,7 +866,12 @@ export const PointOfSale: React.FC<{
         alert(`Falta por cubrir $${(totalUsd - totalPaidUsd).toFixed(2)} para completar el pago.`);
         return;
       }
-      finalPayments = mixedPayments;
+      if (bdvVerifiedPayment && (bdvVerifiedPayments.some(payment => payment.tasa !== effectiveExchangeRate) ||
+          cents(totalPaidUsd) !== cents(totalUsd))) {
+        alert('El cobro no coincide con el total o la tasa de la factura. Revisa el pago verificado y el saldo antes de facturar.');
+        return;
+      }
+      finalPayments = mixedPayments.map(({ bdvApprovalCode: _verification, ...payment }) => payment);
     } else if (singlePaymentAccount === BANK_TRANSFER) {
       const payment = buildSaleTransfer(`pay-${Date.now()}`, transfer, transfer.currency === 'Bs' ? totalBs : totalUsd, effectiveExchangeRate);
       if (!payment) { alert('Completa banco receptor, referencia, moneda y tasa de la transferencia.'); return; }
@@ -818,7 +889,6 @@ export const PointOfSale: React.FC<{
           tasa: isBs ? effectiveExchangeRate : 1,
           monto_equivalente_usd: totalUsd,
           referencia_pos: isPointOfSaleAccount(singlePaymentAccount) ? normalizePointOfSaleReference(singleVoucher) || undefined : undefined,
-          referencia: (singlePaymentAccount || '').includes('Pago Móvil') && bdvVerifiedData ? bdvVerifiedData.referencia : undefined,
         },
       ];
     }
@@ -923,7 +993,6 @@ export const PointOfSale: React.FC<{
     // Reset Form & open receipt
     handleClearCart();
     setInvoiceDate(getTodayVenezuela());
-    setIsMixedPaymentOpen(false);
     setLastSale(newSale);
     finalizingRef.current = false;
     setIsFinalizing(false);
@@ -2029,7 +2098,7 @@ export const PointOfSale: React.FC<{
                         </button>
                         <button
                           type="button"
-                          onClick={() => { setPaymentCondition('credito'); setIsMixedPaymentOpen(false); setMixedPayments([]); setTransfer(emptySaleTransfer); setMixedTransferOpen(false); setTransferAmount(''); }}
+                          onClick={() => { if (bdvVerifiedPayment) { alert('Quita el pago verificado antes de cambiar a crédito.'); return; } setPaymentCondition('credito'); setIsMixedPaymentOpen(false); setMixedPayments([]); setTransfer(emptySaleTransfer); setMixedTransferOpen(false); setTransferAmount(''); }}
                           aria-pressed={paymentCondition === 'credito'}
                           className={`p-3 rounded-xl border text-sm font-black transition cursor-pointer ${paymentCondition === 'credito' ? 'bg-amber-50 border-amber-500 text-amber-900 ring-2 ring-amber-500/20' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}`}
                         >
@@ -2054,7 +2123,7 @@ export const PointOfSale: React.FC<{
                       <span className="text-xs sm:text-sm font-black text-slate-800 uppercase tracking-wide">Método de Pago</span>
                       <button
                         type="button"
-                        onClick={() => { setIsMixedPaymentOpen(!isMixedPaymentOpen); setTransfer(emptySaleTransfer); setMixedTransferOpen(false); setTransferAmount(''); }}
+                        onClick={() => { if (bdvVerifiedPayment) { alert('Quita el pago verificado antes de salir del cobro mixto.'); return; } setIsMixedPaymentOpen(!isMixedPaymentOpen); setTransfer(emptySaleTransfer); setMixedTransferOpen(false); setTransferAmount(''); }}
                         className="text-xs sm:text-sm text-indigo-600 hover:text-indigo-700 font-bold underline cursor-pointer"
                       >
                         {isMixedPaymentOpen ? 'Volver a Pago Único' : 'Dividir Pago Mixto'}
@@ -2120,6 +2189,7 @@ export const PointOfSale: React.FC<{
                           >
                             <div>
                               <span className="font-bold text-slate-900">{salePaymentLabel(pay)}:</span>{' '}
+                              {pay.bdvApprovalCode && <span className="mr-2 text-emerald-700">Verificado · Ref. {pay.referencia}</span>}
                               {pay.referencia_pos && <span className="mr-2 text-slate-600">Ref. {pay.referencia_pos}</span>}
                               <span className="font-mono text-indigo-700 font-black">
                                 {pay.moneda === 'Bs' ? `${pay.monto.toFixed(2)} Bs` : `$${pay.monto.toFixed(2)}`}
@@ -2384,7 +2454,7 @@ export const PointOfSale: React.FC<{
                     </div>}
 
                     {/* BDV Pago Móvil Live Verification Callout */}
-                    {paymentCondition === 'contado' && ((singlePaymentAccount || '').includes('Pago Móvil') || isMixedPaymentOpen) && (
+                    {paymentCondition === 'contado' && (isBdvMobileAccount(singlePaymentAccount) || isMixedPaymentOpen) && (
                       <div className="p-3.5 bg-red-50/70 border border-red-200 rounded-2xl space-y-2.5">
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2 text-red-700 font-black text-xs sm:text-sm">
@@ -2396,7 +2466,7 @@ export const PointOfSale: React.FC<{
                           </span>
                         </div>
 
-                        {bdvVerifiedData ? (
+                        {bdvVerifiedPayment ? (
                           <div className="bg-white p-3 rounded-xl border border-emerald-300 text-emerald-900 text-xs sm:text-sm space-y-2">
                             <div className="flex items-center justify-between">
                               <div className="flex items-center gap-2.5">
@@ -2404,29 +2474,30 @@ export const PointOfSale: React.FC<{
                                 <div>
                                   <span className="font-black block text-sm">Pago BDV Verificado</span>
                                   <span className="text-xs text-slate-500 font-mono">
-                                    Ref: {bdvVerifiedData.referencia} • {bdvVerifiedData.codigo_aprobacion}
+                                    Ref: {bdvVerifiedPayment.referencia} • {bdvVerifiedPayment.bdvApprovalCode}
                                   </span>
                                 </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => setShowBdvModal(true)}
-                                className="text-xs text-indigo-600 font-black hover:underline cursor-pointer"
-                              >
-                                Re-verificar
-                              </button>
+                              {bdvAccount && cents(remainingToPayUsd) > 0 && (
+                                <button type="button" onClick={() => setShowBdvModal(true)}
+                                  className="text-xs text-indigo-600 font-black hover:underline cursor-pointer">
+                                  Comprobar otro pago
+                                </button>
+                              )}
                             </div>
 
                             <div className="pt-2 border-t border-emerald-100 flex items-center justify-between text-xs sm:text-sm font-mono">
                               <span className="text-slate-600 font-bold">Monto Comprobado:</span>
                               <span className="font-black text-emerald-700 text-sm sm:text-base">
-                                {bdvVerifiedData.monto_bs.toLocaleString('es-VE', { minimumFractionDigits: 2 })} Bs
+                                {bdvVerifiedPayment.monto.toLocaleString('es-VE', { minimumFractionDigits: 2 })} Bs
                                 <span className="text-slate-500 font-bold ml-1.5">
-                                  (~${(bdvVerifiedData.monto_bs / effectiveExchangeRate).toFixed(2)} USD)
+                                  (~${bdvVerifiedPayment.monto_equivalente_usd.toFixed(2)} USD)
                                 </span>
                               </span>
                             </div>
                           </div>
+                        ) : !bdvAccount ? (
+                          <p className="text-xs text-slate-700">Selecciona una cuenta de Pago Móvil BDV en bolívares para comprobar el pago.</p>
                         ) : (
                           <div className="flex items-center justify-between gap-3">
                             <div>
@@ -2434,7 +2505,7 @@ export const PointOfSale: React.FC<{
                                 Comprueba en segundos que los Bolívares ingresaron a la cuenta BDV.
                               </p>
                               <p className="text-xs text-slate-500 font-mono font-bold mt-0.5">
-                                Monto Sugerido: {((isMixedPaymentOpen && remainingToPayUsd > 0.01 ? remainingToPayUsd : totalUsd) * effectiveExchangeRate).toFixed(2)} Bs
+                                Monto Sugerido: {bdvExpectedAmount.toFixed(2)} Bs
                               </p>
                             </div>
                             <button
@@ -2537,43 +2608,15 @@ export const PointOfSale: React.FC<{
       <ReceiptModal sale={lastSale} onClose={() => setLastSale(null)} />
 
       {/* BDV Live Payment Verification Modal */}
-      <BdvVerificationModal
-        isOpen={showBdvModal}
+      {showBdvModal && cart.length > 0 && paymentCondition === 'contado' && bdvAccount && <BdvVerificationModal
+        key={activeCompanyId}
         onClose={() => setShowBdvModal(false)}
-        expectedAmountBs={
-          isMixedPaymentOpen && remainingToPayUsd > 0.01
-            ? remainingToPayUsd * exchangeRate
-            : totalBs
-        }
-        expectedAmountUsd={
-          isMixedPaymentOpen && remainingToPayUsd > 0.01
-            ? remainingToPayUsd
-            : totalUsd
-        }
+        expectedAmountBs={bdvExpectedAmount}
+        saleExchangeRate={effectiveExchangeRate}
         initialCustomerPhone={customerPhone}
         initialCustomerRif={customerRif}
-        onVerificationSuccess={(res) => {
-          setBdvVerifiedData({
-            referencia: res.referencia,
-            codigo_aprobacion: res.codigo_aprobacion,
-            monto_bs: res.monto_bs,
-            fecha: res.fecha_transaccion,
-          });
-
-          // If in mixed payment mode, auto-add payment
-          if (isMixedPaymentOpen) {
-            handleAddMixedPayment('Pago Móvil BDV', res.monto_bs, res.referencia);
-          } else {
-            const verifiedUsd = res.monto_bs / exchangeRate;
-            // If the verified amount is less than totalUsd, suggest splitting or switch to mixed payments
-            if (verifiedUsd < totalUsd - 0.5) {
-              setIsMixedPaymentOpen(true);
-              handleAddMixedPayment('Pago Móvil BDV', res.monto_bs, res.referencia);
-            }
-          }
-          setShowBdvModal(false);
-        }}
-      />
+        onVerificationSuccess={handleBdvVerified}
+      />}
 
     </div>
   );

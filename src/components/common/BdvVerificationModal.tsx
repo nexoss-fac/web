@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import {
   ShieldCheck,
   CheckCircle2,
@@ -16,13 +16,11 @@ import {
 } from 'lucide-react';
 import { verifyBdvPagoMovil } from '../../services/api';
 import { BdvVerificationResponse } from '../../types';
-import { useStore } from '../../context/StoreContext';
 
 interface BdvVerificationModalProps {
-  isOpen: boolean;
   onClose: () => void;
   expectedAmountBs?: number;
-  expectedAmountUsd?: number;
+  saleExchangeRate: number;
   initialCustomerPhone?: string;
   initialCustomerRif?: string;
   onVerificationSuccess?: (result: BdvVerificationResponse) => void;
@@ -45,20 +43,17 @@ const VENEZUELAN_BANKS = [
 ];
 
 export const BdvVerificationModal: React.FC<BdvVerificationModalProps> = ({
-  isOpen,
   onClose,
   expectedAmountBs = 0,
-  expectedAmountUsd,
+  saleExchangeRate: exchangeRate,
   initialCustomerPhone = '',
   initialCustomerRif = '',
   onVerificationSuccess,
 }) => {
-  const { exchangeRate } = useStore();
-
   const [referencia, setReferencia] = useState('');
   const [bancoOrigen, setBancoOrigen] = useState('0102');
-  const [telefono, setTelefono] = useState(initialCustomerPhone);
-  const [cedula, setCedula] = useState(initialCustomerRif);
+  const [telefono, setTelefono] = useState(() => initialCustomerPhone.trim());
+  const [cedula, setCedula] = useState(() => initialCustomerRif.trim());
   const [fechaPago, setFechaPago] = useState(() => {
     const today = new Date();
     return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
@@ -82,7 +77,12 @@ export const BdvVerificationModal: React.FC<BdvVerificationModalProps> = ({
     }
   }, [expectedAmountBs]);
 
-  if (!isOpen) return null;
+  // One mounted form per checkout dialog. Ignore results from a closed form.
+  const isMounted = useRef(false);
+  useLayoutEffect(() => {
+    isMounted.current = true;
+    return () => { isMounted.current = false; };
+  }, []);
 
   const suggestedBs = expectedAmountBs > 0 ? parseFloat(expectedAmountBs.toFixed(2)) : 0;
   const isAmountModified = Math.abs(montoBs - suggestedBs) > 0.01;
@@ -121,7 +121,7 @@ export const BdvVerificationModal: React.FC<BdvVerificationModalProps> = ({
       setErrorMsg('El monto a verificar en Bs debe ser mayor a 0.');
       return;
     }
-    if (telefono.replace(/\\D/g, '').length < 10 || !cedula.trim()) {
+    if (telefono.replace(/\D/g, '').length < 10 || !cedula.trim()) {
       setErrorMsg('Completa el teléfono y la cédula/RIF del pagador.');
       return;
     }
@@ -145,15 +145,17 @@ export const BdvVerificationModal: React.FC<BdvVerificationModalProps> = ({
         fecha: fechaPago,
       });
 
+      if (!isMounted.current) return;
       setResult(response);
       if (response.aprobado && onVerificationSuccess) {
         onVerificationSuccess(response);
       }
     } catch (err: unknown) {
+      if (!isMounted.current) return;
       const message = err instanceof Error ? err.message : 'Error al conectar con la pasarela BDV';
       setErrorMsg(message);
     } finally {
-      setIsLoading(false);
+      if (isMounted.current) setIsLoading(false);
     }
   };
 
@@ -294,6 +296,9 @@ export const BdvVerificationModal: React.FC<BdvVerificationModalProps> = ({
             </p>
           </div>
 
+          <p className="text-xs text-slate-600">
+            Puedes usar el teléfono y documento de la factura o editarlos si paga otra persona. La factura no cambia.
+          </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {/* Referencia */}
             <div>
