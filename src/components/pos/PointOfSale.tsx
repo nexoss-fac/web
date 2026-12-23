@@ -1,3 +1,4 @@
+import {heldPosKey, readHeldPosDrafts, saveHeldPosDrafts, restoreHeldPosLines, holdBlocked, type HeldPosDraft} from '../../domain/heldPosDraft';
 import { FITGURT_DELIVERY_COMPANY_ID } from '../../domain/commercialDeliveryDate';
 import { BANK_TRANSFER, buildSaleTransfer, emptySaleTransfer, salePaymentLabel, validateSaleTransfers } from '../../domain/saleBankTransfer';
 import { isPointOfSaleAccount, normalizePointOfSaleReference, validatePointOfSaleReferences } from '../../domain/pointOfSaleReference';
@@ -144,6 +145,7 @@ export const PointOfSale: React.FC<{
 }> = ({ onNavigateToLayaways, industryTemplate = 'other', isMakdCompany = false }) => {
   const {
     activeCompanyId,
+    currentUser,
     products: fullProducts,
     posCatalogProducts,
     catalogStatus,
@@ -290,6 +292,12 @@ export const PointOfSale: React.FC<{
   const bdvVerifiedPayment = bdvVerifiedPayments.at(-1);
 
   // Post-sale Receipt Modal
+  const [resumedDraftId, setResumedDraftId] = useState<string | null>(null);
+  const [heldDrafts, setHeldDrafts] = useState<HeldPosDraft[]>([]);
+  const [heldScope, setHeldScope] = useState<string | null>(null);
+  const [heldError, setHeldError] = useState('');
+  const [heldListOpen, setHeldListOpen] = useState(false);
+  const holdKey = heldPosKey(activeCompanyId, currentUser?.uid || '');
   const [lastSale, setLastSale] = useState<Sale | null>(null);
   const invoiceDraftKey = `nexoss.invoice.v2:${activeCompanyId}:${invoicePrefix}`;
 
@@ -318,6 +326,13 @@ export const PointOfSale: React.FC<{
       else void manageInvoice(draftId, 'status').then(payload => {
         if (!active) return;
         if (payload.status === 'issued') {
+          if (holdKey) {
+            try {
+              const rows=readHeldPosDrafts(sessionStorage,holdKey).filter(row=>row.id!==draftId);
+              saveHeldPosDrafts(sessionStorage,holdKey,rows);
+              setHeldDrafts(rows);
+            } catch {setHeldError('La factura ya fue emitida; no se pudo actualizar la lista de espera.');}
+          }
           sessionStorage.removeItem(invoiceDraftKey);
           setInvoiceNumberError(`La factura ${payload.numero_factura} ya quedó emitida. Revísala en el historial.`);
         } else if (payload.status === 'cancelled') {
@@ -609,6 +624,7 @@ export const PointOfSale: React.FC<{
   };
 
   const handleClearCart = () => {
+    setResumedDraftId(null);
     setCreditDays(15);
     setBarcodeNotice('');
     setCart([]);
@@ -636,6 +652,74 @@ export const PointOfSale: React.FC<{
     setSinglePaymentAccount(current => current === BANK_TRANSFER || current.toLowerCase().includes('cashea') ? 'Efectivo USD' : current);
     setEditingPricingId(null);
     setMobileActiveView('catalog');
+  };
+
+  const resetForHeld = () => {
+    handleClearCart();
+    setCustomerAddress('');
+    setDeliveryOrder('');
+    setCustomerContactStatus('');
+    setPaymentCondition('contado');
+    setCustomSaleRate('');
+    setIsCustomSaleRate(false);
+    setInvoiceDate(getTodayVenezuela());
+    setIsCasheaSplitOpen(false);
+    setCasheaDownPercent(40);
+    setCasheaInstallments(3);
+    setCasheaDownAccount('Punto de Venta');
+    setSinglePaymentAccount('Efectivo USD');
+  };
+
+  // Parking is client-side only: no fiscal number, no stock movement, no payment.
+  // The current tab's session storage is scoped to authenticated company and cashier.
+  useEffect(() => {
+    setHeldScope(null);
+    setHeldDrafts([]);
+    setHeldError('');
+    setHeldListOpen(false);
+    resetForHeld();
+    if (!holdKey) return;
+    try { setHeldDrafts(readHeldPosDrafts(sessionStorage, holdKey)); setHeldScope(holdKey); }
+    catch { setHeldError('No se pudieron leer las ventas en espera. No se modificarán.'); }
+  }, [holdKey]);
+  const canEditHeld = !!holdKey && heldScope === holdKey && !finalizingRef.current && !invoiceRequest.current;
+  const parkSale = () => {
+    if (!holdKey || !canEditHeld || !cart.length) return;
+    try {
+      if (holdBlocked({ready:invoiceKeyReady, pendingSubmission:!!sessionStorage.getItem(invoiceDraftKey)||!!invoiceNumber||!!invoiceRecovery,
+        paymentStarted:!!mixedPayments.length||!!singleVoucher.trim()||!!mixedVoucher.trim()||!!casheaVoucher.trim()||!!transfer.reference.trim(),
+        activeModal:showBdvModal||isCasheaSplitOpen||mixedTransferOpen})) {
+        setHeldError('No pongas en espera una venta con cobro iniciado, referencia o emisión pendiente. Termina o revisa el cobro primero.');
+        return;
+      }
+      if (!window.confirm('Confirma que no has recibido ningún pago por esta venta. ¿Poner en espera sin cobrar?')) return;
+      const draft:HeldPosDraft={id:resumedDraftId || crypto.randomUUID(),savedAt:new Date().toISOString(),lines:cart.map(i=>({productId:i.product.id,quantity:i.quantity,customPrice:i.customPrice,customCost:i.customCost})),
+        customerName,customerLastName,customerRif,customerPhone,customerEmail,customerAddress,deliveryOrder,discountType,discountValue,applyIva,ivaIncluded,paymentCondition,creditDays,customSaleRate,isCustomSaleRate,invoiceDate};
+      const rows=[...readHeldPosDrafts(sessionStorage,holdKey).filter(row=>row.id!==draft.id),draft];
+      saveHeldPosDrafts(sessionStorage,holdKey,rows);
+      setHeldDrafts(rows);setHeldError('');resetForHeld();setBillingViewMode('expanded');setHeldListOpen(true);
+    } catch(error) { setHeldError(error instanceof Error?error.message:'No se pudo guardar la venta. El carrito sigue abierto.'); }
+  };
+  const resumeSale = (id:string) => {
+    if (!holdKey||!canEditHeld||cart.length||!invoiceKeyReady||!posCheckoutReady) return;
+    try {
+      if(sessionStorage.getItem(invoiceDraftKey)||invoiceNumber||invoiceRecovery) throw new Error('Revisa la emisión anterior antes de retomar otra venta.');
+      const rows=readHeldPosDrafts(sessionStorage,holdKey);
+      const d=rows.find(r=>r.id===id);if(!d)return;
+      const restored=restoreHeldPosLines(d,products);
+      // Keep the parked snapshot until server confirms issuance. A reload while active retains it.
+      resetForHeld();setResumedDraftId(d.id);setCart(restored);setHeldDrafts(rows);setHeldError('');
+      setCustomerName(d.customerName);setCustomerLastName(d.customerLastName);setCustomerRif(d.customerRif);setCustomerPhone(d.customerPhone);setCustomerEmail(d.customerEmail);setCustomerAddress(d.customerAddress);setDeliveryOrder(d.deliveryOrder);
+      setDiscountType(d.discountType);setDiscountValue(d.discountValue);setApplyIva(d.applyIva);setIvaIncluded(d.ivaIncluded);setPaymentCondition(d.paymentCondition);setCreditDays(allowShortCredit?d.creditDays:15);setCustomSaleRate(d.customSaleRate);setIsCustomSaleRate(d.isCustomSaleRate);
+      // A parked draft is not a fiscal document; always issue with current date and rate unless user explicitly changes them.
+      setInvoiceDate(getTodayVenezuela());setIsCustomSaleRate(false);setCustomSaleRate('');
+      setMobileActiveView('billing');setBillingViewMode('expanded');setHeldListOpen(false);
+    } catch(error) {setHeldError(error instanceof Error?error.message:'No se pudo retomar la venta.');}
+  };
+  const discardHeldSale=(id:string)=>{
+    if(!holdKey||!canEditHeld||id===resumedDraftId||!window.confirm('¿Eliminar solo este borrador sin emitir?'))return;
+    try{const rows=readHeldPosDrafts(sessionStorage,holdKey).filter(r=>r.id!==id);saveHeldPosDrafts(sessionStorage,holdKey,rows);setHeldDrafts(rows);setHeldError('');}
+    catch{setHeldError('No se pudo eliminar el borrador.');}
   };
 
   // Mixed Payment Helper
@@ -923,7 +1007,7 @@ export const PointOfSale: React.FC<{
     setIsFinalizing(true);
     try {
       // This key only deduplicates the POST; it does not reserve a number.
-      const saleId = sessionStorage.getItem(invoiceDraftKey) || crypto.randomUUID();
+      const saleId = sessionStorage.getItem(invoiceDraftKey) || resumedDraftId || crypto.randomUUID();
       sessionStorage.setItem(invoiceDraftKey, saleId);
       newSale = await recordSale({
       numero_factura: invoiceNumber,
@@ -967,6 +1051,14 @@ export const PointOfSale: React.FC<{
       return;
     }
 
+    if (holdKey && resumedDraftId) {
+      try {
+        const rows=readHeldPosDrafts(sessionStorage,holdKey).filter(row=>row.id!==resumedDraftId);
+        saveHeldPosDrafts(sessionStorage,holdKey,rows);
+        setHeldDrafts(rows);
+      } catch { setHeldError('Factura emitida; no se pudo actualizar la lista de espera.'); }
+    }
+
     // Guarda/actualiza el cliente por cédula o RIF para autocompletarlo en próximas facturas y equipos.
     if (customerRif.trim() && customerName.trim() && customerName.trim() !== 'Consumidor Final') {
       // El directorio de clientes no forma parte de la transacción de venta. Se guarda
@@ -991,7 +1083,7 @@ export const PointOfSale: React.FC<{
     }
 
     // Reset Form & open receipt
-    handleClearCart();
+    if (resumedDraftId) resetForHeld(); else handleClearCart();
     setInvoiceDate(getTodayVenezuela());
     setLastSale(newSale);
     finalizingRef.current = false;
@@ -1034,6 +1126,19 @@ export const PointOfSale: React.FC<{
         </div>
       </div>
 
+      <div className="rounded-xl border border-slate-200 bg-white p-2 space-y-2">
+        <button type="button" onClick={()=>setHeldListOpen(v=>!v)} className="text-sm font-bold text-indigo-700 flex gap-2 items-center"><Clock className="w-4 h-4"/>Ventas en espera ({heldScope===holdKey?heldDrafts.length:0})</button>
+        {heldError && <p role="alert" className="text-sm text-rose-700">{heldError}</p>}
+        {heldListOpen && heldScope===holdKey && <div className="space-y-1">
+          <p className="text-xs text-slate-500">Borradores de esta caja y pestaña. Sin facturar, sin reservar inventario. Retoma antes de cerrar la pestaña.</p>
+          {!heldDrafts.length && <p className="text-sm">No hay ventas en espera.</p>}
+          {heldDrafts.map(d=><div key={d.id} className="flex flex-wrap items-center gap-2 rounded border p-2">
+            <span className="flex-1 text-sm">{d.customerName||'Consumidor final'} · {d.lines.reduce((a,l)=>a+l.quantity,0)} artículos · {new Date(d.savedAt).toLocaleTimeString('es-VE')}</span>
+            <button type="button" className="text-indigo-700 font-bold disabled:opacity-40" disabled={!canEditHeld||!!cart.length||!invoiceKeyReady||!posCheckoutReady} onClick={()=>resumeSale(d.id)}>Retomar</button>
+            <button type="button" className="text-rose-700 disabled:opacity-40" disabled={!canEditHeld||d.id===resumedDraftId} onClick={()=>discardHeldSale(d.id)}>Eliminar</button>
+          </div>)}
+        </div>}
+      </div>
       {/* Mobile Segmented View Switcher (Optimizado para Teléfonos) */}
       <div className="lg:hidden flex items-center bg-slate-200/80 p-1 rounded-2xl text-xs font-bold w-full shadow-2xs">
         <button
@@ -1553,6 +1658,10 @@ export const PointOfSale: React.FC<{
                     </button>
                   )}
 
+                  <button type="button" onClick={parkSale} disabled={!canEditHeld||isFinalizing} className="text-xs font-bold text-indigo-700 border border-indigo-200 bg-indigo-50 px-3 py-2 rounded-xl flex items-center gap-1 disabled:opacity-40">
+                    <Clock className="w-4 h-4"/> Poner en espera
+                  </button>
+                  {heldError&&<span role="alert" className="text-xs text-rose-700">{heldError}</span>}
                   <button
                     type="button"
                     onClick={handleClearCart}
