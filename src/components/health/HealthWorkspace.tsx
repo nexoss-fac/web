@@ -15,6 +15,7 @@ import React, { lazy, Suspense, useCallback, useEffect, useId, useRef, useState 
 import { CalendarDays, ClipboardPlus, FileText, FlaskConical, HeartPulse, Plus, Printer, Search, Stethoscope, Users, Wallet, X } from 'lucide-react';
 import { openClinicalReportPrint } from './clinicalReportPrint';
 import { addClinicalReportOutline, addIndicationSection, clinicalHistoryKeys, patientClinicalHistory, printableClinicalDocument, recentMedicationNames, removeEmptyClinicalReportHeadings, removeEmptyIndicationSections } from './clinicalWorkflow';
+import { clinicalHabitNames, clinicalHabitStatusChoices, isIntermedMedicalHistory, personalHistoryChoices, readGuidedConditions, readGuidedHabits, writeGuidedConditions, writeGuidedHabits } from './clinicalWorkflow';
 import { useCompanyDocumentIdentity } from '../../hooks/useCompanyDocumentIdentity';
 const InventoryManager = lazy(() => import('../inventory/InventoryManager').then((module) => ({ default: module.InventoryManager })));
 
@@ -128,6 +129,11 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
       }).catch(() => {});
     return () => request.abort();
   }, [headers]);
+  const guidedMedicalHistory = isIntermedMedicalHistory(companyName, isDoctor, Boolean(dentalCatalog));
+  const guidedHistoryForm = guidedMedicalHistory && formKind === 'clinicalHistory';
+  const selectedConditions = readGuidedConditions(form.chronicConditions ?? '');
+  const selectedHabits = readGuidedHabits(form.smokingHabits ?? '');
+
   const saveDentalCatalog = async (services: DentalService[], revision: number) => {
     const response = await fetch('/api/health/dental-catalog', {
       method: 'PUT', headers: headers(), body: JSON.stringify({ services, revision }),
@@ -232,6 +238,10 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
     }
     if (isDoctor && isClinicalIssuance(formKind) && !professional) {
       setFormError('Completa tu perfil profesional antes de emitir el documento.');
+      return;
+    }
+    if (guidedHistoryForm && ((form.chronicConditions?.trim().length ?? 0) > 4000 || (form.smokingHabits?.trim().length ?? 0) > 1000)) {
+      setFormError('Los antecedentes seleccionados y las notas exceden el espacio disponible. Acorta las notas antes de guardar.');
       return;
     }
     const payload: Record<string, unknown> = editingHistory
@@ -357,6 +367,7 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
         </section>
         <div className="mt-4 rounded-lg border border-slate-200 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">Historia médica</h3><button type="button" onClick={() => openForm('clinicalHistory')} className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-900">Completar historia médica</button></div><p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{record.patient.general_clinical_info || 'Sin información clínica general.'}</p>{record.patient.allergies && <p className="mt-2 text-sm text-amber-800"><strong>Alergias:</strong> {record.patient.allergies}</p>}{record.patient.current_medications && <p className="mt-2 whitespace-pre-wrap text-sm text-slate-700"><strong>Medicamentos actuales:</strong> {record.patient.current_medications}</p>}</div><div className="mt-4 flex flex-wrap gap-2">{openButtons.map(({ kind, label, icon: Icon }) => <button key={kind} onClick={() => openForm(kind)} className="rounded-lg bg-[#102b4c] px-3.5 py-2.5 text-sm font-semibold text-white"><Icon className="mr-1.5 inline h-4 w-4" />{label}</button>)}</div></section>
         {companyId && record.patient.id === selectedId && !dentalCatalog && (isDoctor || canManagePayments) && <ClinicQuoteEditor key={companyId + '/' + selectedId} companyId={companyId} patient={{id:selectedId,name:[record.patient.first_name,record.patient.last_name].filter(Boolean).join(' ')}} services={activeDentalServices.map(s=>s.name)} />}
+        {guidedMedicalHistory && companyId && record.patient.id === selectedId && <p className="text-sm text-slate-600">Para adjuntar fotos o resultados, usa los estudios médicos privados de este expediente.</p>}
         {companyId && record.patient.id === selectedId && <DentalStudiesPanel medical companyId={companyId} patientId={selectedId} visits={record.consultations} />}
         {dentalCatalog && companyId && record.patient.id === selectedId && <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
           <h3 className="font-semibold">Expediente odontológico</h3>
@@ -411,12 +422,40 @@ export const HealthWorkspace: React.FC<{ canManagePayments?: boolean; canManageI
           </select>
         </label>}
         <div className="space-y-4">
+          {guidedHistoryForm && <p className="text-sm text-slate-600">Marca los antecedentes y hábitos que hayas evaluado. Lo que no se seleccione queda sin evaluar.</p>}
           {formGroups(formKind).map(({ label, fields }, index) => <fieldset key={label || index} className="grid min-w-0 gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-2">
             {label && <legend className="px-1 text-sm font-semibold text-slate-700">{label}</legend>}
             {fields.map((field, fieldIndex) => <div key={field.key} className={field.wide ? 'sm:col-span-2' : ''}>
-              <label htmlFor={modalTitleId + '-' + field.key} className="mb-1 block text-sm text-slate-700">{field.label}</label>
+              {guidedHistoryForm && field.key === 'chronicConditions' ? <fieldset className="space-y-2 rounded-lg border border-slate-200 p-3">
+                <legend className="px-1 text-sm font-medium">Antecedentes personales</legend>
+                <div className="flex flex-wrap gap-2">
+                  {personalHistoryChoices.map(choice => <label key={choice} className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-slate-300 px-3 text-sm">
+                    <input type="checkbox" checked={selectedConditions.selected.includes(choice)} onChange={event => {
+                      const next = event.target.checked ? [...selectedConditions.selected, choice] : selectedConditions.selected.filter(item => item !== choice);
+                      setField(field.key, writeGuidedConditions(next, selectedConditions.notes));
+                    }} />{choice}
+                  </label>)}
+                </div>
+                <label htmlFor={modalTitleId + '-guided-conditions'} className="block text-sm">Otras condiciones u observaciones</label>
+                <textarea id={modalTitleId + '-guided-conditions'} rows={2} className={fieldClass} value={selectedConditions.notes}
+                  onChange={event => setField(field.key, writeGuidedConditions(selectedConditions.selected, event.target.value))} />
+              </fieldset> : guidedHistoryForm && field.key === 'smokingHabits' ? <fieldset className="space-y-3 rounded-lg border border-slate-200 p-3">
+                <legend className="px-1 text-sm font-medium">Hábitos</legend>
+                <div className="grid gap-3 sm:grid-cols-2">{clinicalHabitNames.map(habit => <label key={habit} className="block text-sm">{habit}
+                  <select className={fieldClass} value={selectedHabits.statuses[habit] ?? ''} onChange={event =>
+                    setField(field.key, writeGuidedHabits({ ...selectedHabits.statuses, [habit]: event.target.value }, selectedHabits.notes))}>
+                    <option value="">Sin evaluar</option>
+                    {clinicalHabitStatusChoices.map(status => <option key={status} value={status}>{status}</option>)}
+                  </select>
+                </label>)}</div>
+                <label htmlFor={modalTitleId + '-guided-habits'} className="block text-sm">Observaciones sobre hábitos</label>
+                <textarea id={modalTitleId + '-guided-habits'} rows={2} className={fieldClass} value={selectedHabits.notes}
+                  onChange={event => setField(field.key, writeGuidedHabits(selectedHabits.statuses, event.target.value))} />
+              </fieldset> : <>
+              <label htmlFor={modalTitleId + '-' + field.key} className="mb-1 block text-sm text-slate-700">{guidedMedicalHistory && formKind === 'consultation' && field.key === 'symptoms' ? 'Enfermedad actual' : guidedHistoryForm && field.key === 'personalHistory' ? 'Otros antecedentes personales' : field.label}</label>
               {field.key === 'bloodType' ? <PatientBloodTypeSelect id={modalTitleId + '-bloodType'} value={form.bloodType || ''} onChange={value=>setField('bloodType',value)} className={fieldClass} /> : field.wide ? <textarea id={modalTitleId + '-' + field.key} ref={field.key === 'instructions' ? indicationInput : formKind === 'report' && field.key === 'content' ? reportEditor : undefined} required={field.required && !(formKind === 'report' && field.key === 'content')} rows={field.key === 'content' ? 8 : 3} value={form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />
                 : <input id={modalTitleId + '-' + field.key} autoFocus={index === 0 && fieldIndex === 0} required={field.required && !(field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind))} readOnly={field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind)} type={field.type || 'text'} value={field.key === 'providerName' && isDoctor && isClinicalIssuance(formKind) ? professional?.fullName || '' : form[field.key] ?? ''} onChange={event => setField(field.key, event.target.value)} className={fieldClass} />}
+              </>}
               {dentalCatalog && isDoctor && formPatient?.id === selectedId && field.wide && availableDictationCharacters(field.key, form[field.key]) > 0 && (formKind === 'clinicalHistory' || formKind === 'consultation') &&
                 <div className="mt-2">
                   <button type="button" aria-expanded={dictationField === field.key} className="rounded-lg border border-teal-700 px-3 py-1.5 text-xs font-semibold text-teal-900" onClick={() => setDictationField(current => current === field.key ? null : field.key)}>Dictar: {field.label}</button>
