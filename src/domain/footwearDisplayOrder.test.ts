@@ -106,3 +106,32 @@ test('legacy catalog rows join an unambiguous model but filters do not hide refe
   const generic = { ...legacy, id: 'generic', nombre: 'Zapato deportivo Nike' };
   assert.equal(groupFootwearModels([generic, { ...generic, id: 'other-generic' }]).length, 2);
 });
+
+test('purchase cards separate 9060 colorways without splitting their sizes', () => {
+  const base = { marca: 'New Balance', modelo: '9060', es_original: false };
+  const cream = [40, 41, 42, 43, 44].map(size => shoe('cream-' + size, String(size), {
+    ...base, nombre: 'Estilo New Balance 9060 Rain Cloud gris crema (réplica)', color: 'Gris con crema',
+  }));
+  const black = [40, 41, 42, 43, 44].map(size => shoe('black-' + size, String(size), {
+    ...base, nombre: 'Estilo New Balance 9060 Triple Black (réplica)', color: 'Negro',
+  }));
+  const catalog = [...cream, ...black];
+  const groups = groupFootwearModels(catalog, catalog, { splitByColor: true });
+  assert.deepEqual(groups.map(g => g.representative.color), ['Gris con crema', 'Negro']);
+  assert.deepEqual(groups.map(g => g.variants.map(v => v.talla)), [
+    ['44', '43', '42', '41', '40'], ['44', '43', '42', '41', '40'],
+  ]);
+  assert.deepEqual(groups.map(g => new Set(g.variants.map(v => v.color)).size), [1, 1]);
+  assert.equal(groupFootwearModels(catalog).length, 1, 'other views keep their grouping');
+});
+
+test('purchase cards do not combine unspecified colors or associate a legacy row with the wrong color', () => {
+  const legacy = shoe('legacy', '40', { modelo: undefined });
+  const black = shoe('black', '42');
+  const white = shoe('white', '42', { color: 'Blanco' });
+  const noColor1 = shoe('unknown-1', '41', { color: '' });
+  const noColor2 = shoe('unknown-2', '43', { color: 'Sin color' });
+  const catalog = [legacy, black, white, noColor1, noColor2];
+  const groups = groupFootwearModels(catalog, catalog, { splitByColor: true });
+  assert.deepEqual(groups.map(g => g.variants.map(v => v.id)), [['black', 'legacy'], ['white'], ['unknown-1'], ['unknown-2']]);
+});

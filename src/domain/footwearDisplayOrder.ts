@@ -106,9 +106,17 @@ export function availableScannedFootwearSizes<T extends FootwearScanVariant>(sca
     .sort((left, right) => compareFootwearSizesDesc(left.talla, right.talla));
 }
 
-export function groupFootwearModels<T extends FootwearScanVariant>(visible: readonly T[], catalog: readonly T[] = visible) {
+export function groupFootwearModels<T extends FootwearScanVariant>(
+  visible: readonly T[],
+  catalog: readonly T[] = visible,
+  { splitByColor = false }: { splitByColor?: boolean } = {},
+) {
   const identity = (product: T) => [knownIdentity(product.marca), normalizeIdentity(product.genero), product.es_original ?? null];
-  const modelKey = (product: T, model: string) => JSON.stringify(['model', ...identity(product), model]);
+  const modelKey = (product: T, model: string) => {
+    const color = knownIdentity(product.color);
+    if (splitByColor && !color) return JSON.stringify(['sku', product.id]);
+    return JSON.stringify(['model', ...identity(product), model, ...(splitByColor ? [color] : [])]);
+  };
   const legacyKey = (product: T) => {
     const name = descriptiveName(product);
     return knownIdentity(product.marca) && knownIdentity(product.color) && name
