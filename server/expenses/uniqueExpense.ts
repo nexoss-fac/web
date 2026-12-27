@@ -42,9 +42,12 @@ INSERT INTO expenses (
   comprobante_ref, registrado_por, notas, foto_factura, metodo_pago, cuenta_transferencia_id,
   dedup_reference, dedup_rif, dedup_payee, dedup_bank
 )
-SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, ref, rif, payee, bank
+-- El tipo explícito debe ser el mismo en CTE, INSERT y búsqueda de ID.
+SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, $8::text,
+  $9::numeric, $10::numeric, $11::numeric, $12::numeric, $13::text, $14::text,
+  $15::text, $16::text, $17::text, $18::text, ref, rif, payee, bank
 FROM checked c
-WHERE c.ref IS NULL OR EXISTS (SELECT 1 FROM expenses WHERE id = $1)
+WHERE c.ref IS NULL OR EXISTS (SELECT 1 FROM expenses WHERE id = $1::text)
 OR NOT EXISTS (
   SELECT 1 FROM expenses old
   WHERE old.comprobante_ref IS NOT NULL
