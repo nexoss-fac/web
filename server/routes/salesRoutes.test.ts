@@ -346,3 +346,29 @@ test('plazo de 7 días se guarda en la misma transacción que el folio, solo par
   assert.match(calls[0].join('\n'), /SET plazo_credito_dias = 7/);
   assert.match(calls[0].join('\n'), /UPDATE shoe_products/);
 });
+
+test('corrección de efectivo a POS: solo administración MAKD, voucher y monto requeridos, sin fallback', async () => {
+  const transactions:any[]=[];
+  const sql={query:(query:string,params:unknown[])=>({query,params}), transaction:async (statements:any[])=>{
+    transactions.push(statements);
+    return [[],[],[],[{invoice:'MK-TEST-000001',after_payment:{cuenta:'Punto de Venta',moneda:'Bs',monto:9492.23}}]];
+  }};
+  const ctx=setup({getNeonSql:()=>sql});
+  const handler=ctx.routes.get('POST /api/sales/:id/correct-cash-to-pos')!;
+  const tenant={companyId:MAKD_CREDIT_COMPANY_ID,industryTemplate:'footwear',role:'owner',uid:'owner-test'};
+  const params={id:'12345678-1234-4234-8234-123456789abc'};
+  const body={paymentId:'payment-test',reference:'000123',amountBs:9492.23,reason:'Error seleccionando la cuenta'};
+  for(const member of [undefined,{...tenant,role:'cashier'},{...tenant,role:'supervisor'},{...tenant,companyId:FITGURT_DELIVERY_COMPANY_ID}])
+    assert.equal((await call(handler,{tenant:member,params,body})).status,403);
+  for(const bad of [{...body,reference:''},{...body,amountBs:-1},{...body,amountBs:1.001},{...body,reason:''}])
+    assert.equal((await call(handler,{tenant,params,body:bad})).status,400);
+  assert.equal(transactions.length,0);
+  const result=await call(handler,{tenant,params,body});
+  assert.equal(result.status,200); assert.equal(result.body.invoice,'MK-TEST-000001');
+  assert.equal(transactions.length,1);
+  assert.match(transactions[0][3].query,/UPDATE sales_transactions s SET pagos=/);
+  assert.match(transactions[0][3].query,/INSERT INTO nexoss_cash_to_pos_corrections/);
+  assert.deepEqual(transactions[0][3].params,[params.id,'payment-test','000123',9492.23,'owner-test',body.reason]);
+  assert.equal(ctx.getStore().products[0].stock,5);
+  assert.equal(ctx.getStore().sales.length,0);
+});
