@@ -1,5 +1,6 @@
 import { MAKD_CREDIT_COMPANY_ID } from '../../domain/makdCreditCompany';
-import { salePaymentLabel } from '../../domain/saleBankTransfer';
+import { BANK_TRANSFER, salePaymentLabel } from '../../domain/saleBankTransfer';
+import { canCorrectPayment, isCorrectionAccount, parsePaymentCorrection } from '../../domain/paymentCorrection';
 import React, { useState, useMemo } from 'react';
 import {
   TrendingUp,
@@ -48,7 +49,7 @@ import {
 import * as XLSX from 'xlsx';
 import { useStore } from '../../context/StoreContext';
 import { COMPANY_INDUSTRIES, resolveIndustryTemplate } from '../../domain/companyIndustries';
-import { Sale, ReportPeriod } from '../../types';
+import { Sale, SalePayment, Currency, ReportPeriod } from '../../types';
 import { ReceiptModal } from '../common/ReceiptModal';
 import { DailySalesChart } from './DailySalesChart';
 import { GoogleSheetsSyncModal } from '../common/GoogleSheetsSyncModal';
@@ -59,7 +60,7 @@ import { getTodayVenezuela, getYesterdayVenezuela, getSaleDateKey } from '../../
 export const SalesReports: React.FC = () => {
   const industry = COMPANY_INDUSTRIES[resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry'))];
   const isFootwear = resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry')) === 'footwear';
-  const { sales, activeCompanyId, userRole, exchangeRate, products, bcvInfo, isBcvSyncing, syncBcvRate, updateSaleDate, updateSaleDetails, voidSale } = useStore();
+  const { accounts, sales, activeCompanyId, userRole, exchangeRate, products, bcvInfo, isBcvSyncing, syncBcvRate, updateSaleDate, updateSaleDetails, voidSale } = useStore();
 
   const [period, setPeriod] = useState<ReportPeriod>('este_mes');
   const [customStartDate, setCustomStartDate] = useState('');
@@ -105,26 +106,44 @@ export const SalesReports: React.FC = () => {
     }
   };
   const [correctingPayment, setCorrectingPayment] = useState(false);
-  const correctCashToPos = async (sale: Sale) => {
-    const payment = sale.pagos[0];
-    const reference = window.prompt('Referencia del voucher del Punto de Venta:')?.trim();
-    if (!reference) return;
-    const rawAmount = window.prompt('Monto real cobrado en Bs (sin separador de miles):', Number(sale.total_bs).toFixed(2));
-    if (!rawAmount) return;
-    const amountBs = Number(rawAmount.replace(',', '.'));
-    if (!Number.isFinite(amountBs) || amountBs <= 0) return window.alert('Introduce el monto válido en Bs.');
-    const reason = window.prompt('Motivo de corrección:', 'Registrado por error como efectivo USD')?.trim();
-    if (!reason || reason.length < 8) return;
-    if (!window.confirm('Factura ' + sale.numero_factura + ': reclasificar $' + payment.monto + ' de efectivo USD a Punto de Venta por Bs ' + amountBs.toFixed(2) + ', voucher ' + reference + '. No cambia el total ni la factura.')) return;
+  const [paymentCorrection, setPaymentCorrection] = useState<{sale: Sale; payment: SalePayment} | null>(null);
+  const [correctionChoice, setCorrectionChoice] = useState('');
+  const [correctionReference, setCorrectionReference] = useState('');
+  const [correctionBank, setCorrectionBank] = useState('');
+  const [correctionReason, setCorrectionReason] = useState('');
+  const [correctionAmount, setCorrectionAmount] = useState('');
+  const correctionMethods = paymentCorrection ? [
+    ...accounts.filter(a=>isCorrectionAccount(a.nombre,a.moneda)).map(a=>({name:a.nombre,currency:a.moneda})),
+    {name:BANK_TRANSFER,currency:'Bs' as Currency},{name:BANK_TRANSFER,currency:'USD' as Currency},
+  ].filter(a=>a.name!==paymentCorrection.payment.cuenta || a.currency!==paymentCorrection.payment.moneda) : [];
+  const correctionTarget = correctionMethods.find(a=>JSON.stringify([a.name,a.currency])===correctionChoice);
+  const openPaymentCorrection = (sale: Sale,payment: SalePayment) => {
+    setPaymentCorrection({sale,payment}); setCorrectionChoice(''); setCorrectionReference('');
+    setCorrectionBank(''); setCorrectionReason(''); setCorrectionAmount('');
+  };
+  const chooseCorrectionMethod = (choice: string) => {
+    setCorrectionChoice(choice); setCorrectionReference(''); setCorrectionBank('');
+    const target=correctionMethods.find(a=>JSON.stringify([a.name,a.currency])===choice);
+    if (!target || !paymentCorrection) return setCorrectionAmount('');
+    const {sale,payment}=paymentCorrection;
+    setCorrectionAmount((payment.monto_equivalente_usd*(target.currency==='Bs'?sale.total_bs/sale.total_usd:1)).toFixed(2));
+  };
+  const submitPaymentCorrection = async () => {
+    if (!paymentCorrection || !correctionTarget || correctingPayment) return;
+    const {sale,payment}=paymentCorrection;
+    const body={paymentId:payment.id,source:payment.cuenta,sourceCurrency:payment.moneda,
+      method:correctionTarget.name,currency:correctionTarget.currency,amount:Number(correctionAmount.replace(',','.')),
+      reference:correctionReference,bank:correctionBank,reason:correctionReason};
+    if (!parsePaymentCorrection(body)) return window.alert('Completa el método, monto, referencia y motivo de al menos 8 caracteres.');
+    if (!window.confirm(`Factura ${sale.numero_factura}: cambiar ${payment.cuenta} a ${body.method} por ${body.currency} ${body.amount.toFixed(2)}. Los totales y el inventario no cambian. Confirma que el comprobante real coincide.`)) return;
     setCorrectingPayment(true);
     try {
-      const response = await fetch('/api/sales/' + encodeURIComponent(sale.id) + '/correct-cash-to-pos', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paymentId:payment.id, reference, amountBs, reason }),
+      const response=await fetch('/api/sales/'+encodeURIComponent(sale.id)+'/correct-payment-method',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),
       });
-      const result = await response.json().catch(() => ({}));
+      const result=await response.json().catch(()=>({}));
       if (!response.ok || !result.success) return window.alert(result.error || 'No se confirmó la corrección.');
-      window.alert('Método de pago corregido. El cambio conserva historial.');
+      window.alert('Método de pago corregido y auditado.');
       window.location.reload();
     } catch { window.alert('No se confirmó la corrección. Revisa el historial antes de reintentar.'); }
     finally { setCorrectingPayment(false); }
@@ -1839,18 +1858,16 @@ export const SalesReports: React.FC = () => {
                               <span className="font-bold shrink-0 ml-1">
                                 ${Number(p.monto_equivalente_usd ?? 0).toFixed(2)}
                               </span>
+                            {activeCompanyId===MAKD_CREDIT_COMPANY_ID && userRole==='admin' && sale.estado==='completada'
+                              && getSaleDateKey(sale.fecha)===getTodayVenezuela() && canCorrectPayment(p) && (
+                              <button type="button" className="text-indigo-700 hover:underline text-xs font-semibold shrink-0"
+                                disabled={correctingPayment} onClick={()=>openPaymentCorrection(sale,p)}
+                                aria-label={`Corregir método de pago ${sale.numero_factura} ${p.cuenta}`}>Corregir</button>
+                            )}
                             </div>
                           );
                         })}
 
-                        {activeCompanyId === MAKD_CREDIT_COMPANY_ID && userRole === 'admin' && sale.estado === 'completada'
-                          && sale.condicion_pago === 'contado' && getSaleDateKey(sale.fecha) === getTodayVenezuela()
-                          && sale.pagos.length === 1 && sale.pagos[0].cuenta === 'Efectivo USD' && sale.pagos[0].moneda === 'USD' && (
-                          <button type="button" disabled={correctingPayment} onClick={() => void correctCashToPos(sale)}
-                            className="text-indigo-700 hover:underline text-xs font-semibold disabled:opacity-50">
-                            Corregir a Punto de Venta
-                          </button>
-                        )}
                         {/* If sale includes Cashea and is a split payment */}
                         {sale.pagos.some((p) => (p.cuenta || '').toLowerCase().includes('cashea')) && sale.pagos.length > 1 && (
                           <div className="px-1.5 py-0.5 rounded bg-amber-100/70 border border-amber-300/80 text-[9px] font-bold text-amber-900 flex items-center justify-between">
@@ -1897,6 +1914,40 @@ export const SalesReports: React.FC = () => {
           </table>
         </div>
       </div>
+
+      {paymentCorrection && (
+          <div className="fixed inset-0 z-[100] bg-black/50 flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="payment-correction-title">
+            <div className="bg-white rounded-xl shadow-xl p-4 space-y-3 w-full max-w-md max-h-[90vh] overflow-y-auto">
+              <h3 id="payment-correction-title" className="font-bold text-slate-900">Corregir método de pago</h3>
+              <p className="text-sm">Factura {paymentCorrection.sale.numero_factura}: {paymentCorrection.payment.cuenta} · ${paymentCorrection.payment.monto_equivalente_usd.toFixed(2)}</p>
+              <label className="block text-sm font-semibold">Método correcto
+                <select className="block w-full border rounded p-2 mt-1" value={correctionChoice} onChange={e=>chooseCorrectionMethod(e.target.value)} disabled={correctingPayment}>
+                  <option value="">Selecciona el método</option>
+                  {correctionMethods.map(a=><option key={JSON.stringify([a.name,a.currency])} value={JSON.stringify([a.name,a.currency])}>{a.name} ({a.currency})</option>)}
+                </select>
+              </label>
+              {correctionTarget && <>
+                <label className="block text-sm font-semibold">Monto real ({correctionTarget.currency})
+                  <input className="block w-full border rounded p-2 mt-1" inputMode="decimal" value={correctionAmount} onChange={e=>setCorrectionAmount(e.target.value)} disabled={correctingPayment}/>
+                </label>
+                {correctionTarget.name===BANK_TRANSFER && <label className="block text-sm font-semibold">Banco receptor
+                  <input className="block w-full border rounded p-2 mt-1" value={correctionBank} onChange={e=>setCorrectionBank(e.target.value)} maxLength={100} disabled={correctingPayment}/>
+                </label>}
+                {!correctionTarget.name.startsWith('Efectivo ') && <label className="block text-sm font-semibold">{correctionTarget.name==='Punto de Venta'?'Voucher':'Referencia del pago'}
+                  <input className="block w-full border rounded p-2 mt-1" value={correctionReference} onChange={e=>setCorrectionReference(e.target.value)} maxLength={80} disabled={correctingPayment}/>
+                </label>}
+              </>}
+              <label className="block text-sm font-semibold">Motivo de la corrección
+                <textarea className="block w-full border rounded p-2 mt-1" value={correctionReason} onChange={e=>setCorrectionReason(e.target.value)} maxLength={500} disabled={correctingPayment}/>
+              </label>
+              <p className="text-xs text-slate-600">Solo cobros inmediatos no conciliados y con caja abierta. Cashea financiado se rectifica por otro flujo; no se verifica ni cobra dinero desde aquí.</p>
+              <div className="flex gap-2 justify-end">
+                <button type="button" className="border rounded px-3 py-2" disabled={correctingPayment} onClick={()=>setPaymentCorrection(null)}>Cancelar</button>
+                <button type="button" className="bg-indigo-700 text-white rounded px-3 py-2 disabled:opacity-50" disabled={correctingPayment || !correctionTarget} onClick={()=>void submitPaymentCorrection()}>{correctingPayment?'Guardando…':'Guardar corrección'}</button>
+              </div>
+            </div>
+          </div>
+        )}
 
       {/* Printable Receipt Modal */}
       <ReceiptModal
