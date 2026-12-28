@@ -1,3 +1,4 @@
+import { CASH_TO_POS_AUDIT_SCHEMA, CASH_TO_POS_CORRECTION, parseCashToPosCorrection } from '../sales/cashToPosCorrection.ts';
 import { validatePointOfSaleReferences } from '../../src/domain/pointOfSaleReference.ts';
 import { FITGURT_DELIVERY_COMPANY_ID, requestedFitgurtCreditTerm } from '../../src/domain/commercialDeliveryDate.ts';
 import { INVOICE_CHECKOUT_UUID } from '../sales/invoiceCheckout.ts';
@@ -445,6 +446,35 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
       return res.json({ success: true, sale: store.sales[saleIndex] });
     }
     res.status(404).json({ success: false, error: 'Venta no encontrada' });
+  });
+
+  app.post('/api/sales/:id/correct-cash-to-pos', async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    const tenant = (req as TenantAuthenticatedRequest).tenant;
+    if (!tenant?.uid || !hasMakdCreditWorkspace(tenant.companyId, tenant.industryTemplate) ||
+      !['owner','admin'].includes(tenant.role)) {
+      return res.status(403).json({ success: false, error: 'Solo administración de MAKD Shop puede corregir este cobro.' });
+    }
+    const input = parseCashToPosCorrection(req.body);
+    if (!input || !INVOICE_CHECKOUT_UUID.test(req.params.id)) {
+      return res.status(400).json({ success: false, error: 'Indica el monto real en Bs, voucher y motivo.' });
+    }
+    try {
+      const sql = getNeonSql();
+      if (!sql) return res.status(503).json({ success:false,error:'No hay conexión con la base de MAKD Shop.' });
+      const result = await sql.transaction([
+        sql.query("SET LOCAL lock_timeout = '3s'", []),
+        sql.query(CASH_TO_POS_AUDIT_SCHEMA, []),
+        sql.query('LOCK TABLE sales_transactions, bank_reconciliations, cash_closures, accounting_entries, nexoss_workspace_state IN SHARE ROW EXCLUSIVE MODE', []),
+        sql.query(CASH_TO_POS_CORRECTION, [req.params.id,input.paymentId,input.reference,input.amountBs,tenant.uid,input.reason]),
+      ]);
+      const corrected = result[3]?.[0];
+      if (!corrected) return res.status(409).json({success:false,error:'No se corrigió el pago. Revisa el monto, fecha, voucher, cierre, conciliación y asiento o si ya fue corregido.'});
+      return res.json({success:true,invoice:corrected.invoice,payment:corrected.after_payment});
+    } catch (error) {
+      logger.error('No se confirmó la corrección de pago:',error);
+      return res.status(502).json({success:false,error:'No se confirmó el cambio. Revisa el historial antes de reintentar.'});
+    }
   });
 
   app.post('/api/sales/:id/rectify-unprinted', async (req, res) => {
