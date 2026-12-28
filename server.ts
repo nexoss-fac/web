@@ -1,3 +1,5 @@
+import { disabledCasheaForNewSale, hasCasheaSale } from './src/domain/companyPaymentProcesses.ts';
+import { registerCompanyPaymentProcessRoutes } from './server/routes/companyPaymentProcesses.ts';
 import { clinicalExtraDoctorSeats, hasInvitationSeat, validClinicalExtraDoctorSeats } from './server/multiempresa/platformStore.ts';
 import { registerCompanyNoticeSchedules } from './server/routes/companyNoticeSchedules.ts';
 import { EXPENSE_DUPLICATE_CONSTRAINTS, UPSERT_EXPENSE_WITH_CHECK } from './server/expenses/uniqueExpense.ts';
@@ -737,7 +739,7 @@ async function startServer() {
       } catch (error) {
         const message = error instanceof Error ? error.message : '';
         if (message.includes('Ya existe')) return res.status(409).json({ error: message });
-        if (message.includes('obligatoria') || message.includes('correo verificado') || message.includes('especialidad válida')) return res.status(400).json({ error: message });
+        if (message.includes('obligatoria') || message.includes('correo verificado') || message.includes('especialidad válida') || message.includes('procesos de cobro')) return res.status(400).json({ error: message });
         return res.status(503).json({ error: 'No se pudo crear la empresa.' });
       }
     }
@@ -747,7 +749,7 @@ async function startServer() {
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
       if (message.includes('Ya existe')) return res.status(409).json({ error: message });
-      return res.status(message.includes('obligatoria') || message.includes('identidad') || message.includes('especialidad válida') ? 400 : 503).json({ error: message || 'No se pudo crear la empresa.' });
+      return res.status(message.includes('obligatoria') || message.includes('identidad') || message.includes('especialidad válida') || message.includes('procesos de cobro') ? 400 : 503).json({ error: message || 'No se pudo crear la empresa.' });
     }
   });
 
@@ -1158,6 +1160,22 @@ async function startServer() {
     : createCompanyAccessMiddleware(PLATFORM_STORE));
 
   const adminOnly = requireTenantRole('owner', 'admin');
+  registerCompanyPaymentProcessRoutes(app, (companyId, actorUid, processes) => {
+    if (usePostgresControlPlane()) return getPostgresControlPlane().updatePaymentProcesses(companyId, actorUid, processes);
+    return PLATFORM_STORE.update(state => {
+      const actor = state.users.find(user => user.subject === actorUid);
+      const company = state.companies.find(item => item.id === companyId && item.status === 'active');
+      const membership = actor && state.memberships.find(member => member.userId === actor.id &&
+        member.companyId === companyId && member.status === 'active' && member.role === 'owner');
+      if (!company || !membership) return false;
+      company.workspace = { ...company.workspace, paymentProcesses: processes };
+      company.updatedAt = new Date().toISOString();
+      state.audit.push({ id: randomUUID(), actorUid, companyId, action: 'company.payment_processes_updated',
+        createdAt: new Date().toISOString(), metadata: processes });
+      return true;
+    });
+  });
+
   registerCompanyNoticeSchedules(app, adminOnly, getNeonSql);
   const pushDeviceAccess = requireTenantRole('owner', 'admin', 'collector');
   registerSharedContactsRoutes(app);
@@ -1976,8 +1994,17 @@ async function startServer() {
     }
 
     try {
+      // Keep schema initialization before tenant reads, as in the original seed
+      // route. Preflight every Cashea row before modifying products or sales.
       await initDatabaseSchema();
       const { products, sales } = req.body;
+      const processes = tenantStorageContext.getStore()?.paymentProcesses;
+      if (Array.isArray(sales)) {
+        for (const sale of sales.filter(item => disabledCasheaForNewSale(processes, item))) {
+          const [existing] = await sql`SELECT pagos,total_cashea_pendiente_usd FROM sales_transactions WHERE id = ${String(sale.id || '')} LIMIT 1`;
+          if (!hasCasheaSale(existing)) return res.status(403).json({ success: false, error: 'Cashea está deshabilitado para nuevas facturas de esta empresa.' });
+        }
+      }
 
       if (Array.isArray(products) && products.length > 0) {
         for (const p of products) {
@@ -2265,6 +2292,15 @@ async function startServer() {
     }
 
     const current = await readServerStore();
+    const paymentProcesses = tenantStorageContext.getStore()?.paymentProcesses;
+    if (Array.isArray(updates.sales)) {
+      const previousSales = new Map((current.sales || []).map((sale: any) => [String(sale.id), sale]));
+      for (const sale of updates.sales) {
+        if (disabledCasheaForNewSale(paymentProcesses, sale) && !hasCasheaSale(previousSales.get(String(sale.id)))) {
+          return res.status(403).json({ success: false, error: 'Cashea está deshabilitado para nuevos cobros de esta empresa.' });
+        }
+      }
+    }
     if (Array.isArray(updates.products)) {
       if (updates.allowReplaceProducts) {
         current.products = updates.products;

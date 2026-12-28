@@ -1,3 +1,5 @@
+import { useCompanyPaymentProcesses } from '../../hooks/useCompanyPaymentProcesses';
+import { isCasheaAccount } from '../../domain/companyPaymentProcesses';
 import {heldPosKey, readHeldPosDrafts, saveHeldPosDrafts, restoreHeldPosLines, holdBlocked, type HeldPosDraft} from '../../domain/heldPosDraft';
 import { FITGURT_DELIVERY_COMPANY_ID } from '../../domain/commercialDeliveryDate';
 import { BANK_TRANSFER, buildSaleTransfer, emptySaleTransfer, salePaymentLabel, validateSaleTransfers } from '../../domain/saleBankTransfer';
@@ -161,6 +163,11 @@ export const PointOfSale: React.FC<{
     setExchangeRateForDate,
   } = useStore();
   const products = posCatalogProducts ?? fullProducts;
+  const { view: paymentProcessView, error: paymentProcessError, retry: retryPaymentProcesses } = useCompanyPaymentProcesses(activeCompanyId || '');
+  const casheaEnabled = paymentProcessView?.processes.cashea === true;
+  const bdvVerificationEnabled = paymentProcessView?.processes.bdvVerification === true && paymentProcessView.bdvVerificationAvailable;
+  const paymentAccounts = accounts.filter(account => casheaEnabled || !isCasheaAccount(account.nombre));
+
   const industryKey = resolveIndustryTemplate(industryTemplate);
   const industry = COMPANY_INDUSTRIES[industryKey];
   const isMacizoNatural = /macizo\s*natural/i.test(localStorage.getItem('nexoss_active_company_name') || '');
@@ -262,7 +269,7 @@ export const PointOfSale: React.FC<{
   const [mixedVoucher, setMixedVoucher] = useState('');
   const [casheaVoucher, setCasheaVoucher] = useState('');
   const [mixedAccount, setMixedAccount] = useState('');
-  const selectedMixedAccount = accounts.some(account => account.nombre === mixedAccount) ? mixedAccount : accounts[0]?.nombre || '';
+  const selectedMixedAccount = paymentAccounts.some(account => account.nombre === mixedAccount) ? mixedAccount : paymentAccounts[0]?.nombre || '';
   const [mixedTransferOpen, setMixedTransferOpen] = useState(false);
   const [transfer, setTransfer] = useState(emptySaleTransfer);
   const [transferAmount, setTransferAmount] = useState('');
@@ -281,7 +288,7 @@ export const PointOfSale: React.FC<{
 
   // BDV Verification State
   const [showBdvModal, setShowBdvModal] = useState(false);
-  const bdvAccounts = accounts.filter(account => account.moneda === 'Bs' && isBdvMobileAccount(account.nombre));
+  const bdvAccounts = bdvVerificationEnabled ? accounts.filter(account => account.moneda === 'Bs' && isBdvMobileAccount(account.nombre)) : [];
   const pendingCasheaBdv = isMixedPaymentOpen ? mixedPayments.find(payment =>
     payment.id.startsWith('pay-inicial-') && bdvAccounts.some(account => account.nombre === payment.cuenta)
   ) : undefined;
@@ -732,7 +739,7 @@ export const PointOfSale: React.FC<{
     (isMixedPaymentOpen ? remainingToPayUsd : totalUsd) * effectiveExchangeRate;
 
   const handleAddMixedPayment = (accountName: string, amountInput: number, ref?: string, voucher?: string) => {
-    const acc = accounts.find((a) => a.nombre === accountName);
+    const acc = paymentAccounts.find((a) => a.nombre === accountName);
     if (!acc || amountInput <= 0) return;
 
     let eqUsd = 0;
@@ -813,7 +820,7 @@ export const PointOfSale: React.FC<{
 
   // The actual payment amounts use the same split shown in the preview.
   const handleApplyCasheaPlan = () => {
-    if (!casheaSplit || !casheaCanApply) return;
+    if (!casheaEnabled || !casheaSplit || !casheaCanApply) return;
     const { initialUsd: downUsd, pendingUsd: casheaPendingUsd, installmentUsd, initialPercent } = casheaSplit;
     const downAcc = selectedDownAccount;
     if (bdvVerifiedPayment && (!downAcc || bdvVerifiedPayments.some(payment =>
@@ -977,6 +984,9 @@ export const PointOfSale: React.FC<{
       ];
     }
 
+    if (!casheaEnabled && finalPayments.some(payment => isCasheaAccount(payment.cuenta))) {
+      alert('Cashea no está disponible para esta empresa. Cambia el método de cobro antes de emitir.'); return;
+    }
     const voucherError = validatePointOfSaleReferences(finalPayments);
     if (voucherError) { alert(voucherError); return; }
 
@@ -2239,9 +2249,10 @@ export const PointOfSale: React.FC<{
                       </button>
                     </div>
 
+                    {paymentProcessError && <p className="text-xs text-amber-800" role="alert">{paymentProcessError} Los cobros especiales permanecen ocultos. <button type="button" className="underline" onClick={retryPaymentProcesses}>Reintentar</button></p>}
                     {!isMixedPaymentOpen ? (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {accounts.map((acc, idx) => (
+                        {paymentAccounts.map((acc, idx) => (
                           <button
                             key={acc.id ? `acc-${acc.id}-${idx}` : `acc-${acc.nombre}-${idx}`}
                             type="button"
@@ -2325,7 +2336,7 @@ export const PointOfSale: React.FC<{
                             onChange={event => { setMixedAccount(event.target.value); setMixedVoucher(''); }}
                             className="flex-1 min-w-[130px] px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-800 font-semibold"
                           >
-                            {accounts.map((a, idx) => (
+                            {paymentAccounts.map((a, idx) => (
                               <option key={a.id ? `opt-acc-${a.id}-${idx}` : `opt-acc-${a.nombre}-${idx}`} value={a.nombre}>
                                 {a.nombre} ({a.moneda})
                               </option>
@@ -2395,7 +2406,7 @@ export const PointOfSale: React.FC<{
                     </div>
 
                     {/* Single Payment Cashea Warning */}
-                    {paymentCondition === 'contado' && !isMixedPaymentOpen && singlePaymentAccount === 'Cashea' && (
+                    {casheaEnabled && paymentCondition === 'contado' && !isMixedPaymentOpen && singlePaymentAccount === 'Cashea' && (
                       <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-2xl space-y-1.5 text-xs text-amber-900">
                         <div className="flex items-center gap-2 font-black text-sm">
                           <Clock className="w-4 h-4 text-amber-600" />
@@ -2408,7 +2419,7 @@ export const PointOfSale: React.FC<{
                     )}
 
                     {/* Asistente Plan Cashea: Inicial (Punto/Pago Móvil) + Saldo Cashea */}
-                    {paymentCondition === 'contado' && <div className="bg-amber-50/70 border border-amber-200 p-3.5 rounded-2xl space-y-2">
+                    {casheaEnabled && paymentCondition === 'contado' && <div className="bg-amber-50/70 border border-amber-200 p-3.5 rounded-2xl space-y-2">
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2">
                           <span className="px-2 py-0.5 rounded-md bg-amber-500 text-white font-black text-xs uppercase">
@@ -2563,7 +2574,7 @@ export const PointOfSale: React.FC<{
                     </div>}
 
                     {/* BDV Pago Móvil Live Verification Callout */}
-                    {paymentCondition === 'contado' && (isBdvMobileAccount(singlePaymentAccount) || isMixedPaymentOpen) && (
+                    {bdvVerificationEnabled && paymentCondition === 'contado' && (isBdvMobileAccount(singlePaymentAccount) || isMixedPaymentOpen) && (
                       <div className="p-3.5 bg-red-50/70 border border-red-200 rounded-2xl space-y-2.5">
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2 text-red-700 font-black text-xs sm:text-sm">
@@ -2717,7 +2728,7 @@ export const PointOfSale: React.FC<{
       <ReceiptModal sale={lastSale} onClose={() => setLastSale(null)} />
 
       {/* BDV Live Payment Verification Modal */}
-      {showBdvModal && cart.length > 0 && paymentCondition === 'contado' && bdvAccount && <BdvVerificationModal
+      {bdvVerificationEnabled && showBdvModal && cart.length > 0 && paymentCondition === 'contado' && bdvAccount && <BdvVerificationModal
         key={activeCompanyId}
         onClose={() => setShowBdvModal(false)}
         expectedAmountBs={bdvExpectedAmount}
