@@ -1,3 +1,4 @@
+import { disabledCasheaForNewSale, hasCasheaSale } from '../../src/domain/companyPaymentProcesses.ts';
 import { validatePointOfSaleReferences } from '../../src/domain/pointOfSaleReference.ts';
 import { FITGURT_DELIVERY_COMPANY_ID, requestedFitgurtCreditTerm } from '../../src/domain/commercialDeliveryDate.ts';
 import { INVOICE_CHECKOUT_UUID } from '../sales/invoiceCheckout.ts';
@@ -202,6 +203,13 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
     // Una venta nueva no puede traer totales inventados por el navegador. Con
     // NEXOSS_SALE_TOTALS=warn solo se registra el aviso (útil al migrar datos viejos).
     const alreadyStored = store.sales.some((item: any) => String(item.id) === String(s.id));
+    // Managed retries for an already issued sale return above. A disabled process
+    // prevents a new sale even if the browser submits a hidden Cashea account.
+    // Do not rewrite historical sales, installments or reconciliation records.
+    if ((managedCheckout || !alreadyStored) && disabledCasheaForNewSale(tenant?.paymentProcesses, s)) {
+      return res.status(403).json({ saved: false, error: 'Cashea está deshabilitado para nuevas facturas de esta empresa.' });
+    }
+
     if ((managedCheckout || !alreadyStored) && (s.estado || 'completada') === 'completada') {
       const voucherError = validatePointOfSaleReferences(s.pagos);
       if (voucherError) return res.status(400).json({ saved: false, error: voucherError });
@@ -398,6 +406,16 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
     // fallback snapshot; linked bank quotas cannot be replaced by an old client.
     const fields = ['pagos', 'total_positivo_inmediato_usd', 'total_cashea_pendiente_usd', 'estado_cashea', 'cashea_abonos'];
     const tenant = tenantStorageContext.getStore();
+    if (disabledCasheaForNewSale(tenant?.paymentProcesses, updates)) {
+      try {
+        const sql = getNeonSql();
+        const existing = sql ? (await sql`SELECT pagos,total_cashea_pendiente_usd FROM sales_transactions WHERE id = ${id} LIMIT 1`)[0]
+          : (await readServerStore()).sales.find((item: any) => String(item.id) === id);
+        if (!hasCasheaSale(existing)) return res.status(403).json({ success: false, error: 'Cashea está deshabilitado para nuevos cobros de esta empresa.' });
+      } catch {
+        return res.status(503).json({ success: false, error: 'No se pudo validar el cobro histórico de Cashea.' });
+      }
+    }
     const reconcileWrite = !!tenant && hasMakdCreditWorkspace(tenant.companyId, tenant.industryTemplate) && !!getNeonSql() && fields.some(key => Object.hasOwn(updates, key));
     if (reconcileWrite) {
       try {
