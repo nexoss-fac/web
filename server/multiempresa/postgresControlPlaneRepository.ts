@@ -1,3 +1,4 @@
+import { companyBdvVerificationAvailable, initialCompanyPaymentProcesses, parseCompanyPaymentProcesses, resolveCompanyPaymentProcesses, type CompanyPaymentProcesses } from '../../src/domain/companyPaymentProcesses.ts';
 import { initialHealthSpecialty } from '../../src/domain/dentalCatalog.ts';
 import { randomUUID } from 'node:crypto';
 import { INTERNAL_UID_PREFIX, internalLoginAddress, internalUsernameFromAddress, isReservedInternalAddress, normalizeInternalNamespace, normalizeInternalUsername } from '../../src/domain/internalUser.ts';
@@ -281,6 +282,8 @@ export class PostgresControlPlaneRepository implements TenantRepository {
       userId: row.user_id, companyId: row.company_id, slug: row.slug, companyStatus: row.company_status,
       industryTemplate: resolveIndustryTemplate(row.workspace?.industryTemplate, row.economic_activity || ''),
       ...(row.workspace?.healthSpecialty === 'dentistry' ? { healthSpecialty: 'dentistry' as const } : {}),
+      paymentProcesses: resolveCompanyPaymentProcesses(row.workspace?.paymentProcesses),
+      bdvVerificationAvailable: companyBdvVerificationAvailable(row.company_id, row.workspace?.paymentProcesses),
       membershipStatus: row.membership_status, role: row.role, collectorPermissions: row.collector_permissions || {},
       secretReference: row.secret_reference, encryptedConnectionSecret: row.encrypted_connection_secret,
       connectionStatus: row.connection_status || 'provisioning',
@@ -442,7 +445,7 @@ export class PostgresControlPlaneRepository implements TenantRepository {
     const companyInput = normalizeCompanyInput(input);
     const rawInput = input && typeof input === 'object' ? input as Record<string, unknown> : {};
     const industryTemplate = normalizeIndustryTemplate(rawInput.industryTemplate, companyInput.activity);
-  const workspace = { industryTemplate, ...initialHealthSpecialty(industryTemplate, rawInput.healthSpecialty) };
+  const workspace = { industryTemplate, ...initialHealthSpecialty(industryTemplate, rawInput.healthSpecialty), paymentProcesses: initialCompanyPaymentProcesses(rawInput.paymentProcesses) };
     return this.transaction(async (client) => {
       const userId = await this.ensureUser(client, { uid: identity.uid, email: identity.email!, displayName: identity.displayName });
       const trial = await client.query<{ id: string }>(`SELECT id FROM platform_plans WHERE id = 'trial' AND active = TRUE FOR SHARE`);
@@ -898,6 +901,28 @@ export class PostgresControlPlaneRepository implements TenantRepository {
       );
       if (!result.rowCount) return false;
       await this.audit(client, actorUid, 'company.profile_updated', companyId, { industryTemplate: profile.industryTemplate });
+      return true;
+    });
+  }
+
+  async updatePaymentProcesses(companyId: string, actorUid: string, processes: CompanyPaymentProcesses): Promise<boolean> {
+    const valid = parseCompanyPaymentProcesses(processes);
+    if (!valid) return false;
+    return this.transaction(async (client) => {
+      const result = await client.query(
+        `UPDATE platform_companies c SET workspace = COALESCE(workspace, '{}'::jsonb)
+           || jsonb_build_object('paymentProcesses', $3::jsonb), updated_at = NOW()
+         WHERE c.id = $1 AND c.status = 'active'
+           AND EXISTS (
+             SELECT 1 FROM platform_users actor
+             JOIN company_memberships m ON m.user_id = actor.id AND m.company_id = c.id
+               AND m.status = 'active' AND m.role = 'owner'
+             WHERE actor.auth_provider = 'firebase' AND actor.auth_subject = $2
+           ) RETURNING c.id`,
+        [companyId, actorUid, JSON.stringify(valid)],
+      );
+      if (!result.rowCount) return false;
+      await this.audit(client, actorUid, 'company.payment_processes_updated', companyId, valid);
       return true;
     });
   }

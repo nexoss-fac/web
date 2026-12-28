@@ -1,3 +1,4 @@
+import { initialCompanyPaymentProcesses } from '../../src/domain/companyPaymentProcesses.ts';
 import { initialHealthSpecialty } from '../../src/domain/dentalCatalog.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -135,7 +136,7 @@ export function createCompanyForVerifiedUser(store: LocalPlatformStore, input: u
   const companyInput = normalizeCompanyInput(input);
   const rawInput = input && typeof input === 'object' ? input as Record<string, unknown> : {};
   const industryTemplate = normalizeIndustryTemplate(rawInput.industryTemplate, companyInput.activity);
-  const workspace = { industryTemplate, ...initialHealthSpecialty(industryTemplate, rawInput.healthSpecialty) };
+  const workspace = { industryTemplate, ...initialHealthSpecialty(industryTemplate, rawInput.healthSpecialty), paymentProcesses: initialCompanyPaymentProcesses(rawInput.paymentProcesses) };
   return store.update((state) => {
     const normalizedTaxId = companyInput.taxId.replace(/[^a-z0-9]/gi, '').toUpperCase();
     if (normalizedTaxId && state.companies.some((company) => company.taxId.replace(/[^a-z0-9]/gi, '').toUpperCase() === normalizedTaxId)) {
