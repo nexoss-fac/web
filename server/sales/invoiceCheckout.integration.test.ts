@@ -264,3 +264,40 @@ test('rectificación de cobro POS conserva factura y stock, y bloquea duplicados
     await pool.end();
   }
 });
+
+test('selector de cobros reclasifica los métodos inmediatos sin alterar factura, stock ni financiación', {skip:!connectionString}, async () => {
+  const {PAYMENT_METHOD_CORRECTION, PAYMENT_CORRECTION_AUDIT_SCHEMA} = await import('./paymentMethodCorrection.ts');
+  const parsed = new URL(connectionString!);
+  assert.ok(['127.0.0.1','localhost'].includes(parsed.hostname) && parsed.pathname === '/nexoss_test');
+  const pool=new Pool({connectionString,max:1,connectionTimeoutMillis:5000});
+  const client=await pool.connect();
+  const schema='method_correction_'+randomUUID().replaceAll('-','');
+  const methods={'Efectivo USD':'USD','Efectivo Bs':'Bs','Punto de Venta':'Bs','Pago Móvil (BDV)':'Bs','Zelle':'USD','Binance USDT':'USD','Transferencia bancaria':'Bs'};
+  const accounts=Object.entries(methods).filter(([name])=>name!=='Transferencia bancaria').map(([nombre,moneda])=>({nombre,moneda,saldo:moneda==='Bs'?20000:200}));
+  const amount=(currency:string)=>currency==='Bs'?9492.23:10;
+  try {
+    await client.query('BEGIN'); await client.query('CREATE SCHEMA '+schema); await client.query('SET LOCAL search_path='+schema+',pg_catalog');
+    await client.query(`CREATE TABLE sales_transactions(id varchar(64) primary key,numero_factura varchar(64),pagos jsonb,estado text,condicion_pago text,fecha timestamptz,total_usd numeric,total_bs numeric,items jsonb);
+      CREATE TABLE cash_closures(fecha text,estado text);
+      CREATE TABLE bank_reconciliations(vinculado_id text);
+      CREATE TABLE accounting_entries(origen_id text,documento text);
+      CREATE TABLE nexoss_workspace_state(id text primary key,state jsonb,updated_at timestamptz);
+      CREATE TABLE shoe_products(id text,stock integer); INSERT INTO shoe_products VALUES ('shoe',5);`);
+    await client.query(PAYMENT_CORRECTION_AUDIT_SCHEMA);
+    for (const [source,sourceCurrency] of Object.entries(methods)) for (const [target,targetCurrency] of Object.entries(methods)) {
+      if(source===target)continue;
+      const payment={id:'p1',cuenta:source,moneda:sourceCurrency,monto:amount(sourceCurrency),tasa:sourceCurrency==='Bs'?949.223:1,estado_liquidacion:'liquidado_inmediato',monto_equivalente_usd:10};
+      await client.query('TRUNCATE sales_transactions,nexoss_workspace_state,nexoss_cash_to_pos_corrections');
+      await client.query("INSERT INTO sales_transactions VALUES ('s1','MK-TEST',$1,'completada','contado',now(),10,9492.23,'[]')",[JSON.stringify([payment])]);
+      await client.query("INSERT INTO nexoss_workspace_state VALUES ('current',$1,now())",[JSON.stringify({sales:[{id:'s1',pagos:[payment]}],accounts})]);
+      const args=['s1','p1',source,sourceCurrency,target,targetCurrency,amount(targetCurrency),target.startsWith('Efectivo ')?'':'123456',target==='Transferencia bancaria'?'BNC':'','owner','Error de método'];
+      const result=await client.query(PAYMENT_METHOD_CORRECTION,args);assert.equal(result.rowCount,1,source+' -> '+target);
+      const after=result.rows[0].after_payment;assert.equal(after.cuenta,target);assert.equal(after.monto_equivalente_usd,10);
+      const saved=(await client.query('SELECT * FROM sales_transactions')).rows[0];assert.equal(saved.total_usd,'10');assert.deepEqual(saved.items,[]);
+      const state=(await client.query('SELECT state FROM nexoss_workspace_state')).rows[0].state;assert.deepEqual(state.sales[0].pagos,[after]);
+      for(const account of state.accounts){const original=accounts.find(a=>a.nombre===account.nombre)!;assert.equal(account.saldo,Math.round((original.saldo-(account.nombre===source?payment.monto:0)+(account.nombre===target?after.monto:0))*100)/100);}
+      assert.equal((await client.query(PAYMENT_METHOD_CORRECTION,args)).rowCount,0);assert.equal((await client.query('SELECT stock FROM shoe_products')).rows[0].stock,5);
+      assert.deepEqual((await client.query('SELECT before_payment FROM nexoss_cash_to_pos_corrections')).rows[0].before_payment,payment);
+    }
+  } finally { await client.query('ROLLBACK').catch(()=>{});client.release();await pool.end(); }
+});
