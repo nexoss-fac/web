@@ -1,3 +1,4 @@
+import { MAKD_CREDIT_COMPANY_ID } from '../../domain/makdCreditCompany';
 import { salePaymentLabel } from '../../domain/saleBankTransfer';
 import React, { useState, useMemo } from 'react';
 import {
@@ -102,6 +103,31 @@ export const SalesReports: React.FC = () => {
     } finally {
       setRectifyingSaleId(null);
     }
+  };
+  const [correctingPayment, setCorrectingPayment] = useState(false);
+  const correctCashToPos = async (sale: Sale) => {
+    const payment = sale.pagos[0];
+    const reference = window.prompt('Referencia del voucher del Punto de Venta:')?.trim();
+    if (!reference) return;
+    const rawAmount = window.prompt('Monto real cobrado en Bs (sin separador de miles):', Number(sale.total_bs).toFixed(2));
+    if (!rawAmount) return;
+    const amountBs = Number(rawAmount.replace(',', '.'));
+    if (!Number.isFinite(amountBs) || amountBs <= 0) return window.alert('Introduce el monto válido en Bs.');
+    const reason = window.prompt('Motivo de corrección:', 'Registrado por error como efectivo USD')?.trim();
+    if (!reason || reason.length < 8) return;
+    if (!window.confirm('Factura ' + sale.numero_factura + ': reclasificar $' + payment.monto + ' de efectivo USD a Punto de Venta por Bs ' + amountBs.toFixed(2) + ', voucher ' + reference + '. No cambia el total ni la factura.')) return;
+    setCorrectingPayment(true);
+    try {
+      const response = await fetch('/api/sales/' + encodeURIComponent(sale.id) + '/correct-cash-to-pos', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paymentId:payment.id, reference, amountBs, reason }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result.success) return window.alert(result.error || 'No se confirmó la corrección.');
+      window.alert('Método de pago corregido. El cambio conserva historial.');
+      window.location.reload();
+    } catch { window.alert('No se confirmó la corrección. Revisa el historial antes de reintentar.'); }
+    finally { setCorrectingPayment(false); }
   };
   const [paymentTypeFilter, setPaymentTypeFilter] = useState<'all' | 'cashea' | 'direct'>('all');
 
@@ -1817,6 +1843,14 @@ export const SalesReports: React.FC = () => {
                           );
                         })}
 
+                        {activeCompanyId === MAKD_CREDIT_COMPANY_ID && userRole === 'admin' && sale.estado === 'completada'
+                          && sale.condicion_pago === 'contado' && getSaleDateKey(sale.fecha) === getTodayVenezuela()
+                          && sale.pagos.length === 1 && sale.pagos[0].cuenta === 'Efectivo USD' && sale.pagos[0].moneda === 'USD' && (
+                          <button type="button" disabled={correctingPayment} onClick={() => void correctCashToPos(sale)}
+                            className="text-indigo-700 hover:underline text-xs font-semibold disabled:opacity-50">
+                            Corregir a Punto de Venta
+                          </button>
+                        )}
                         {/* If sale includes Cashea and is a split payment */}
                         {sale.pagos.some((p) => (p.cuenta || '').toLowerCase().includes('cashea')) && sale.pagos.length > 1 && (
                           <div className="px-1.5 py-0.5 rounded bg-amber-100/70 border border-amber-300/80 text-[9px] font-bold text-amber-900 flex items-center justify-between">
