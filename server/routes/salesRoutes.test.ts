@@ -372,3 +372,23 @@ test('corrección de efectivo a POS: solo administración MAKD, voucher y monto 
   assert.equal(ctx.getStore().products[0].stock,5);
   assert.equal(ctx.getStore().sales.length,0);
 });
+
+test('selector de métodos: administra solo MAKD y bloquea financiación, métodos inválidos y cobros BDV verificados',async()=>{
+  const transactions:any[]=[];
+  const sql={query:(query:string,params:unknown[])=>({query,params}),transaction:async(statements:any[])=>{
+    transactions.push(statements);return [[],[],[],[{invoice:'MK-TEST',after_payment:{cuenta:'Zelle',moneda:'USD',monto:10}}]];
+  }};
+  const ctx=setup({getNeonSql:()=>sql});
+  const handler=ctx.routes.get('POST /api/sales/:id/correct-payment-method')!;
+  const tenant={companyId:MAKD_CREDIT_COMPANY_ID,industryTemplate:'footwear',role:'owner',uid:'owner-test'};
+  const params={id:'12345678-1234-4234-8234-123456789abc'};
+  const body={paymentId:'payment-test',source:'Efectivo USD',sourceCurrency:'USD',method:'Zelle',currency:'USD',amount:10,reference:'123456',reason:'Error en el método de pago'};
+  for (const member of [undefined,{...tenant,role:'cashier'},{...tenant,companyId:FITGURT_DELIVERY_COMPANY_ID}])
+    assert.equal((await call(handler,{tenant:member,params,body})).status,403);
+  for (const bad of [{...body,method:'Cashea'},{...body,source:'Cashea'},{...body,paymentId:'pay-bdv-verified'},{...body,reference:''},{...body,currency:'Bs'},{...body,method:'Efectivo USD'},{...body,method:'Transferencia bancaria',bank:'Efectivo USD'}])
+    assert.equal((await call(handler,{tenant,params,body:bad})).status,400);
+  assert.equal(transactions.length,0);
+  assert.equal((await call(handler,{tenant,params,body})).status,200);
+  assert.deepEqual(transactions[0][3].params,[params.id,'payment-test','Efectivo USD','USD','Zelle','USD',10,'123456','','owner-test',body.reason]);
+  assert.equal(ctx.getStore().products[0].stock,5);
+});

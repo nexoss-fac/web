@@ -1,3 +1,4 @@
+import { PAYMENT_METHOD_CORRECTION, PAYMENT_CORRECTION_AUDIT_SCHEMA, parsePaymentCorrection } from '../sales/paymentMethodCorrection.ts';
 import { CASH_TO_POS_AUDIT_SCHEMA, CASH_TO_POS_CORRECTION, parseCashToPosCorrection } from '../sales/cashToPosCorrection.ts';
 import { validatePointOfSaleReferences } from '../../src/domain/pointOfSaleReference.ts';
 import { FITGURT_DELIVERY_COMPANY_ID, requestedFitgurtCreditTerm } from '../../src/domain/commercialDeliveryDate.ts';
@@ -474,6 +475,33 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
     } catch (error) {
       logger.error('No se confirmó la corrección de pago:',error);
       return res.status(502).json({success:false,error:'No se confirmó el cambio. Revisa el historial antes de reintentar.'});
+    }
+  });
+
+  app.post('/api/sales/:id/correct-payment-method', async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    const tenant = (req as TenantAuthenticatedRequest).tenant;
+    if (!tenant?.uid || !hasMakdCreditWorkspace(tenant.companyId, tenant.industryTemplate)
+      || !['owner','admin'].includes(tenant.role)) {
+      return res.status(403).json({success:false,error:'Solo administración de MAKD Shop puede corregir cobros.'});
+    }
+    const input = parsePaymentCorrection(req.body);
+    if (!input || !INVOICE_CHECKOUT_UUID.test(req.params.id)) return res.status(400).json({success:false,error:'Selecciona un método distinto, monto, referencia si aplica y motivo.'});
+    try {
+      const sql = getNeonSql();
+      if (!sql) return res.status(503).json({success:false,error:'Sin conexión a la base de MAKD Shop.'});
+      const result = await sql.transaction([
+        sql.query("SET LOCAL lock_timeout = '3s'", []),
+        sql.query(PAYMENT_CORRECTION_AUDIT_SCHEMA, []),
+        sql.query('LOCK TABLE sales_transactions, bank_reconciliations, cash_closures, accounting_entries, nexoss_workspace_state IN SHARE ROW EXCLUSIVE MODE', []),
+        sql.query(PAYMENT_METHOD_CORRECTION, [req.params.id,input.paymentId,input.source,input.sourceCurrency,input.method,input.currency,input.amount,input.reference,input.bank,tenant.uid,input.reason]),
+      ]);
+      const corrected = result[3]?.[0];
+      if (!corrected) return res.status(409).json({success:false,error:'No se corrigió. Revisa método, importe, referencia, saldo, cierre, conciliación, asiento o corrección previa.'});
+      return res.json({success:true,invoice:corrected.invoice,payment:corrected.after_payment});
+    } catch (error) {
+      logger.error('No se confirmó la corrección de método de pago:',error);
+      return res.status(502).json({success:false,error:'No se confirmó el cambio. Verifica el historial antes de reintentar.'});
     }
   });
 
