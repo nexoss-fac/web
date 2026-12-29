@@ -970,22 +970,23 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
 
       {/* Modal: Registrar Nuevo Gasto */}
       {isModalOpen && (
-        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-hidden">
+          <div data-expense-dialog role="dialog" aria-modal="true" aria-labelledby="expense-dialog-title" className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-3xl w-full max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col min-h-0 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
             {/* Modal Header */}
-            <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
+            <div className="px-3 py-2 bg-slate-900 text-white flex items-center justify-between shrink-0">
               <div className="flex items-center space-x-2">
                 <div className="p-1.5 bg-rose-500/20 text-rose-300 rounded-lg">
                   <TrendingDown className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-sm">Registrar Nuevo Gasto Operativo</h3>
+                  <h3 id="expense-dialog-title" className="font-bold text-sm">Registrar Nuevo Gasto Operativo</h3>
                   <p className="text-[11px] text-slate-400">
                     Se deducirá del balance y se guardará en Neon PostgreSQL
                   </p>
                 </div>
               </div>
               <button
+                aria-label="Cerrar registro de gasto"
                 onClick={() => setIsModalOpen(false)}
                 className="text-slate-400 hover:text-white p-1 rounded-md"
               >
@@ -994,16 +995,17 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
             </div>
 
             {/* Modal Form */}
-            <form onSubmit={handleSubmit} className="p-5 space-y-4">
+            <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden">
               {formError && (
-                <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-xs flex items-center space-x-2">
+                <div role="alert" className="mx-3 mt-2 p-2 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-xs flex items-center space-x-2 shrink-0 max-h-24 overflow-y-auto">
                   <AlertCircle className="w-4 h-4 shrink-0" />
                   <span>{formError}</span>
                 </div>
               )}
 
+              <div data-expense-dialog-scroll className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-2 sm:px-4 space-y-2.5">
               {/* Fast Photo Scan banner */}
-              <div className="p-3 bg-indigo-50/70 border border-indigo-200/80 rounded-xl flex items-center justify-between gap-3">
+              <div className="p-2 bg-indigo-50/70 border border-indigo-200/80 rounded-xl flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-indigo-950">
                   <Camera className="w-4 h-4 text-indigo-600 shrink-0" />
                   <span className="text-xs">¿Tienes la factura física o comprobante a mano?</span>
@@ -1021,7 +1023,7 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Fecha del Gasto *
@@ -1037,12 +1039,12 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
                         setTasaGasto(getExchangeRateForDate(newDate).toString());
                       }
                     }}
-                    className="w-full text-xs p-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500 focus:bg-white font-mono"
+                    className="w-full text-xs px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500 focus:bg-white font-mono"
                   />
                 </div>
 
                 <div>
-                  <div className="flex items-center justify-between mb-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
                     <label className="block text-xs font-semibold text-slate-700">
                       Subcuenta de {EXPENSE_CUENTA} *
                     </label>
@@ -1058,7 +1060,7 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
                   <select
                     value={categoria}
                     onChange={(e) => setCategoria(e.target.value as ExpenseCategory)}
-                    className="w-full text-xs p-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500 focus:bg-white"
+                    className="w-full text-xs px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500 focus:bg-white"
                   >
                     <optgroup label={`${EXPENSE_PARTIDA} › ${EXPENSE_CUENTA}`}>
                       {categoryOptions.map((cat) => (
@@ -1080,8 +1082,8 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
               </div>
 
               {/* Tasa de Cambio para la fecha del gasto */}
-              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5">
-                <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
+              <div className="p-2 bg-slate-50 rounded-lg border border-slate-200 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-semibold text-slate-700">
                   <span className="flex items-center gap-1.5">
                     <DollarSign className="w-3.5 h-3.5 text-indigo-600" />
                     Tasa de Cambio ({fecha !== todayIso ? `Fecha: ${fecha}` : 'Hoy'})
@@ -1134,27 +1136,27 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
                   placeholder="Ej: Pago de alquiler sabana grande / Quincena cajera / Factura luz"
                   value={descripcion}
                   onChange={(e) => setDescripcion(e.target.value)}
-                  className="w-full text-xs p-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500 focus:bg-white"
+                  className="w-full text-xs px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500 focus:bg-white"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3 rounded-lg border border-indigo-100 bg-indigo-50/60 p-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-lg border border-indigo-100 bg-indigo-50/60 p-2">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Área que consume el gasto</label>
-                  <select value={centroCosto} onChange={e => setCentroCosto(e.target.value as NonNullable<Expense['centro_costo']>)} className="w-full rounded-lg border border-slate-200 bg-white p-2 text-xs">
+                  <select value={centroCosto} onChange={e => setCentroCosto(e.target.value as NonNullable<Expense['centro_costo']>)} className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs">
                     <option value="produccion">Producción</option><option value="ventas">Ventas</option><option value="despacho">Despacho</option><option value="administracion">Administración</option>
                   </select>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Naturaleza del costo</label>
-                  <select value={naturalezaCosto} onChange={e => setNaturalezaCosto(e.target.value as NonNullable<Expense['naturaleza_costo']>)} className="w-full rounded-lg border border-slate-200 bg-white p-2 text-xs">
+                  <select value={naturalezaCosto} onChange={e => setNaturalezaCosto(e.target.value as NonNullable<Expense['naturaleza_costo']>)} className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs">
                     <option value="mano_obra">Mano de obra / nómina</option><option value="indirecto">Costo indirecto de fabricación</option><option value="materia_prima">Materia prima</option><option value="comercial">Gasto comercial / ventas</option><option value="logistico">Despacho y logística</option><option value="administrativo">Administrativo</option><option value="otro">Otro</option>
                   </select>
                 </div>
-                <p className="col-span-2 text-[10px] leading-4 text-indigo-800">Esta clasificación permite distribuir los gastos reales entre producción, ventas, despacho y administración sin duplicar el egreso.</p>
+                <p className="sm:col-span-2 text-[10px] leading-4 text-indigo-800">Distribuye el gasto entre áreas sin duplicar el egreso.</p>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Beneficiario / Proveedor
@@ -1170,7 +1172,7 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
                     onFocus={() => void loadSupplierContacts()}
                     onBlur={async () => { await lookupSupplier(false); await saveSupplierContact(); }}
                     list="expense-supplier-directory"
-                    className="w-full text-xs p-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500 focus:bg-white"
+                    className="w-full text-xs px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500 focus:bg-white"
                   />
                   <datalist id="expense-supplier-directory">
                     {supplierContacts.map((contact, index) => (
@@ -1183,7 +1185,7 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
                     value={beneficiarioRif}
                     onChange={(e) => setBeneficiarioRif(e.target.value)}
                     onBlur={async () => { const found = await lookupSupplier(true); if (!found) await saveSupplierContact(); }}
-                    className="w-full mt-2 text-xs p-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500 focus:bg-white font-mono"
+                    className="w-full mt-2 text-xs px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500 focus:bg-white font-mono"
                   />
                 </div>
 
@@ -1194,7 +1196,7 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
                   <select
                     value={cuentaOrigen}
                     onChange={(e) => setCuentaOrigen(e.target.value)}
-                    className="w-full text-xs p-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500 focus:bg-white"
+                    className="w-full text-xs px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500 focus:bg-white"
                   >
                     {accounts.map((acc) => (
                       <option key={acc.id} value={acc.nombre}>
@@ -1206,7 +1208,7 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
               </div>
 
               {/* Monto y Moneda */}
-              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
+              <div className="p-2 bg-slate-50 rounded-lg border border-slate-200 space-y-2">
                 <label className="block text-xs font-semibold text-slate-700">
                   Monto a Pagar *
                 </label>
@@ -1251,7 +1253,7 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     N° Factura, orden o referencia del pago
@@ -1262,7 +1264,7 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
                     value={comprobanteRef}
                     maxLength={80}
                     onChange={(e) => setComprobanteRef(e.target.value)}
-                    className="w-full text-xs p-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500 focus:bg-white"
+                    className="w-full text-xs px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500 focus:bg-white"
                   />
                 </div>
 
@@ -1275,12 +1277,13 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
                     placeholder="Observaciones..."
                     value={notas}
                     onChange={(e) => setNotas(e.target.value)}
-                    className="w-full text-xs p-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500 focus:bg-white"
+                    className="w-full text-xs px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500 focus:bg-white"
                   />
                 </div>
               </div>
 
-              <div className="pt-2 flex items-center justify-end space-x-3 border-t border-slate-100">
+              </div>
+              <div className="px-3 py-2 flex items-center justify-end gap-2 border-t border-slate-200 bg-white shrink-0">
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}
