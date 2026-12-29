@@ -334,3 +334,25 @@
     font-size: 16px;
   }
 }
+
+/* Expenses: keep the dialog within the viewport and preserve the workspace scale elsewhere. */
+@media screen {
+  .nx-workspace-type main [data-expense-dialog] {
+    --nx-screen-text: 16px;
+    --nx-screen-secondary: 14px;
+  }
+
+  .nx-workspace-type main [data-expense-dialog] :is(input, select, button:not([aria-label])) {
+    min-block-size: 36px;
+  }
+
+  .nx-workspace-type main [data-expense-dialog-scroll] {
+    scrollbar-gutter: stable;
+  }
+
+  @media (pointer: coarse) {
+    .nx-workspace-type main [data-expense-dialog] :is(input, select, button) {
+      min-block-size: 44px;
+    }
+  }
+}
