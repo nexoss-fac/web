@@ -21,6 +21,7 @@ import { EXPENSE_CUENTA, EXPENSE_PARTIDA, normalizeExpenseCategory } from '../sr
 
 const sqlClients = new Map<string, { fingerprint: string; client: NeonQueryFunction<false, false> }>();
 const initializedTenantSchemas = new Set<string>();
+const initializingTenantSchemas = new Map<string, Promise<void>>();
 
 // PostgreSQL (y por lo tanto Neon) devuelve las columnas NUMERIC/DECIMAL como
 // strings, no como números JS, para evitar pérdida de precisión. Nuestro
@@ -300,9 +301,15 @@ export async function initDatabaseSchema() {
   const tenantId = tenant?.companyId;
   if (!sql || !tenantId || !tenant?.connectionString) return;
   const connectionFingerprint = createHash('sha256').update(tenant.connectionString).digest('hex');
-  const schemaKey = `${tenantId}:${connectionFingerprint}:${tenant.healthSpecialty || ''}`;
+  const schemaKey = `${tenantId}:${connectionFingerprint}:${tenant.industryTemplate || ''}:${tenant.healthSpecialty || ''}`;
   if (initializedTenantSchemas.has(schemaKey)) return;
+  const pending = initializingTenantSchemas.get(schemaKey);
+  if (pending) return pending;
 
+  // Concurrent requests for this same tenant await the same initialization.
+  // Never retry the DDL within a request; a failed initialization can be
+  // attempted by a subsequent request, and never marks the schema ready.
+  const initialization = Promise.resolve().then(async () => {
   try {
     // 1. Table for Shoe Products
     await sql`
@@ -858,6 +865,15 @@ export async function initDatabaseSchema() {
   } catch (error) {
     logger.error('Error al inicializar tablas en Neon:', error);
     throw error;
+  }
+  });
+  initializingTenantSchemas.set(schemaKey, initialization);
+  try {
+    await initialization;
+  } finally {
+    if (initializingTenantSchemas.get(schemaKey) === initialization) {
+      initializingTenantSchemas.delete(schemaKey);
+    }
   }
 }
 
