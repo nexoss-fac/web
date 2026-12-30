@@ -16,10 +16,12 @@ import { neon, type NeonQueryFunction } from '@neondatabase/serverless';
 import { createHash } from 'node:crypto';
 import { tenantStorageContext } from './multiempresa/companyAccess.ts';
 import { logger } from './logger.ts';
+import { retryDatabaseRead } from './inventory/readRetry.ts';
 import { EXPENSE_CUENTA, EXPENSE_PARTIDA, normalizeExpenseCategory } from '../src/domain/expenseChart.ts';
 
 const sqlClients = new Map<string, { fingerprint: string; client: NeonQueryFunction<false, false> }>();
 const initializedTenantSchemas = new Set<string>();
+const initializingTenantSchemas = new Map<string, Promise<void>>();
 
 // PostgreSQL (y por lo tanto Neon) devuelve las columnas NUMERIC/DECIMAL como
 // strings, no como números JS, para evitar pérdida de precisión. Nuestro
@@ -157,7 +159,7 @@ export function getNeonSql(): NeonQueryFunction<false, false> | null {
  * Cada empresa resuelve su propia conexión Neon en tenantStorageContext, por
  * lo que esta tabla vive en la base operativa de esa empresa.
  */
-export async function readTenantWorkspaceState(): Promise<Record<string, unknown> | null> {
+export async function readTenantWorkspaceState(options: { omitProducts?: boolean } = {}): Promise<Record<string, unknown> | null> {
   const sql = getNeonSql();
   if (!sql) return null;
   await sql`
@@ -167,7 +169,11 @@ export async function readTenantWorkspaceState(): Promise<Record<string, unknown
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `;
-  const rows = await sql`SELECT state FROM nexoss_workspace_state WHERE id = 'current' LIMIT 1`;
+  // Projection is only used by read-only routes which already query canonical shoe_products.
+  // All write paths continue reading the complete snapshot.
+  const rows = await retryDatabaseRead(() => options.omitProducts
+    ? sql`SELECT state - 'products' AS state FROM nexoss_workspace_state WHERE id = 'current' LIMIT 1`
+    : sql`SELECT state FROM nexoss_workspace_state WHERE id = 'current' LIMIT 1`);
   if (rows.length === 0) return null;
   const state = rows[0]?.state;
   if (state && typeof state === 'object' && !Array.isArray(state)) {
@@ -295,9 +301,15 @@ export async function initDatabaseSchema() {
   const tenantId = tenant?.companyId;
   if (!sql || !tenantId || !tenant?.connectionString) return;
   const connectionFingerprint = createHash('sha256').update(tenant.connectionString).digest('hex');
-  const schemaKey = `${tenantId}:${connectionFingerprint}:${tenant.healthSpecialty || ''}`;
+  const schemaKey = `${tenantId}:${connectionFingerprint}:${tenant.industryTemplate || ''}:${tenant.healthSpecialty || ''}`;
   if (initializedTenantSchemas.has(schemaKey)) return;
+  const pending = initializingTenantSchemas.get(schemaKey);
+  if (pending) return pending;
 
+  // Concurrent requests for this same tenant await the same initialization.
+  // Never retry the DDL within a request; a failed initialization can be
+  // attempted by a subsequent request, and never marks the schema ready.
+  const initialization = Promise.resolve().then(async () => {
   try {
     // 1. Table for Shoe Products
     await sql`
@@ -853,6 +865,15 @@ export async function initDatabaseSchema() {
   } catch (error) {
     logger.error('Error al inicializar tablas en Neon:', error);
     throw error;
+  }
+  });
+  initializingTenantSchemas.set(schemaKey, initialization);
+  try {
+    await initialization;
+  } finally {
+    if (initializingTenantSchemas.get(schemaKey) === initialization) {
+      initializingTenantSchemas.delete(schemaKey);
+    }
   }
 }
 

@@ -26,3 +26,22 @@ export async function requestCatalogProductSave(
     return { saved: false, error: 'Verifica tu conexión e intenta de nuevo.' };
   }
 }
+
+type BulkSaveResult = { saved: true; barcodes: Array<{id: string; codigo_barras: string | null}> } | { saved: false; error: string };
+
+export async function requestCatalogBulkSave(products: ShoeProduct[], companyId: string, replaceExisting: boolean, send: typeof fetch = fetch): Promise<BulkSaveResult> {
+  try {
+    const response = await send('/api/products/bulk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Company-Id': companyId },
+      body: JSON.stringify({ products, replaceExisting }),
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || result?.success !== true || result.count !== products.length) {
+      return { saved: false, error: result?.error || 'El servidor no confirmó todas las variantes.' };
+    }
+    return { saved: true, barcodes: Array.isArray(result.barcodes) ? result.barcodes : [] };
+  } catch {
+    return { saved: false, error: 'No se confirmó la conexión. Comprueba el inventario antes de volver a enviar.' };
+  }
+}
