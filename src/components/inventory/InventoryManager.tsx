@@ -1318,9 +1318,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
             return addProduct(data);
           }
         }}
-        onSaveBulk={(bulk) => {
-          addProductsBulk(bulk, false);
-        }}
+        onSaveBulk={(bulk) => addProductsBulk(bulk, false)}
       />
 
       {/* Lexx: asistente universal de recepción de inventario */}
@@ -1355,12 +1353,8 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
       <ExcelImportModal
         isOpen={isExcelModalOpen}
         onClose={() => setIsExcelModalOpen(false)}
-        onImport={(newProducts, replaceAll) => {
-          addProductsBulk(newProducts, replaceAll);
-        }}
-        onImportSuccess={(newProducts, replaceAll) => {
-          addProductsBulk(newProducts, replaceAll);
-        }}
+        onImport={(newProducts, replaceAll) => addProductsBulk(newProducts, replaceAll)}
+        onImportSuccess={(newProducts, replaceAll) => addProductsBulk(newProducts, replaceAll)}
       />
 
       {/* Modal: Stock Movement */}

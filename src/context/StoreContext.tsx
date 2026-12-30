@@ -1,4 +1,4 @@
-import { requestCatalogProductSave } from '../domain/catalogProductSave';
+import { requestCatalogProductSave, requestCatalogBulkSave } from '../domain/catalogProductSave';
 import { BANK_TRANSFER } from '../domain/saleBankTransfer';
 import { findExpenseTransferAccount } from '../domain/expenseTransfer';
 import React, { createContext, useContext, useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
@@ -83,8 +83,8 @@ interface StoreContextType {
   syncBcvRate: (silent?: boolean) => Promise<void>;
   setIsAutoSyncEnabled: (enabled: boolean) => void;
   setExchangeRate: (rate: number, isManual?: boolean) => void;
-  addProduct: (product: Omit<ShoeProduct, 'id' | 'created_at'>) => void;
-  addProductsBulk: (newProductsList: Omit<ShoeProduct, 'id' | 'created_at'>[], replaceAll?: boolean) => void;
+  addProduct: (product: Omit<ShoeProduct, 'id' | 'created_at'>) => Promise<boolean>;
+  addProductsBulk: (newProductsList: Omit<ShoeProduct, 'id' | 'created_at'>[], replaceAll?: boolean) => Promise<boolean>;
   updateProduct: (id: string, updates: Partial<ShoeProduct>) => Promise<boolean>;
   adjustStock: (
     productId: string,
@@ -1202,21 +1202,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }).catch((e) => console.error('Error registrando compra de inventario en contabilidad:', e));
   };
 
-  // Apply only the assigned code, never overwrite another tab's product edits.
-  const applySavedProductBarcodes = (tenantAtSave: string, saved: Array<{ id: string; codigo_barras?: string | null }>) => {
-    if (previousTenantIdRef.current !== tenantAtSave) return;
-    const byId = new Map(saved.filter((row) => row.codigo_barras).map((row) => [row.id, row.codigo_barras]));
-    if (!byId.size) return;
-    setProducts((prev) => prev.map((product) =>
-      !product.codigo_barras && byId.has(product.id)
-        ? { ...product, codigo_barras: byId.get(product.id) || undefined }
-        : product
-    ));
-  };
-
   // Add Product
-  const addProduct = (productData: Omit<ShoeProduct, 'id' | 'created_at'>) => {
-    const newId = `prod-${Date.now()}`;
+  const addProduct = async (productData: Omit<ShoeProduct, 'id' | 'created_at'>) => {
+    const companyId = activeCompanyId;
+    const uid = currentUser?.uid;
+    if (!companyId || !uid) return false;
+    const newId = `prod-${crypto.randomUUID()}`;
     const newProduct: ShoeProduct = {
       ...productData,
       talla: String(productData.talla || 'Única'),
@@ -1228,43 +1219,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       created_at: new Date().toISOString(),
     };
 
-    setProducts((prev) => {
-      const updated = [newProduct, ...prev];
-      try {
-        localStorage.setItem(`${STORAGE_KEY}_products`, JSON.stringify(updated));
-      } catch (e) {}
-      return updated;
-    });
-
-    // Save to server
-    fetch('/api/products', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(newProduct),
-    })
-      .then(async (r) => {
-        if (!r.ok) {
-          return r.json().catch(() => ({})).then((body: any) => {
-            addNotification(
-              'No se pudo guardar en el servidor',
-              `${newProduct.nombre} solo quedó guardado en este navegador. Error: ${body.error || r.status}. Revisa que DATABASE_URL esté configurada en Vercel.`,
-              'critical'
-            );
-          });
-        }
-        const { product } = await r.json();
-        if (product) applySavedProductBarcodes(activeCompanyId, [product]);
-      })
-      .catch((e) => {
-        addNotification(
-          'Sin conexión con el servidor',
-          `${newProduct.nombre} solo quedó guardado en este navegador (no se sincronizó).`,
-          'warning'
-        );
-        console.log('Backend sync info:', e);
-      });
-
-
+    const result = await requestCatalogProductSave(newProduct, companyId);
+    if (previousTenantIdRef.current !== companyId || auth?.currentUser?.uid !== uid) return false;
+    if (result.saved === false) {
+      addNotification('No se confirmó el guardado', result.error + ' Comprueba el inventario antes de volver a enviar.', 'critical');
+      return false;
+    }
+    Object.assign(newProduct, result.product);
+    stockAdjustmentEpoch.current += 1;
+    lastKnownVersionRef.current = null;
+    setProducts(prev => [newProduct, ...prev.filter(p => p.id !== newProduct.id)]);
 
     // If it has initial stock > 0, record movement
     if (newProduct.stock > 0) {
@@ -1306,11 +1270,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
 
     dispatchAutoWebhook([newProduct, ...products]);
+    return true;
   };
 
   // Add Products Bulk (Excel import or Multi-size model creation)
-  const addProductsBulk = (newProductsList: Omit<ShoeProduct, 'id' | 'created_at'>[], replaceAll: boolean = false) => {
-    if (!newProductsList || newProductsList.length === 0) return;
+  const addProductsBulk = async (newProductsList: Omit<ShoeProduct, 'id' | 'created_at'>[], replaceAll: boolean = false) => {
+    const companyId = activeCompanyId;
+    const uid = currentUser?.uid;
+    if (!companyId || !uid || !newProductsList || newProductsList.length === 0) return false;
 
     const timestamp = Date.now();
     const createdDate = new Date().toISOString();
@@ -1321,6 +1288,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       created_at: createdDate,
     }));
 
+    const result = await requestCatalogBulkSave(formattedProducts, companyId, replaceAll);
+    if (previousTenantIdRef.current !== companyId || auth?.currentUser?.uid !== uid) return false;
+    if (result.saved === false) {
+      addNotification('No se confirmó el inventario', result.error + ' Comprueba el inventario antes de volver a enviar.', 'critical');
+      return false;
+    }
+    const byId = new Map(result.barcodes.map(row => [row.id, row.codigo_barras]));
+    for (const product of formattedProducts) {
+      const barcode = byId.get(product.id);
+      if (barcode) product.codigo_barras = barcode;
+    }
+    stockAdjustmentEpoch.current += 1;
+    lastKnownVersionRef.current = null;
     registerInventoryPurchaseAccounting(formattedProducts, `BULK-${timestamp}`, `ENT-${timestamp}`);
 
     // Generate initial movements for those with stock > 0
@@ -1365,28 +1345,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
-    // Persist to server in bulk
-    fetch('/api/products/bulk', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ products: formattedProducts, replaceExisting: replaceAll }),
-    }).then(async (r) => {
-      const result = await r.json().catch(() => ({}));
-      if (previousTenantIdRef.current !== activeCompanyId) return;
-      if (!r.ok || result.success !== true) {
-        addNotification('No se pudo guardar el inventario', result.error || 'El lote no se sincronizó con el servidor.', 'critical');
-        return;
-      }
-      if (Array.isArray(result.barcodes)) applySavedProductBarcodes(activeCompanyId, result.barcodes);
-    }).catch((e) => {
-      if (previousTenantIdRef.current === activeCompanyId) {
-        addNotification('Sin conexión con el servidor', 'El lote no se sincronizó.', 'warning');
-      }
-      console.log('Backend bulk sync info:', e);
-    });
-
-
-
     addNotification(
       'Inventario Actualizado',
       `Se han registrado ${formattedProducts.length} artículos/tallas exitosamente.`,
@@ -1394,6 +1352,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
 
     dispatchAutoWebhook(replaceAll ? formattedProducts : [...formattedProducts, ...products]);
+    return true;
   };
 
   // Update Product

@@ -42,8 +42,8 @@ import { COMPANY_INDUSTRIES, resolveIndustryTemplate } from '../../domain/compan
 interface ProductFormModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (productData: Omit<ShoeProduct, 'id' | 'created_at'>) => void | Promise<boolean>;
-  onSaveBulk?: (productsData: Omit<ShoeProduct, 'id' | 'created_at'>[]) => void;
+  onSave: (productData: Omit<ShoeProduct, 'id' | 'created_at'>) => Promise<boolean>;
+  onSaveBulk: (productsData: Omit<ShoeProduct, 'id' | 'created_at'>[]) => Promise<boolean>;
   editingProduct?: ShoeProduct | null;
   isDuplicating?: boolean;
   initialAiData?: ShoeAiResult | null;
@@ -952,11 +952,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       return;
     }
 
-    const savingSingle = entryMode !== 'multi' || Boolean(editingProduct);
-    if (savingSingle) {
-      savingProductRef.current = true;
-      setIsSavingProduct(true);
-    }
+    savingProductRef.current = true;
+    setIsSavingProduct(true);
     try {
       stopCamera();
 
@@ -1033,7 +1030,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             stock: Number(item.stock ?? 0),
             };
           });
-          if (onSaveBulk) onSaveBulk(itemsToCreate); else itemsToCreate.forEach((item) => onSave(item));
+          if (!(await onSaveBulk(itemsToCreate))) {
+            setProductSaveError('No se confirmó el guardado. La ficha sigue abierta; comprueba el inventario antes de volver a enviar.');
+            return;
+          }
           onClose();
           return;
         }
@@ -1093,10 +1093,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           });
         }
 
-        if (onSaveBulk) {
-          onSaveBulk(itemsToCreate);
-        } else {
-          itemsToCreate.forEach((item) => onSave(item));
+        if (!(await onSaveBulk(itemsToCreate))) {
+          setProductSaveError('No se confirmó el guardado. La ficha sigue abierta; comprueba el inventario antes de volver a enviar.');
+          return;
         }
       } else {
         // Keep the draft and its photo until the server confirms the save.
@@ -1108,19 +1107,17 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           stock: parseCatalogQuantity(singleStock),
         });
         if (saved === false) {
-          setProductSaveError('No se confirmó el guardado. La foto sigue aquí; vuelve a intentarlo.');
+          setProductSaveError('No se confirmó el guardado. La foto sigue aquí; comprueba el inventario antes de volver a enviar.');
           return;
         }
       }
 
       onClose();
     } catch {
-      setProductSaveError('No se pudo guardar el producto. La ficha sigue abierta para que puedas reintentar.');
+      setProductSaveError('No se pudo guardar el producto. La ficha sigue abierta; comprueba el inventario antes de volver a enviar.');
     } finally {
-      if (savingSingle) {
-        savingProductRef.current = false;
-        setIsSavingProduct(false);
-      }
+      savingProductRef.current = false;
+      setIsSavingProduct(false);
     }
   };
 

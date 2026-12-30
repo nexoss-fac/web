@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ShoeProduct } from '../types.ts';
-import { requestCatalogProductSave } from './catalogProductSave.ts';
+import { requestCatalogProductSave, requestCatalogBulkSave } from './catalogProductSave.ts';
 
 const product = {
   id: 'fitgurt-demo-150', nombre: 'Yogurt de prueba 150 g', precio: 2, costo: 1, stock: 15,
@@ -38,4 +38,23 @@ test('does not accept the old photo or an empty successful response as confirmat
 test('retains the draft after a network failure', async () => {
   const result = await requestCatalogProductSave(product, 'tenant-demo', async () => { throw new Error('offline'); });
   assert.equal(result.saved, false);
+});
+
+test('bulk requires explicit acknowledgement for all variants and scopes request to company', async () => {
+  const products = [product, {...product,id:'qa-second'}];
+  const result = await requestCatalogBulkSave(products, 'qa-tenant', false, async (url, init) => {
+    assert.equal(url,'/api/products/bulk');
+    assert.equal(new Headers(init?.headers).get('X-Company-Id'),'qa-tenant');
+    assert.deepEqual(JSON.parse(String(init?.body)), {products, replaceExisting:false});
+    return Response.json({success:true,count:2,barcodes:[{id:product.id,codigo_barras:'NX01'}]});
+  });
+  assert.equal(result.saved,true);
+});
+test('bulk rejects partial or unsuccessful writes without retry', async () => {
+  let calls=0;
+  for (const [body,status] of [[{success:true,count:0},200],[{success:false,count:2},200],[{success:true,count:2},503]] as const) {
+    assert.equal((await requestCatalogBulkSave([product,{...product,id:'qa-second'}],'qa-tenant',false,async()=>{calls++; return Response.json(body,{status});})).saved,false);
+  }
+  assert.equal((await requestCatalogBulkSave([product],'qa-tenant',false,async()=>{calls++;throw new TypeError('terminated');})).saved,false);
+  assert.equal(calls,4);
 });

@@ -18,8 +18,8 @@ import { ShoeProduct, ShoeType, ProductCategory, InventoryClassification, INVENT
 interface ExcelImportModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onImport?: (products: Omit<ShoeProduct, 'id' | 'created_at'>[], replaceExisting: boolean) => void;
-  onImportSuccess?: (products: Omit<ShoeProduct, 'id' | 'created_at'>[], replaceExisting: boolean) => void;
+  onImport?: (products: Omit<ShoeProduct, 'id' | 'created_at'>[], replaceExisting: boolean) => Promise<boolean>;
+  onImportSuccess?: (products: Omit<ShoeProduct, 'id' | 'created_at'>[], replaceExisting: boolean) => Promise<boolean>;
 }
 
 interface ParsedRowPreview {
@@ -473,7 +473,8 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
     XLSX.writeFile(workbook, 'Plantilla_Inventario_NEXOSS_SHOP.xlsx');
   };
 
-  const handleConfirmImport = () => {
+  const handleConfirmImport = async () => {
+    if (isLoading) return;
     if (parsedItems.length === 0) return;
 
     const formattedProducts: Omit<ShoeProduct, 'id' | 'created_at'>[] = parsedItems.map((p) => ({
@@ -494,12 +495,19 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
       imagen: p.imagen,
     }));
 
-    if (onImport) {
-      onImport(formattedProducts, replaceExisting);
-    } else if (onImportSuccess) {
-      onImportSuccess(formattedProducts, replaceExisting);
+    setIsLoading(true);
+    try {
+      const save = onImport || onImportSuccess;
+      if (!save || !(await save(formattedProducts, replaceExisting))) {
+        setStatusMessage({ text: 'No se confirmó la importación. Comprueba el inventario antes de volver a enviar.', type: 'error' });
+        return;
+      }
+      onClose();
+    } catch {
+      setStatusMessage({ text: 'No se confirmó la importación. Comprueba el inventario antes de volver a enviar.', type: 'error' });
+    } finally {
+      setIsLoading(false);
     }
-    onClose();
   };
 
   const totalStockCount = parsedItems.reduce((sum, it) => sum + it.stock, 0);
@@ -770,7 +778,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
           <button
             type="button"
             onClick={handleConfirmImport}
-            disabled={parsedItems.length === 0}
+            disabled={parsedItems.length === 0 || isLoading}
             className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-bold rounded-xl shadow-xs flex items-center gap-2 transition cursor-pointer disabled:cursor-not-allowed"
           >
             <Check className="w-4 h-4" />
