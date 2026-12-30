@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, FileText, Loader2, Plus, ScanLine, Share2, Trash2, Upload, X } from 'lucide-react';
 import { BarcodeCameraButton } from '../common/BarcodeCameraButton';
+import { allocateLandedFreight, normalizeLandedFreight } from '../../domain/purchaseLandedCost';
 import { findProductsByBarcode } from '../../domain/barcodeCamera';
 import { useStore } from '../../context/StoreContext';
 import type { ShoeProduct } from '../../types';
@@ -43,7 +44,7 @@ function suggestedProduct(line: InvoiceLine, products: ShoeProduct[]): string {
   return '';
 }
 
-type PurchaseInvoiceScannerProps = { onClose: () => void; onConfirmed: () => Promise<void> | void };
+type PurchaseInvoiceScannerProps = { onClose: () => void; onConfirmed: () => Promise<void> | void; landedFreightEnabled?: boolean };
 
 export const PurchaseInvoiceScanner: React.FC<PurchaseInvoiceScannerProps> = (props) => {
   const { activeCompanyId } = useStore();
@@ -51,7 +52,7 @@ export const PurchaseInvoiceScanner: React.FC<PurchaseInvoiceScannerProps> = (pr
   return activeCompanyId ? <PurchaseInvoiceScannerSession key={activeCompanyId} {...props} /> : null;
 };
 
-function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoiceScannerProps) {
+function PurchaseInvoiceScannerSession({ onClose, onConfirmed, landedFreightEnabled = false }: PurchaseInvoiceScannerProps) {
   const { products, exchangeRate, historicalRates, sales, expenses } = useStore();
   const industryKey = resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry'));
   const isSingleMerchandiseFlow = industryKey === 'footwear';
@@ -68,6 +69,14 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
   const [mappings, setMappings] = useState<Mapping[]>([]);
   const [barcodeStatus, setBarcodeStatus] = useState<{ index: number; message: string } | null>(null);
   const [rate, setRate] = useState(String(exchangeRate || ''));
+  const [freightAmount, setFreightAmount] = useState('');
+  const [freightCarrier, setFreightCarrier] = useState('');
+  const [freightReference, setFreightReference] = useState('');
+  const freightPreview = useMemo(() => {
+    if (!draft || !freightAmount || Number(freightAmount) === 0) return [];
+    try { return allocateLandedFreight(draft.lines, Number(freightAmount)); }
+    catch { return []; }
+  }, [draft, freightAmount]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -120,6 +129,7 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
     scanRequest.current = null;
     setError(''); setSuccess(''); setDraft(null); setMappings([]);
     setSelectedFile(null); setLoading(false);
+    setFreightAmount(''); setFreightCarrier(''); setFreightReference('');
     setShareValue(null); setPreparingShare(false); setShareError('');
   };
 
@@ -209,11 +219,20 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
     if (draft.lines.some((line) => !line.description.trim() || !(line.quantity > 0) || !(line.unitCost > 0) || !line.unit || (!isSingleMerchandiseFlow && line.inventoryClassification === 'Por clasificar'))) {
       return setError(isSingleMerchandiseFlow ? 'Completa descripción, cantidad, unidad y costo de cada renglón.' : 'Completa descripción, cantidad, unidad, costo y clasificación de cada renglón.');
     }
+    let landedFreight = null;
+    if (isSingleMerchandiseFlow && landedFreightEnabled && freightAmount.trim() && Number(freightAmount) !== 0) {
+      try {
+        landedFreight = normalizeLandedFreight({ amount: Number(freightAmount), carrier: freightCarrier, reference: freightReference });
+        allocateLandedFreight(draft.lines, landedFreight!.amount);
+      } catch (cause) {
+        return setError(cause instanceof Error ? cause.message : 'Revisa el flete.');
+      }
+    }
     setSaving(true);
     try {
       const response = await fetch('/api/purchases/confirm', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ draft, mappings: mappings.map((item) => ({ productId: item.productId, unitFactor: Number(item.unitFactor) })), exchangeRate: Number(rate) }),
+        body: JSON.stringify({ draft, mappings: mappings.map((item) => ({ productId: item.productId, unitFactor: Number(item.unitFactor) })), exchangeRate: Number(rate), ...(landedFreight ? { landedFreight } : {}) }),
       });
       const payload = await response.json();
       if (!response.ok || !payload.success) throw new Error(payload.error || 'No se pudo confirmar la compra.');
@@ -339,6 +358,25 @@ function PurchaseInvoiceScannerSession({ onClose, onConfirmed }: PurchaseInvoice
                 <label key={field} className="text-[11px] font-semibold text-slate-600">{label}<input type="number" min="0" step="0.01" value={Number(draft[field] || 0)} onChange={(e) => updateHeader(field, numberValue(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm font-bold" /></label>
               ))}
             </div>
+            {isSingleMerchandiseFlow && landedFreightEnabled && <section className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 space-y-3">
+              <div><h3 className="text-sm font-bold text-indigo-900">Flete y costo de adquisición</h3>
+                <p className="text-xs text-slate-600">Flete documentado por separado, en la misma moneda de la factura, sin IVA recuperable. Si está incluido en la factura del proveedor, no lo repitas.</p></div>
+              <div className="grid gap-2 sm:grid-cols-3">
+                <label className="text-xs font-semibold">Flete adicional ({draft.currency === 'USD' ? 'USD' : 'Bs'})<input type="number" min="0" step="0.01" value={freightAmount} onChange={e=>setFreightAmount(e.target.value)} disabled={saving} className="mt-1 w-full rounded-lg border p-2 text-sm bg-white" placeholder="0,00"/></label>
+                <label className="text-xs font-semibold">Transportista<input value={freightCarrier} maxLength={180} onChange={e=>setFreightCarrier(e.target.value)} disabled={saving} className="mt-1 w-full rounded-lg border p-2 text-sm bg-white"/></label>
+                <label className="text-xs font-semibold">N.º comprobante del flete<input value={freightReference} maxLength={100} onChange={e=>setFreightReference(e.target.value)} disabled={saving} className="mt-1 w-full rounded-lg border p-2 text-sm bg-white"/></label>
+              </div>
+              {Number(freightAmount)>0 && <div className="text-xs space-y-1">
+                <p className="font-semibold">Distribución proporcional al valor de la mercancía sin IVA</p>
+                {freightPreview.length ? draft.lines.map((line,index)=>{
+                  const quantity = line.quantity * Number(mappings[index]?.unitFactor);
+                  const unitLanded = quantity > 0 ? (line.lineTotal-line.taxAmount+freightPreview[index])/quantity : NaN;
+                  return <div key={index} className="flex flex-wrap justify-between gap-1 border-t border-indigo-100 py-1"><span>{line.description || 'Renglón '+(index+1)}</span><span>Flete: {freightPreview[index].toFixed(2)} · costo unitario: {Number.isFinite(unitLanded)?unitLanded.toFixed(4):'—'}</span></div>;
+                }) : <p>Revisa el valor de los renglones para calcular el reparto.</p>}
+                <p className="font-bold">Factura + flete: {(Number(draft.grandTotal)+Number(freightAmount)).toFixed(2)} {draft.currency === 'USD' ? 'USD' : 'Bs'}</p>
+                <p>El flete aumenta el costo del inventario y se registra como deuda aparte con el transportista; no se cuenta como gasto operativo ni modifica el importe fiscal de la factura.</p>
+              </div>}
+            </section>}
             {draft.warnings.length > 0 && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3"><p className="text-xs font-bold text-amber-900 flex items-center gap-2"><AlertCircle className="w-4 h-4" /> Datos que requieren revisión</p><ul className="mt-2 list-disc pl-5 text-xs text-amber-800 space-y-1">{draft.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></div>}
           </>}
 

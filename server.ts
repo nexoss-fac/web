@@ -29,6 +29,7 @@ import { registerCollectionsRoutes } from './server/routes/collectionsRoutes.ts'
 import { registerCustomerOrderRoutes } from './server/routes/customerOrderRoutes.ts';
 import { registerFitgurtShelfRoutes } from './server/routes/fitgurtShelfRoutes.ts';
 import { registerPurchaseInvoiceRoutes } from './server/routes/purchaseInvoiceRoutes.ts';
+import { registerPurchasePaymentRoutes } from './server/routes/purchasePaymentRoutes.ts';
 import { registerAccountingFirmRoutes } from './server/routes/accountingFirmRoutes.ts';
 import { registerSharedContactsRoutes } from './server/routes/sharedContactsRoutes.ts';
 import { registerHealthRoutes } from './server/routes/healthRoutes.ts';
@@ -277,6 +278,7 @@ export interface ServerStoreState {
   layaways?: any[];
   movements: any[];
   accounts: AccountBalance[];
+  purchasePaymentsVersion?: number;
   cashClosures: any[];
   expenses: any[];
   bankMovements: any[];
@@ -321,6 +323,7 @@ async function readServerStore(): Promise<ServerStoreState> {
         layaways: Array.isArray(data.layaways) ? data.layaways : [],
         movements: Array.isArray(data.movements) ? data.movements : [],
         accounts: Array.isArray(data.accounts) && data.accounts.length > 0 ? data.accounts : DEFAULT_ACCOUNTS,
+        purchasePaymentsVersion: Number(data.purchasePaymentsVersion || 0),
         cashClosures: Array.isArray(data.cashClosures) ? data.cashClosures : [],
         expenses: Array.isArray(data.expenses) ? data.expenses : [],
         bankMovements: Array.isArray(data.bankMovements) ? data.bankMovements : [],
@@ -2302,7 +2305,11 @@ async function startServer() {
     if (Array.isArray(updates.productionRecipes)) current.productionRecipes = updates.productionRecipes;
     if (Array.isArray(updates.productionOrders)) current.productionOrders = updates.productionOrders;
     if (Array.isArray(updates.productionLots)) current.productionLots = updates.productionLots;
-    if (Array.isArray(updates.accounts)) current.accounts = updates.accounts;
+    if (Array.isArray(updates.accounts)) {
+      if ((current.purchasePaymentsVersion || 0) > 0 && updates.expectedPurchasePaymentsVersion !== current.purchasePaymentsVersion && JSON.stringify(updates.accounts) !== JSON.stringify(current.accounts))
+        return res.status(409).json({success:false,error:'La caja tiene pagos de compras registrados. Actualiza la versión de cuentas antes de modificar los saldos.'});
+      current.accounts = updates.accounts;
+    }
     if (Array.isArray(updates.cashClosures)) current.cashClosures = updates.cashClosures;
     if (Array.isArray(updates.expenses)) current.expenses = updates.expenses;
     if (typeof updates.exchangeRate === 'number') current.exchangeRate = updates.exchangeRate;
@@ -2833,6 +2840,7 @@ async function startServer() {
 
   // Lector independiente de facturas de compra: solo devuelve borradores revisables.
   registerPurchaseInvoiceRoutes(app, adminOnly);
+  registerPurchasePaymentRoutes(app, adminOnly);
 
   // Layaways API (Sistema de Apartados)
   app.get('/api/layaways', async (req, res) => {
@@ -2937,13 +2945,15 @@ async function startServer() {
   // Accounts API
   app.get('/api/accounts', async (req, res) => {
     const store = await readServerStore();
-    res.json({ success: true, data: store.accounts });
+    res.json({ success: true, data: store.accounts, purchasePaymentsVersion: store.purchasePaymentsVersion || 0 });
   });
 
   app.post('/api/accounts', async (req, res) => {
     const { accounts } = req.body;
     if (Array.isArray(accounts)) {
       const store = await readServerStore();
+      if ((store.purchasePaymentsVersion || 0) > 0 && req.body.expectedPurchasePaymentsVersion !== store.purchasePaymentsVersion && JSON.stringify(accounts) !== JSON.stringify(store.accounts))
+        return res.status(409).json({success:false,error:'Actualiza las cuentas antes de modificar los saldos.'});
       store.accounts = accounts;
       await writeServerStore(store);
     }
@@ -3116,7 +3126,9 @@ async function startServer() {
     } catch (err: unknown) {
       const dbError = err as { code?: string; constraint?: string };
       if (dbError?.code === '23505' && EXPENSE_DUPLICATE_CONSTRAINTS.has(dbError.constraint || '')) {
-        return res.status(409).json({ saved: false, code: 'EXPENSE_DUPLICATE', error: 'Este comprobante ya está registrado en Gastos. No se creó otro gasto.' });
+        return res.status(409).json({ saved: false, code: 'EXPENSE_DUPLICATE', error: dbError.constraint==='nexoss_purchase_payment_expense_unique'
+          ? 'Este comprobante ya está registrado en Pagos de compras. No se creó otro gasto.'
+          : 'Este comprobante ya está registrado en Gastos. No se creó otro gasto.' });
       }
       logger.error('Error guardando gasto en Neon:', err);
       res.status(500).json({ saved: false, error: String(err) });
@@ -3268,6 +3280,7 @@ async function startServer() {
   app.post('/api/bank-reconciliations', async (req, res) => {
     const sql = getNeonSql();
     const item = req.body;
+    if (item?.vinculado_tipo === 'purchase_payment') return res.status(409).json({saved:false,error:'Usa el registro de pagos en Compras.'});
     if (item?.vinculado_tipo === 'cierre_cashea') return res.status(409).json({ saved: false, error: 'Usa Cierre mensual de Cashea.' });
     if (item?.vinculado_tipo === 'cuota_cashea') return res.status(409).json({ saved: false, error: 'Usa Vincular cuota existente.' });
     if (!sql) {
@@ -3289,7 +3302,8 @@ async function startServer() {
           vinculado_tipo = EXCLUDED.vinculado_tipo,
           vinculado_id = EXCLUDED.vinculado_id,
           notas = EXCLUDED.notas
-        WHERE bank_reconciliations.vinculado_tipo IS DISTINCT FROM 'cuota_cashea'
+        WHERE bank_reconciliations.vinculado_tipo IS DISTINCT FROM 'purchase_payment'
+          AND bank_reconciliations.vinculado_tipo IS DISTINCT FROM 'cuota_cashea'
           AND bank_reconciliations.vinculado_tipo IS DISTINCT FROM 'cierre_cashea'
           AND (NOT ${isCasheaQuotaPilot()} OR left(COALESCE(bank_reconciliations.notas, ''), 17) <> 'CASHEA_EXCEL_ROW:')
         RETURNING id;
@@ -3305,6 +3319,7 @@ async function startServer() {
     const sql = getNeonSql();
     const { id } = req.params;
     const { estado_conciliacion, notas, vinculado_tipo, vinculado_id } = req.body;
+    if (vinculado_tipo === 'purchase_payment') return res.status(409).json({updated:false,error:'Usa el registro de pagos en Compras.'});
     if (vinculado_tipo === 'cierre_cashea') return res.status(409).json({ updated: false, error: 'Usa Cierre mensual de Cashea.' });
     if (vinculado_tipo === 'cuota_cashea') return res.status(409).json({ updated: false, error: 'Usa Vincular cuota existente.' });
     if (!sql) {
@@ -3318,7 +3333,10 @@ async function startServer() {
           notas = COALESCE(${notas ?? null}, notas),
           vinculado_tipo = COALESCE(${vinculado_tipo ?? null}, vinculado_tipo),
           vinculado_id = COALESCE(${vinculado_id ?? null}, vinculado_id)
-        WHERE id = ${id} AND vinculado_tipo IS DISTINCT FROM 'cuota_cashea'
+        WHERE id = ${id} AND (vinculado_tipo IS DISTINCT FROM 'purchase_payment' OR
+          (${['owner','admin'].includes((req as TenantAuthenticatedRequest).tenant?.role || '')}
+            AND ${vinculado_tipo == null && vinculado_id == null && ['pendiente','conciliado','discrepancia'].includes(estado_conciliacion)}))
+          AND vinculado_tipo IS DISTINCT FROM 'cuota_cashea'
           AND vinculado_tipo IS DISTINCT FROM 'cierre_cashea'
           AND (NOT ${isCasheaQuotaPilot()} OR left(COALESCE(bank_reconciliations.notas, ''), 17) <> 'CASHEA_EXCEL_ROW:')
         RETURNING id;

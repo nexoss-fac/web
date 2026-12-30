@@ -61,7 +61,7 @@ test('purchase confirmation uses exact versions and authoritative stock, once, w
     };
     const app=express();app.use(express.json());
     app.use((req,_res,next)=>tenantStorageContext.run({
-      companyId:'fitgurt-test',uid:'admin-test',role:req.get('x-test-role')==='cashier'?'cashier':'owner',industryTemplate:'food_manufacturing'
+      companyId:'fitgurt-test',uid:'admin-test',role:req.get('x-test-role')==='cashier'?'cashier':'owner',industryTemplate:req.get('x-test-industry')==='footwear'?'footwear':'food_manufacturing'
     },next));
     registerPurchaseInvoiceRoutes(app,(_req,res,next)=>{
       if(tenantStorageContext.getStore()?.role!=='owner') {res.sendStatus(403);return;}
@@ -70,7 +70,7 @@ test('purchase confirmation uses exact versions and authoritative stock, once, w
       getNeonSql:()=>sql as unknown as NonNullable<ReturnType<typeof import('../db.ts').getNeonSql>>,
       initDatabaseSchema:async()=>{},
       readTenantWorkspaceState:async()=>null,
-    }));
+    }),()=>true);
     const server=app.listen(0,'127.0.0.1');
     stop=()=>new Promise((resolve,reject)=>server.close(e=>e?reject(e):resolve()));
     await new Promise<void>((resolve,reject)=>{server.once('listening',resolve);server.once('error',reject);});
@@ -83,7 +83,7 @@ test('purchase confirmation uses exact versions and authoritative stock, once, w
       mappings:[{productId:'milk',unitFactor:1},...(second?[{productId:'sugar',unitFactor:1}]:[])],
       exchangeRate:900,
     });
-    const confirm=(input:unknown,role='owner')=>fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json','x-test-role':role},body:JSON.stringify(input)});
+    const confirm=(input:unknown,role='owner',industry='food_manufacturing')=>fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json','x-test-role':role,'x-test-industry':industry},body:JSON.stringify(input)});
     const counts=async()=>({
       purchases:Number((await exec('SELECT count(*) AS n FROM purchase_invoices')).rows[0].n),
       entries:Number((await exec('SELECT count(*) AS n FROM accounting_entries')).rows[0].n),
@@ -122,6 +122,27 @@ test('purchase confirmation uses exact versions and authoritative stock, once, w
     await exec('DROP TRIGGER test_skip_sugar ON shoe_products');
     const retry=await confirm(body('QA-04',true));assert.equal(retry.status,201);
     assert.deepEqual([(await counts()).purchases,(await counts()).movements.length],[2,3]);
+
+    const landedFreight={amount:30,carrier:'Transportista ficticio',reference:'F-001'};
+    const freightBody={...body('QA-05',true),landedFreight};
+    assert.equal((await confirm(freightBody)).status,403);
+    assert.equal((await confirm(freightBody,'cashier','footwear')).status,403);
+    const freightResult=await confirm(freightBody,'owner','footwear');
+    assert.equal(freightResult.status,201,JSON.stringify(await freightResult.json()));
+    const posted=(await exec("SELECT grand_total::text,document,lines,accounting_entry_id FROM purchase_invoices WHERE invoice_number='QA-05'")).rows[0];
+    assert.equal(posted.grand_total,'50.0000');
+    assert.deepEqual(posted.document.landedCost.allocated,[25.2,4.8]);
+    assert.equal(posted.document.landedCost.amount,30);
+    assert.deepEqual(posted.lines.map((line:any)=>line.unitCostUsd),[5.6,3.2]);
+    const journal=(await exec("SELECT total_debe::text,total_haber::text,total_compras::text,lineas FROM accounting_entries WHERE id=$1",[posted.accounting_entry_id])).rows[0];
+    assert.deepEqual([Number(journal.total_debe),Number(journal.total_haber),Number(journal.total_compras)],[80,80,50]);
+    assert.deepEqual(journal.lineas.map((line:any)=>[line.cuenta,line.debe,line.haber]),[['Inventario de Mercancía',80,0],['Proveedores',0,50],['Cuentas por Pagar',0,30]]);
+    const end=await counts();
+    assert.deepEqual(end.stocks,[{id:'milk',stock:'36.0000',costo:'4.2000'},{id:'sugar',stock:'15.0000',costo:'2.3200'}]);
+    assert.equal((await confirm({...body('QA-06',true),landedFreight},'owner','footwear')).status,409);
+    assert.deepEqual(await counts(),end);
+    assert.equal((await confirm({...freightBody,landedFreight:{...landedFreight,amount:-30}},'owner','footwear')).status,400);
+    assert.deepEqual(await counts(),end);
   } finally{
     await stop?.();await pool?.end();await admin.query(`DROP DATABASE IF EXISTS ${name}`);await admin.end();
   }

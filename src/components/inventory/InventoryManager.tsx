@@ -45,6 +45,7 @@ import { ExcelImportModal } from './ExcelImportModal';
 import { ShoeAiScannerModal } from './ShoeAiScannerModal';
 import { BatchWhiteBackgroundModal } from './BatchWhiteBackgroundModal';
 import { PurchaseInvoiceScanner } from './PurchaseInvoiceScanner';
+import { PurchasePaymentsModal } from './PurchasePaymentsModal';
 import { ShoeAiResult } from '../../services/aiShoeService';
 import { COMPANY_INDUSTRIES, resolveIndustryTemplate } from '../../domain/companyIndustries';
 import { AleInventoryAssistant } from './AleInventoryAssistant';
@@ -133,6 +134,18 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
   const [isDuplicatingProduct, setIsDuplicatingProduct] = useState(false);
   const [isExcelModalOpen, setIsExcelModalOpen] = useState(false);
   const [isPurchaseInvoiceOpen, setIsPurchaseInvoiceOpen] = useState(false);
+  const [purchasePaymentsCompany, setPurchasePaymentsCompany] = useState<string|null>(null);
+  const [purchasePaymentsEnabledCompany, setPurchasePaymentsEnabledCompany] = useState<string|null>(null);
+  useEffect(() => {
+    setPurchasePaymentsEnabledCompany(null);
+    if (!isFootwear || userRole !== 'admin' || !activeCompanyId) return;
+    let live = true;
+    fetch('/api/purchases/payments/status',{headers:{'X-Company-Id':activeCompanyId},cache:'no-store'})
+      .then(r=>r.ok?r.json():null).then(body=>{
+        if(live&&body?.enabled===true&&localStorage.getItem('nexoss_active_company_id')===activeCompanyId)setPurchasePaymentsEnabledCompany(activeCompanyId);
+      }).catch(()=>{});
+    return ()=>{live=false;};
+  },[isFootwear,userRole,activeCompanyId]);
   const [isAiScannerOpen, setIsAiScannerOpen] = useState(false);
   const [isAleOpen, setIsAleOpen] = useState(false);
   const [initialAiData, setInitialAiData] = useState<ShoeAiResult | null>(null);
@@ -391,6 +404,13 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
             <UploadCloud className="w-4 h-4" />
             <span>{isFootwear ? 'Leer factura' : 'Leer factura de compra'}</span>
           </button>
+          {isFootwear && userRole === 'admin' && purchasePaymentsEnabledCompany===activeCompanyId && (
+            <button type="button" style={compactActionStyle} onClick={() => setPurchasePaymentsCompany(activeCompanyId)}
+              className="px-3.5 py-2 bg-white hover:bg-indigo-50 text-indigo-700 font-bold rounded-xl text-xs lg:text-sm border border-indigo-200 flex items-center gap-1.5"
+              title="Revisar facturas confirmadas, registrar pagos ya realizados y consultar sus asientos">
+              <FileSpreadsheet className="w-4 h-4"/><span>Facturas y pagos</span>
+            </button>
+          )}
           <button
             id="new-product-btn"
             style={compactActionStyle}
@@ -1287,8 +1307,12 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({ pendingAleRe
         </div>
       )}
 
+      {isFootwear && userRole === 'admin' && purchasePaymentsCompany === activeCompanyId && purchasePaymentsEnabledCompany===activeCompanyId && (
+        <PurchasePaymentsModal key={activeCompanyId} companyId={activeCompanyId} onClose={() => setPurchasePaymentsCompany(null)} onPaid={forceSync}/>
+      )}
       {isPurchaseInvoiceOpen && (
         <PurchaseInvoiceScanner
+          landedFreightEnabled={isFootwear && userRole === 'admin' && purchasePaymentsEnabledCompany === activeCompanyId}
           onClose={() => setIsPurchaseInvoiceOpen(false)}
           onConfirmed={async () => { await forceSync(); }}
         />

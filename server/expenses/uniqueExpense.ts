@@ -2,7 +2,7 @@
 // sobrescriben ni se indexan como únicos: solo se comparan al recibir altas.
 export const EXPENSE_DUPLICATE_CONSTRAINTS = new Set([
   'nexoss_expense_ref_rif_unique', 'nexoss_expense_ref_payee_unique', 'nexoss_expense_ref_bank_unique',
-  'nexoss_expense_ref_unscoped_unique',
+  'nexoss_expense_ref_unscoped_unique', 'nexoss_purchase_payment_expense_unique',
 ]);
 
 export const EXPENSE_DEDUP_SCHEMA = [
