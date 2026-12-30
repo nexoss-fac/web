@@ -258,7 +258,7 @@ function AppContent() {
                     {activeTab === 'reports' && <SalesReports />}
             {activeTab === 'cash' && <CashClosure />}
             {activeTab === 'expenses' && <ExpensesManager isManufacturingIndustry={isManufacturingIndustry} />}
-            {activeTab === 'conciliacion' && <BankReconciliationView key={activeCompanyId} quotaPilot={isMakdCreditCompany} canLinkQuota={isMakdCreditCompany && isCompanyAdmin} />}
+            {activeTab === 'conciliacion' && <BankReconciliationView key={activeCompanyId} quotaPilot={isMakdCreditCompany} canLinkQuota={isMakdCreditCompany && isCompanyAdmin} posCloseRole={isMakdCreditCompany && isCompanyAdmin ? companyRole : ''} posCloseIndustry={companyIndustry} />}
             {activeTab === 'contabilidad' && (companyIndustry === 'health' ? isCompanyAdmin : userRole === 'admin') && <AccountingManager />}
             {activeTab === 'admin' && isCompanyAdmin && <CompanyAdminPanel companyId={activeCompanyId} />}
             {activeTab === 'shelfVisits' && canSeeShelf && <FitgurtShelfVisits key={activeCompanyId} companyId={activeCompanyId} />}

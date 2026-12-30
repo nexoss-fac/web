@@ -24,11 +24,14 @@ import { casheaDetails, canLinkCasheaRow, CASHEA_EXCEL_PREFIX, CASHEA_QUOTA_LINK
 import { CasheaQuotaLinkModal } from './CasheaQuotaLinkModal';
 import { CasheaMonthlyClosePreview } from './CasheaMonthlyClosePreview';
 import { CasheaExcelImportModal } from './CasheaExcelImportModal';
+import { PosSettlementPreview } from './PosSettlementPreview';
 
-export const BankReconciliationView: React.FC<{canLinkQuota?: boolean; quotaPilot?: boolean}> = ({canLinkQuota = false, quotaPilot = false}) => {
+export const BankReconciliationView: React.FC<{canLinkQuota?: boolean; quotaPilot?: boolean; posCloseRole?: string; posCloseIndustry?: string}> = ({canLinkQuota = false, quotaPilot = false, posCloseRole = '', posCloseIndustry = ''}) => {
   const {
     bankMovements,
     activeCompanyId,
+    syncStatus,
+    posCheckoutReady,
     forceSync,
     addBankMovement,
     updateBankMovement,
@@ -343,6 +346,8 @@ export const BankReconciliationView: React.FC<{canLinkQuota?: boolean; quotaPilo
           </button>
         </div>
       </div>
+
+      {posCloseRole && posCheckoutReady && syncStatus === 'synced' && <PosSettlementPreview key={activeCompanyId} companyId={activeCompanyId} role={posCloseRole} industry={posCloseIndustry} sales={sales} movements={bankMovements} />}
 
       {/* RECONCILIATION DASHBOARD */}
       <div className="space-y-6">
