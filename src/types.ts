@@ -303,7 +303,7 @@ export interface BankMovement {
   monto_bs: number;
   monto_usd?: number;
   estado_conciliacion: 'conciliado' | 'pendiente' | 'discrepancia';
-  vinculado_tipo?: 'venta' | 'gasto' | 'transferencia' | 'otro' | 'cuota_cashea' | 'cierre_cashea';
+  vinculado_tipo?: 'venta' | 'gasto' | 'transferencia' | 'otro' | 'cuota_cashea' | 'cierre_cashea' | 'purchase_payment';
   vinculado_id?: string;
   notas?: string;
   cashea?: {

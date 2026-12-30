@@ -3,6 +3,8 @@ import { analyzePurchaseInvoice } from '../purchaseInvoiceAi.ts';
 import { commitPurchaseInvoice } from '../purchases/commitPurchaseInvoice.ts';
 import { commitPurchaseInvoice as commitLegacyPurchaseInvoice } from '../purchases/commitPurchaseInvoiceLegacy.ts';
 import { tenantStorageContext } from '../multiempresa/companyAccess.ts';
+import { purchasePaymentsEnabledForCompany } from '../purchases/purchasePaymentPolicy.ts';
+import { normalizeLandedFreight } from '../../src/domain/purchaseLandedCost.ts';
 import { logger } from '../logger.ts';
 import { compressFiscalPdfDataUrl } from '../fiscalPdfCompression.ts';
 
@@ -14,6 +16,7 @@ export function purchaseConfirmationForCompany(companyId: string) {
 
 export function registerPurchaseInvoiceRoutes(
   app: Express, adminOnly: RequestHandler, confirm?: typeof commitPurchaseInvoice,
+  freightEnabled: () => boolean = () => purchasePaymentsEnabledForCompany(tenantStorageContext.getStore()?.companyId),
 ): void {
   app.post('/api/purchases/scan-invoice', adminOnly, async (req: Request, res: Response) => {
     try {
@@ -56,24 +59,29 @@ export function registerPurchaseInvoiceRoutes(
       if (!tenant?.companyId || !tenant.uid) {
         return res.status(403).json({ success: false, error: 'No hay una empresa activa autorizada para esta operación.' });
       }
-      const { draft, mappings, exchangeRate } = req.body || {};
+      const { draft, mappings, exchangeRate, landedFreight: rawFreight } = req.body || {};
+      const landedFreight = normalizeLandedFreight(rawFreight);
+      if (landedFreight && (!freightEnabled() || tenant.industryTemplate !== 'footwear')) {
+        return res.status(403).json({ success: false, error: 'El flete capitalizado aún no está habilitado para esta empresa.' });
+      }
       if (tenant.industryTemplate === 'footwear' && draft && Array.isArray(draft.lines)) {
         draft.lines = draft.lines.map((line: any) => ({ ...line, inventoryClassification: 'Mercancía' }));
       }
       if (!draft || !Array.isArray(mappings)) {
         return res.status(400).json({ success: false, error: 'Faltan la factura revisada y sus relaciones con el inventario.' });
       }
-      const result = await (confirm ?? purchaseConfirmationForCompany(tenant.companyId))({
+      const result = await (confirm ?? (landedFreight ? commitPurchaseInvoice : purchaseConfirmationForCompany(tenant.companyId)))({
         draft,
         mappings,
         exchangeRate: Number(exchangeRate),
         userId: tenant.uid,
+        ...(landedFreight ? { landedFreight } : {}),
       });
       return res.status(201).json({ success: true, ...result });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       logger.error('[Purchase invoice confirm] No se pudo confirmar la compra:', message);
-      const duplicate = /ya fue registrada/.test(message);
+      const duplicate = /ya fue registrad[ao]/.test(message);
       const conflict = /inventario cambió durante/.test(message);
       return res.status(duplicate ? 409 : conflict ? 409 : 400).json({
         success: false,

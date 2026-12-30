@@ -1,4 +1,5 @@
-import React, { useRef, useState, useMemo } from 'react';
+import React, { useRef, useState, useMemo, useEffect } from 'react';
+import { resolveIndustryTemplate } from '../../domain/companyIndustries';
 import { useStore } from '../../context/StoreContext';
 import { Expense, ExpenseCategory, Currency } from '../../types';
 import { EXPENSE_CUENTA, EXPENSE_PARTIDA, EXPENSE_SUBACCOUNTS, UNCLASSIFIED_EXPENSE, expenseSubaccountsAlphabetical, normalizeExpenseCategory } from '../../domain/expenseChart';
@@ -39,6 +40,7 @@ import { ManufacturingCosting } from './ManufacturingCosting';
 
 export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = ({ isManufacturingIndustry = false }) => {
   const {
+    activeCompanyId, userRole,
     expenses: storedExpenses,
     addExpense,
     deleteExpense,
@@ -104,6 +106,27 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
   const lastMonthDate = new Date(currentYear, currentMonth - 1, 1);
   const lastMonthStr = `${lastMonthDate.getFullYear()}-${String(lastMonthDate.getMonth() + 1).padStart(2, '0')}`;
 
+  const isFootwearAdmin = userRole === 'admin' && resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry')) === 'footwear';
+  const reportMonth = selectedPeriod==='este_mes'?currentMonthStr:selectedPeriod==='mes_anterior'?lastMonthStr:'';
+  const paymentReportKey = activeCompanyId + ':' + reportMonth;
+  type PurchaseCashFlow = {key:string;bs:number;usd:number;count:number;enabled:boolean;error?:boolean};
+  const [purchaseCashFlow,setPurchaseCashFlow] = useState<PurchaseCashFlow|null>(null);
+  useEffect(()=>{
+    if(!isFootwearAdmin || !activeCompanyId)return;
+    const controller=new AbortController();
+    setPurchaseCashFlow(null);
+    fetch('/api/purchases/payments/summary?month='+encodeURIComponent(reportMonth),{
+      headers:{'X-Company-Id':activeCompanyId},cache:'no-store',signal:controller.signal,
+    }).then(async response=>{
+      if(!response.ok)throw new Error('No se pudo consultar los pagos de compras');
+      const data=await response.json();
+      if(!controller.signal.aborted)setPurchaseCashFlow({key:paymentReportKey,bs:Number(data.bs||0),usd:Number(data.usd||0),count:Number(data.count||0),enabled:data.enabled===true});
+    }).catch(()=>{if(!controller.signal.aborted)setPurchaseCashFlow({key:paymentReportKey,bs:0,usd:0,count:0,enabled:false,error:true});});
+    return ()=>controller.abort();
+  },[isFootwearAdmin,activeCompanyId,reportMonth,paymentReportKey]);
+  const purchaseOutflow = isFootwearAdmin && purchaseCashFlow?.key===paymentReportKey ? purchaseCashFlow : null;
+  const shouldShowPurchaseOutflow = Boolean(purchaseOutflow && (purchaseOutflow.enabled || purchaseOutflow.count>0));
+  const purchaseOutflowUnavailable = isFootwearAdmin && (purchaseOutflow?.error || !purchaseOutflow);
   // Filtered sales according to selected period
   const periodSales = useMemo(() => {
     return sales.filter((s) => {
@@ -199,7 +222,7 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
   // que se tiene de bs se descuente de ahí"
   
   // Saldo restante en Bolívares descontando los Bs usados para comprar divisas y gastos en Bs
-  const saldoRestanteBs = Math.max(0, totalIngresosBs - totalGastosBs - totalBsGastadosDivisas);
+  const saldoRestanteBs = Math.max(0, totalIngresosBs - totalGastosBs - totalBsGastadosDivisas - (purchaseOutflow?.bs || 0));
 
   // Positivo en solo dólares: utilidad en USD más los dólares adquiridos con los Bs positivos
   const positivoEnSoloDolaresUsd = utilidadNetaUsd + totalUsdRecibidosDivisas;
@@ -662,10 +685,10 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
               3. Saldo Restante en Bs
             </span>
             <div className="text-xl font-extrabold text-emerald-400">
-              {saldoRestanteBs.toLocaleString('es-VE', { minimumFractionDigits: 2 })} Bs
+              {purchaseOutflowUnavailable ? '—' : saldoRestanteBs.toLocaleString('es-VE', { minimumFractionDigits: 2 })+' Bs'}
             </div>
             <p className="text-[11px] text-slate-400">
-              Disponible en cuentas después de compras y gastos
+              {purchaseOutflowUnavailable ? 'Pendiente de verificar pagos de compras' : 'Estimación del período después de compras y gastos; no es un saldo bancario conciliado'}
             </p>
           </div>
 
@@ -688,6 +711,11 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
           </div>
         </div>
 
+        {shouldShowPurchaseOutflow && <div className="bg-slate-900/90 rounded-xl border border-slate-700 p-4 flex flex-wrap gap-4 justify-between items-center">
+          <div><h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">Pagos de mercancía y fletes</h3>
+            <p className="text-[11px] text-slate-400">Salida de caja del período ({purchaseOutflow!.count} pagos), no gasto operativo.</p></div>
+          <div className="text-sm font-bold text-amber-300">−{purchaseOutflow!.bs.toLocaleString('es-VE',{minimumFractionDigits:2})} Bs · −${purchaseOutflow!.usd.toFixed(2)} USD</div>
+        </div>}
         {/* Currency Purchases History Table */}
         <div className="bg-slate-900/90 rounded-xl border border-slate-800 p-4 space-y-3">
           <div className="flex items-center justify-between">

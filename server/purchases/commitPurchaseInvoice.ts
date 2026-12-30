@@ -1,3 +1,4 @@
+import { allocateLandedFreight, freightDuplicateKey, normalizeLandedFreight, type LandedFreight } from '../../src/domain/purchaseLandedCost.ts';
 import { randomUUID } from 'node:crypto';
 import { getNeonSql, initDatabaseSchema, readTenantWorkspaceState } from '../db.ts';
 import { buildPurchaseInvoiceDuplicateKey, validatePurchaseInvoiceForConfirmation, type PurchaseInvoiceDraft } from './purchaseInvoice.ts';
@@ -12,6 +13,7 @@ export interface CommitPurchaseInvoiceInput {
   mappings: PurchaseInvoiceMapping[];
   exchangeRate: number;
   userId: string;
+  landedFreight?: LandedFreight | null;
 }
 
 const round = (value: number) => Math.round((value + Number.EPSILON) * 10000) / 10000;
@@ -32,6 +34,10 @@ export async function commitPurchaseInvoice(
   if (!sql) throw new Error('No existe una conexión de base de datos para la empresa activa.');
   await persistence.initDatabaseSchema();
   const { draft } = input;
+  const landedFreight = normalizeLandedFreight(input.landedFreight);
+  const freightShares = landedFreight ? allocateLandedFreight(draft.lines, landedFreight.amount) : [];
+  // The original supplier fiscal total is never inflated by a separate carrier invoice.
+  const freightKey = landedFreight ? freightDuplicateKey(landedFreight) : null;
   const errors = validatePurchaseInvoiceForConfirmation(draft);
   if (errors.length) throw new Error(errors.join(' '));
   if (!(input.exchangeRate > 0) || !Number.isFinite(input.exchangeRate)) {
@@ -97,7 +103,12 @@ export async function commitPurchaseInvoice(
     touchedProductIds.add(String(product.id));
     const inventoryQuantity = round(line.quantity * mapping.unitFactor);
     if (!(inventoryQuantity > 0)) throw new Error(`La cantidad convertida del renglón ${index + 1} no es válida.`);
-    const unitCostUsd = draft.currency === 'USD' ? round(line.unitCost / mapping.unitFactor) : round(line.unitCost / exchangeRate / mapping.unitFactor);
+    const merchandiseNet = round(Number(line.lineTotal) - Number(line.taxAmount));
+    const freightAllocated = freightShares[index] || 0;
+    const landedLineCost = round(merchandiseNet + freightAllocated);
+    // Existing no-freight purchases retain the historical calculation.
+    const costPerInventoryUnit = landedFreight ? landedLineCost / inventoryQuantity : line.unitCost / mapping.unitFactor;
+    const unitCostUsd = draft.currency === 'USD' ? round(costPerInventoryUnit) : round(costPerInventoryUnit / exchangeRate);
     const oldStock = Number(product.stock || 0);
     const oldCost = Number(product.costo || 0);
     const newStock = round(oldStock + inventoryQuantity);
@@ -133,6 +144,7 @@ export async function commitPurchaseInvoice(
       inventoryQuantity,
       inventoryUnit: product.unidad_medida || line.unit,
       unitCostUsd,
+      ...(landedFreight ? { freightAllocated, landedLineCost } : {}),
       movementId: movement.id,
     };
   });
@@ -163,7 +175,12 @@ export async function commitPurchaseInvoice(
   const accountDebits = new Map<string, number>();
   for (const line of persistedLines) {
     const account = inventoryAccount[line.inventoryClassification] || 'Inventario de Mercancía';
-    accountDebits.set(account, round((accountDebits.get(account) || 0) + Math.max(0, Number(line.lineTotal || 0) - Number(line.taxAmount || 0))));
+    accountDebits.set(account, round((accountDebits.get(account) || 0) + Math.max(0, Number(line.lineTotal || 0) - Number(line.taxAmount || 0)) + (landedFreight ? Number(line.freightAllocated || 0) : 0)));
+  }
+  const journalTotal = round(grandTotal + (landedFreight?.amount ?? 0));
+  if (landedFreight && (Math.abs(round(lineNet + taxTotal) - grandTotal) > 0.00001 ||
+      Math.abs(lineTaxes - taxTotal) > 0.00001)) {
+    throw new Error('Para capitalizar el flete, los importes de mercancía e IVA deben cuadrar exactamente con la factura.');
   }
   const journalLines = [
     ...Array.from(accountDebits.entries()).map(([cuenta, debe]) => ({
@@ -184,6 +201,13 @@ export async function commitPurchaseInvoice(
       debe_usd: 0, haber_usd: draft.currency === 'USD' ? grandTotal : round(grandTotal / exchangeRate),
       venta_compra: 'Compra',
     },
+    ...(landedFreight ? [{
+      partida: '03', cuenta: 'Cuentas por Pagar', subcuenta: landedFreight.carrier,
+      clasificacion: 'Pasivo corriente', subclasificacion: 'Flete de adquisición', moneda: currency,
+      debe: 0, haber: landedFreight.amount, debe_usd: 0,
+      haber_usd: draft.currency === 'USD' ? landedFreight.amount : round(landedFreight.amount / exchangeRate),
+      venta_compra: '',
+    }] : []),
   ];
   const nextState = {
     ...state,
@@ -207,6 +231,10 @@ export async function commitPurchaseInvoice(
     taxTotal,
     grandTotal,
     lines: persistedLines,
+    ...(landedFreight ? {
+      landedCost: { ...landedFreight, duplicateKey: freightKey, currency: draft.currency, exchangeRate,
+        allocated: freightShares, totalAcquisition: journalTotal, treatment: 'capitalized_separate_payable' },
+    } : {}),
     duplicateKey,
     sourceModel: draft.sourceModel,
     createdAt: now,
@@ -225,15 +253,17 @@ export async function commitPurchaseInvoice(
     tipo_documento: 'FACTURA',
     metodo_pago: 'Crédito proveedor',
     tasa_dolar: exchangeRate,
-    total_debe: grandTotal,
-    total_haber: grandTotal,
+    total_debe: journalTotal,
+    total_haber: journalTotal,
     lineas: journalLines,
     libro_compra_venta: true,
     total_compras: grandTotal,
     compras_no_gravadas: draft.exemptBase,
     compras_gravadas: draft.taxableBase,
     porcentaje_impuesto: 0,
-    observaciones: 'Asiento generado desde factura de compra confirmada.',
+    observaciones: landedFreight
+      ? 'Compra y flete capitalizado. Comprobante de flete: ' + landedFreight.reference + ' · ' + landedFreight.carrier + '. Pendiente de pago por separado.'
+      : 'Asiento generado desde factura de compra confirmada.',
   };
 
   await sql`CREATE TABLE IF NOT EXISTS purchase_invoices (
@@ -255,6 +285,12 @@ export async function commitPurchaseInvoice(
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`;
 
+  // Unique carrier/document per tenant: a freight voucher must not be capitalized twice.
+  if (landedFreight) {
+    await sql`CREATE UNIQUE INDEX IF NOT EXISTS purchase_invoices_landed_cost_key
+      ON purchase_invoices ((document->'landedCost'->>'duplicateKey'))
+      WHERE document->'landedCost'->>'duplicateKey' IS NOT NULL`;
+  }
   let result: any[];
   try {
     result = await sql`
@@ -334,8 +370,8 @@ export async function commitPurchaseInvoice(
         SELECT
           ${journalId}, ${draft.issueDate}::timestamptz, ${journal.numero_asiento}, 'compra', 'purchase_invoice', ${invoiceId},
           ${draft.supplierName}, ${draft.supplierTaxId}, ${draft.invoiceNumber || draft.controlNumber}, 'FACTURA', 'Crédito proveedor',
-          ${exchangeRate}, ${grandTotal}, ${grandTotal}, ${JSON.stringify(journalLines)}::jsonb, TRUE, ${grandTotal},
-          ${draft.exemptBase}, ${draft.taxableBase}, 0, 'Asiento generado desde factura de compra confirmada.', NOW()
+          ${exchangeRate}, ${journalTotal}, ${journalTotal}, ${JSON.stringify(journalLines)}::jsonb, TRUE, ${grandTotal},
+          ${draft.exemptBase}, ${draft.taxableBase}, 0, ${journal.observaciones}, NOW()
         FROM inserted
         WHERE EXISTS (SELECT 1 FROM supplier_contact)
         RETURNING id
@@ -360,6 +396,9 @@ export async function commitPurchaseInvoice(
     if (dbError?.code === '22012') {
       throw new Error('El inventario cambió durante la confirmación. No se registró la compra; actualiza la pantalla y vuelve a revisar.');
     }
+    if (String(dbError?.constraint || '') === 'purchase_invoices_landed_cost_key') {
+      throw new Error('Este comprobante de flete ya fue registrado; no se modificó la compra ni el inventario.');
+    }
     if (dbError?.code === '23505' || String(dbError?.constraint || '').includes('purchase_invoices_duplicate_key')) {
       throw new Error('Esta factura ya fue registrada en esta empresa. No se modificó el inventario.');
     }
@@ -374,5 +413,5 @@ export async function commitPurchaseInvoice(
   if (Number(row.products_updated_count || 0) !== expectedProductsCount || Number(row.updated_count || 0) !== 1 || Number(row.journal_count || 0) !== 1 || Number(row.finalized_count || 0) !== 1) {
     throw new Error('El inventario cambió durante la confirmación. No se registró la compra; actualiza la pantalla y vuelve a revisar.');
   }
-  return { invoiceId, accountingEntryId: journalId, productsUpdated: expectedProductsCount, grandTotal, currency: draft.currency };
+  return { invoiceId, accountingEntryId: journalId, productsUpdated: expectedProductsCount, grandTotal, currency: draft.currency, ...(landedFreight ? { freight: landedFreight.amount, totalAcquisition: journalTotal } : {}) };
 }
