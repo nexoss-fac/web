@@ -16,6 +16,7 @@ import { neon, type NeonQueryFunction } from '@neondatabase/serverless';
 import { createHash } from 'node:crypto';
 import { tenantStorageContext } from './multiempresa/companyAccess.ts';
 import { logger } from './logger.ts';
+import { retryDatabaseRead } from './inventory/readRetry.ts';
 import { EXPENSE_CUENTA, EXPENSE_PARTIDA, normalizeExpenseCategory } from '../src/domain/expenseChart.ts';
 
 const sqlClients = new Map<string, { fingerprint: string; client: NeonQueryFunction<false, false> }>();
@@ -157,7 +158,7 @@ export function getNeonSql(): NeonQueryFunction<false, false> | null {
  * Cada empresa resuelve su propia conexión Neon en tenantStorageContext, por
  * lo que esta tabla vive en la base operativa de esa empresa.
  */
-export async function readTenantWorkspaceState(): Promise<Record<string, unknown> | null> {
+export async function readTenantWorkspaceState(options: { omitProducts?: boolean } = {}): Promise<Record<string, unknown> | null> {
   const sql = getNeonSql();
   if (!sql) return null;
   await sql`
@@ -167,7 +168,11 @@ export async function readTenantWorkspaceState(): Promise<Record<string, unknown
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `;
-  const rows = await sql`SELECT state FROM nexoss_workspace_state WHERE id = 'current' LIMIT 1`;
+  // Projection is only used by read-only routes which already query canonical shoe_products.
+  // All write paths continue reading the complete snapshot.
+  const rows = await retryDatabaseRead(() => options.omitProducts
+    ? sql`SELECT state - 'products' AS state FROM nexoss_workspace_state WHERE id = 'current' LIMIT 1`
+    : sql`SELECT state FROM nexoss_workspace_state WHERE id = 'current' LIMIT 1`);
   if (rows.length === 0) return null;
   const state = rows[0]?.state;
   if (state && typeof state === 'object' && !Array.isArray(state)) {

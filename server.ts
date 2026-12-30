@@ -5,6 +5,7 @@ import { isExpenseTransferBank } from './src/domain/expenseTransfer.ts';
 import { registerDentalActaPublic } from './server/routes/dentalActaSigningRoutes.ts';
 import { registerMedicalAttachmentRoutes } from './server/routes/medicalAttachmentRoutes.ts';
 import { adjustNeonStock, mergeManualStockMovements, parseStockAdjustment } from './server/inventory/manualStockAdjustment.ts';
+import { loadInventoryStoreRows, retryDatabaseRead } from './server/inventory/readRetry.ts';
 import { registerMultiPresentationRoutes } from './server/production/multiPresentationRoutes.ts';
 import { getSectorSchema } from './src/domain/sectorSchema.ts';
 import { Client as CatalogPgClient } from 'pg';
@@ -302,12 +303,12 @@ const DEFAULT_ACCOUNTS: AccountBalance[] = [
   { id: 'acc-6', nombre: 'Cashea', moneda: 'USD', saldo: 0.00, icono: 'CircleDollarSign' },
 ];
 
-async function readServerStore(): Promise<ServerStoreState> {
+async function readServerStore(options: { omitProducts?: boolean } = {}): Promise<ServerStoreState> {
   const files = process.env.NODE_ENV === 'production' ? null : getTenantFiles();
   // Si el archivo está dañado y tampoco hay respaldo, esto lanza: nunca se reinicializa
   // encima de datos que todavía podrían recuperarse a mano.
   const data = process.env.NODE_ENV === 'production'
-    ? await readTenantWorkspaceState()
+    ? await readTenantWorkspaceState(options)
     : readJsonFileWithBackup(files!.store, (error) => {
     logger.error('store_state.json dañado; se usó la copia de respaldo .prev:', error);
     }) as any;
@@ -337,6 +338,8 @@ async function readServerStore(): Promise<ServerStoreState> {
       };
   }
   if (data !== undefined && data !== null) throw new Error('El archivo de datos de la empresa tiene un formato inválido.');
+  // Never initialize or write an incomplete projection. Missing state uses the existing full initialization path.
+  if (options.omitProducts) return readServerStore();
 
   const initial: ServerStoreState = {
     products: [],
@@ -2202,16 +2205,16 @@ async function startServer() {
     if (sql) {
       try {
         await initDatabaseSchema();
-        const [products, sales, expenses, reconciliations, closures, layaways, manualMovements] = await Promise.all([
-          omitCatalog ? Promise.resolve([]) : sql`SELECT * FROM shoe_products ORDER BY nombre ASC`,
-          sql`SELECT * FROM sales_transactions ORDER BY fecha DESC`,
-          sql`SELECT * FROM expenses ORDER BY fecha DESC, created_at DESC`,
-          sql`SELECT * FROM bank_reconciliations ORDER BY fecha DESC, created_at DESC`,
-          sql`SELECT * FROM cash_closures ORDER BY fecha DESC, created_at DESC`,
-          sql`SELECT * FROM layaways ORDER BY fecha_apartado DESC`,
-          sql`SELECT movement FROM manual_inventory_adjustments ORDER BY created_at DESC`,
-        ]);
-        const store = sanitizeStoreForTenantRole(await readServerStore(), role);
+        const { products, sales, expenses, reconciliations, closures, layaways, manualMovements } = await loadInventoryStoreRows({
+          products: () => sql`SELECT * FROM shoe_products ORDER BY nombre ASC`,
+          sales: () => sql`SELECT * FROM sales_transactions ORDER BY fecha DESC`,
+          expenses: () => sql`SELECT * FROM expenses ORDER BY fecha DESC, created_at DESC`,
+          reconciliations: () => sql`SELECT * FROM bank_reconciliations ORDER BY fecha DESC, created_at DESC`,
+          closures: () => sql`SELECT * FROM cash_closures ORDER BY fecha DESC, created_at DESC`,
+          layaways: () => sql`SELECT * FROM layaways ORDER BY fecha_apartado DESC`,
+          manualMovements: () => sql`SELECT movement FROM manual_inventory_adjustments ORDER BY created_at DESC`,
+        }, omitCatalog);
+        const store = sanitizeStoreForTenantRole(await readServerStore({ omitProducts: true }), role);
         return res.json({
           success: true,
           source: 'neon_postgres',
@@ -2239,7 +2242,7 @@ async function startServer() {
           },
         });
       } catch (err) {
-        logger.error('Neon /api/store/state fetch error, using local fallback:', err);
+        logger.error('Neon /api/store/state fetch error:', err);
         if (process.env.NODE_ENV === 'production') return res.status(503).json({ success: false, error: 'No se pudieron cargar los datos de esta empresa desde Neon.' });
       }
     }
@@ -2326,7 +2329,7 @@ async function startServer() {
     const sql = getNeonSql();
     if (sql) {
       try {
-        const rows = await sql`SELECT * FROM shoe_products ORDER BY nombre ASC`;
+        const rows = await retryDatabaseRead(() => sql`SELECT * FROM shoe_products ORDER BY nombre ASC`);
         // Recupera clasificaciones originales guardadas en el estado del espacio de trabajo por versiones anteriores.
         const workspace = await readServerStore();
         const workspaceProducts = new Map((workspace.products || []).map((product: any) => [String(product.id), product]));
