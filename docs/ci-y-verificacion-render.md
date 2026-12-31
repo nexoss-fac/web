@@ -12,10 +12,15 @@ El workflow instala dependencias con `npm ci` y ejecuta:
 - `npm run test:auth`.
 - `npm run test:multiempresa`.
 - `npm run test:multiempresa:postgres`.
+- `npm run test:release-regressions` (conciliación por cuotas, inspección fiscal y reglas de inventario y gastos).
 - `npm run build`.
-- `npm audit --omit=dev` como informe de dependencias; este paso no bloquea el resto del workflow mientras se clasifica el resultado.
+- `npm run audit:release` exige que no haya alertas altas o críticas en dependencias de producción. Un error del registro también falla el control; no se interpreta como aprobación.
 
-El test PostgreSQL de integración omite su ejecución cuando no existe `CONTROL_PLANE_TEST_DATABASE_URL`. Un resultado verde con ese test omitido **no** demuestra la integración con una base real. Para habilitarlo, configurar en GitHub Actions un secreto que apunte a una base de pruebas desechable y aislada; nunca usar la base productiva de Render ni la base de una empresa. El test crea y elimina un esquema temporal.
+El test PostgreSQL de integración omite su ejecución cuando no existe `CONTROL_PLANE_TEST_DATABASE_URL`. Un resultado verde con ese test omitido **no** demuestra la integración con una base real. GitHub Actions inicia una base PostgreSQL 16 desechable para la prueba. Al ejecutar localmente, la variable debe apuntar exclusivamente a una base de prueba aislada; nunca usar la base productiva de Render ni la base de una empresa. El test crea y elimina un esquema temporal.
+
+## Condición para publicar
+
+Exigir `Verify (Node.js 24)` y `Dependency audit` en la protección de la rama de producción, sin permitir integraciones directas que omitan dichos controles. La configuración de GitHub y Render es independiente de este workflow; mientras la protección no esté confirmada, un despliegue automático por commit no queda protegido por este cambio. En Render, usar despliegue tras controles aprobados o revisar manualmente el commit y los dos resultados antes de liberar. No aplicar estos cambios operativos desde una rama de trabajo. Al preparar el cambio a Node 24, actualizar el nombre de la comprobación requerida solo después de confirmar ambos resultados en el candidato.
 
 ## Verificación requerida en Render
 
