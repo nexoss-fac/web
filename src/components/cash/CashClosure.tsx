@@ -21,6 +21,7 @@ import { useStore } from '../../context/StoreContext';
 import { COMPANY_INDUSTRIES, resolveIndustryTemplate } from '../../domain/companyIndustries';
 import { DailyCashClosure, AccountBalance } from '../../types';
 import { getTodayVenezuela, getSaleDateKey } from '../../utils/dateUtils';
+import { formatClosureAccountAmounts } from '../../domain/cashClosureAmounts';
 
 export const CashClosure: React.FC = () => {
   const industry = COMPANY_INDUSTRIES[resolveIndustryTemplate(localStorage.getItem('nexoss_active_company_industry'))];
@@ -400,12 +401,18 @@ export const CashClosure: React.FC = () => {
             {/* Breakdown */}
             <div className="border-b border-dashed border-slate-300 pb-3 mb-3 space-y-1 text-slate-800">
               <div className="text-[10px] font-bold text-slate-500 uppercase">Detalle por Cuentas:</div>
-              {selectedClosureForPrint.desglose_cuentas.map((d, i) => (
-                <div key={i} className="flex justify-between text-[11px]">
-                  <span>{d.cuenta}:</span>
-                  <span className="font-semibold">{d.moneda === 'Bs' ? `${d.monto.toFixed(2)} Bs` : `$${d.monto.toFixed(2)}`}</span>
-                </div>
-              ))}
+              {selectedClosureForPrint.desglose_cuentas.map((d, i) => {
+                const { primary, secondary } = formatClosureAccountAmounts(d);
+                return (
+                  <div key={i} className="flex items-start justify-between gap-2 text-[11px]">
+                    <span>{d.cuenta}:</span>
+                    <div className="text-right shrink-0">
+                      <div className="font-semibold">{primary}</div>
+                      {secondary && <div className="text-[10px] text-slate-600 print:text-black">{secondary}</div>}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
             {selectedClosureForPrint.notas && (
