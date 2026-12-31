@@ -28,6 +28,7 @@ interface BdvVerificationModalProps {
 
 const VENEZUELAN_BANKS = [
   { code: '0102', name: '0102 - Banco de Venezuela (BDV)' },
+  { code: '0104', name: '0104 - Banco Venezolano de Crédito (BVC)' },
   { code: '0105', name: '0105 - Banco Mercantil' },
   { code: '0134', name: '0134 - Banesco' },
   { code: '0108', name: '0108 - Banco Provincial (BBVA)' },
@@ -38,6 +39,7 @@ const VENEZUELAN_BANKS = [
   { code: '0177', name: '0177 - BANFANB' },
   { code: '0172', name: '0172 - Bancamiga' },
   { code: '0175', name: '0175 - Banco Bicentenario' },
+  { code: '0177', name: '0177 - BANFANB' },
   { code: '0151', name: '0151 - Banco Fondo Común (BFC)' },
   { code: '0169', name: '0169 - Mi Banco' },
 ];
