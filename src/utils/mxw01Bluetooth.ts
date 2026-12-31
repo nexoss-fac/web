@@ -28,7 +28,11 @@ const SERVICE = '0000ae30-0000-1000-8000-00805f9b34fb';
 const CONTROL = '0000ae01-0000-1000-8000-00805f9b34fb';
 const NOTIFY = '0000ae02-0000-1000-8000-00805f9b34fb';
 const DATA = '0000ae03-0000-1000-8000-00805f9b34fb';
-const PRINT_WIDTH = 384;
+// Cabezal MXW01: 384 puntos. Se calibra el ancho efectivo a 39 mm (312 puntos)
+// para compensar el exceso aproximado de 1 mm observado en la impresión física.
+// El contenido se centra y conserva su proporción dentro del cabezal.
+const PRINT_HEAD_WIDTH = 384;
+const MEDIA_WIDTH_40MM = 312;
 const CHUNK_SIZE = 180;
 let rememberedDevice: BleDevice | null = null;
 
@@ -90,25 +94,26 @@ async function writeBle(characteristic: BleCharacteristic, bytes: Uint8Array): P
 }
 
 function toPrinterRaster(source: HTMLCanvasElement): { bytes: Uint8Array; lines: number } {
-  const scale = Math.min(PRINT_WIDTH / source.width, 1);
+  // La escala física se calcula con el ancho del papel, no con el cabezal completo.
+  const scale = Math.min(MEDIA_WIDTH_40MM / source.width, 1);
   const imageWidth = Math.max(1, Math.round(source.width * scale));
   const imageHeight = Math.max(1, Math.round(source.height * scale));
   const image = document.createElement('canvas');
-  image.width = PRINT_WIDTH;
+  image.width = PRINT_HEAD_WIDTH;
   image.height = imageHeight;
   const ctx = image.getContext('2d', { willReadFrequently: true });
   if (!ctx) throw new Error('No se pudo preparar la imagen para la impresora.');
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, image.width, image.height);
   ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(source, Math.floor((PRINT_WIDTH - imageWidth) / 2), 0, imageWidth, imageHeight);
+  ctx.drawImage(source, Math.floor((PRINT_HEAD_WIDTH - imageWidth) / 2), 0, imageWidth, imageHeight);
 
-  const pixels = ctx.getImageData(0, 0, PRINT_WIDTH, imageHeight).data;
-  const bytes = new Uint8Array(imageHeight * (PRINT_WIDTH / 8));
-  const rowBytes = PRINT_WIDTH / 8;
+  const pixels = ctx.getImageData(0, 0, PRINT_HEAD_WIDTH, imageHeight).data;
+  const bytes = new Uint8Array(imageHeight * (PRINT_HEAD_WIDTH / 8));
+  const rowBytes = PRINT_HEAD_WIDTH / 8;
   for (let y = 0; y < imageHeight; y += 1) {
-    for (let x = 0; x < PRINT_WIDTH; x += 1) {
-      const index = (y * PRINT_WIDTH + x) * 4;
+    for (let x = 0; x < PRINT_HEAD_WIDTH; x += 1) {
+      const index = (y * PRINT_HEAD_WIDTH + x) * 4;
       const luminance = (pixels[index] * 299 + pixels[index + 1] * 587 + pixels[index + 2] * 114) / 1000;
       if (luminance < 180) {
         const byteIndex = y * rowBytes + Math.floor(x / 8);
