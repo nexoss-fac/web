@@ -1,7 +1,8 @@
 import { MAKD_CREDIT_COMPANY_ID } from '../../domain/makdCreditCompany';
 import { BANK_TRANSFER, salePaymentLabel } from '../../domain/saleBankTransfer';
 import { canCorrectPayment, isCorrectionAccount, parsePaymentCorrection } from '../../domain/paymentCorrection';
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { searchInvoiceHistory } from '../../domain/invoiceHistorySearch';
 import {
   TrendingUp,
   DollarSign,
@@ -35,6 +36,7 @@ import {
   ChevronDown,
   ChevronUp,
   BarChart3,
+  Search,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -149,6 +151,12 @@ export const SalesReports: React.FC = () => {
     finally { setCorrectingPayment(false); }
   };
   const [paymentTypeFilter, setPaymentTypeFilter] = useState<'all' | 'cashea' | 'direct'>('all');
+  const [invoiceSearch, setInvoiceSearch] = useState('');
+  const [searchAllDates, setSearchAllDates] = useState(false);
+  useEffect(() => {
+    setInvoiceSearch('');
+    setSearchAllDates(false);
+  }, [activeCompanyId]);
 
   // Estados para el gráfico semanal de métodos de pago (Recharts)
   const [weeklyChartType, setWeeklyChartType] = useState<'stacked' | 'grouped'>('stacked');
@@ -445,19 +453,21 @@ export const SalesReports: React.FC = () => {
     ).length;
   }, [filteredSales]);
 
+  const searchingAllDates = !!invoiceSearch.trim() && searchAllDates;
+  const historySales = searchingAllDates ? sales : periodSales;
   const displayedSales = useMemo(() => {
-    if (paymentTypeFilter === 'cashea') {
-      return periodSales.filter((s) =>
-        s.pagos.some((p) => (p.cuenta || '').toLowerCase().includes('cashea'))
-      );
-    }
-    if (paymentTypeFilter === 'direct') {
-      return periodSales.filter(
-        (s) => !s.pagos.some((p) => (p.cuenta || '').toLowerCase().includes('cashea'))
-      );
-    }
-    return periodSales;
-  }, [periodSales, paymentTypeFilter]);
+    const paymentFiltered = paymentTypeFilter === 'all' ? historySales : historySales.filter(sale => {
+      const hasCashea = sale.pagos.some(payment => (payment.cuenta || '').toLowerCase().includes('cashea'));
+      return paymentTypeFilter === 'cashea' ? hasCashea : !hasCashea;
+    });
+    return searchInvoiceHistory(paymentFiltered, invoiceSearch, products);
+  }, [historySales, paymentTypeFilter, invoiceSearch, products]);
+  const historyCasheaCount = searchingAllDates ? historySales.filter(sale =>
+    countsTowardsSaleRevenue(sale) && sale.pagos.some(payment => (payment.cuenta || '').toLowerCase().includes('cashea'))
+  ).length : casheaSalesCount;
+  const historyDirectCount = searchingAllDates ? historySales.filter(sale =>
+    countsTowardsSaleRevenue(sale) && !sale.pagos.some(payment => (payment.cuenta || '').toLowerCase().includes('cashea'))
+  ).length : directSalesCount;
 
   // Breakdown by Size (Curva de Tallas)
   const sizeDistribution = useMemo(() => {
@@ -1633,7 +1643,7 @@ export const SalesReports: React.FC = () => {
           <div className="flex items-center gap-2">
             <TrendingUp className="w-4 h-4 text-indigo-600" />
             <h3 className="font-bold text-sm text-slate-900">
-              Historial de Ventas del Período ({displayedSales.length})
+              {searchingAllDates ? 'Historial de Ventas · Todas las fechas' : 'Historial de Ventas del Período'} ({displayedSales.length})
             </h3>
           </div>
 
@@ -1647,7 +1657,7 @@ export const SalesReports: React.FC = () => {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Todas ({periodSales.length})
+              Todas ({historySales.length})
             </button>
             <button
               onClick={() => setPaymentTypeFilter('cashea')}
@@ -1659,7 +1669,7 @@ export const SalesReports: React.FC = () => {
             >
               <span>Ventas con Cashea</span>
               <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-white/25 font-mono">
-                {casheaSalesCount}
+                {historyCasheaCount}
               </span>
             </button>
             <button
@@ -1670,15 +1680,43 @@ export const SalesReports: React.FC = () => {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Contado Directo ({directSalesCount})
+              Contado Directo ({historyDirectCount})
             </button>
           </div>
 
           <span className="text-xs text-slate-500">
-            Total facturado válido: <span className="font-bold text-indigo-600 font-mono">${totalRevenueUsd.toFixed(2)}</span>
+            Total facturado válido del período: <span className="font-bold text-indigo-600 font-mono">${totalRevenueUsd.toFixed(2)}</span>
           </span>
         </div>
 
+        <div className="px-3.5 py-2.5 border-b border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center gap-2">
+          <div className="relative flex-1 min-w-0">
+            <Search aria-hidden="true" className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+            <input
+              type="search"
+              id="invoice-history-search"
+              aria-label="Buscar factura"
+              value={invoiceSearch}
+              onChange={event => setInvoiceSearch(event.target.value)}
+              placeholder="Buscar factura, nombre, cédula/RIF, producto, talla, SKU o referencia…"
+              className="w-full border border-slate-300 rounded-lg py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+            />
+          </div>
+          {invoiceSearch.trim() && (
+            <>
+              <label className="flex items-center gap-1.5 shrink-0 text-xs font-medium text-slate-600 cursor-pointer">
+                <input type="checkbox" className="accent-indigo-600" checked={searchAllDates}
+                  onChange={event => setSearchAllDates(event.target.checked)} />
+                Todas las fechas
+              </label>
+              <button type="button" onClick={() => { setInvoiceSearch(''); setSearchAllDates(false); }}
+                className="shrink-0 rounded-md px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50">
+                Limpiar
+              </button>
+              <span aria-live="polite" className="shrink-0 text-xs font-medium text-slate-500">{displayedSales.length} coincidencias</span>
+            </>
+          )}
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs min-w-[950px]">
             <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider text-[10px] border-b border-slate-200">
@@ -1700,7 +1738,7 @@ export const SalesReports: React.FC = () => {
               {displayedSales.length === 0 ? (
                 <tr>
                   <td colSpan={10} className="py-12 text-center text-slate-400">
-                    No hay ventas registradas para el filtro seleccionado.
+                    {invoiceSearch.trim() ? 'No hay facturas que coincidan. Puedes cambiar el filtro o buscar en todas las fechas.' : 'No hay ventas registradas para el filtro seleccionado.'}
                   </td>
                 </tr>
               ) : (
