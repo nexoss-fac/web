@@ -1,3 +1,4 @@
+import { writeCurrencyAwareWorkspace, type WorkspaceAccountWrite } from './expenses/currencyConversions.ts';
 import { FITGURT_DELIVERY_COMPANY_ID } from '../src/domain/commercialDeliveryDate.ts';
 import { INVOICE_CHECKOUT_FUNCTION } from './sales/invoiceCheckout.ts';
 import { MN_RECTIFICATION_SCHEMA, MN_RECTIFICATION_FUNCTION } from './sales/invoiceRectification.ts';
@@ -184,7 +185,7 @@ export async function readTenantWorkspaceState(options: { omitProducts?: boolean
   throw new Error('El estado de datos de la empresa en Neon tiene un formato inválido.');
 }
 
-export async function writeTenantWorkspaceState(state: Record<string, unknown>): Promise<void> {
+export async function writeTenantWorkspaceState(state: Record<string, unknown>, options: WorkspaceAccountWrite = {}): Promise<void> {
   const sql = getNeonSql();
   if (!sql) throw new Error('No existe una conexión Neon operativa para la empresa autorizada.');
   await sql`
@@ -194,20 +195,7 @@ export async function writeTenantWorkspaceState(state: Record<string, unknown>):
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `;
-  await sql`
-    INSERT INTO nexoss_workspace_state (id, state, updated_at)
-    VALUES ('current', ${JSON.stringify(state)}::jsonb, NOW())
-    ON CONFLICT (id) DO UPDATE SET state =
-      CASE WHEN COALESCE((nexoss_workspace_state.state->>'currencyRevision')::integer, 0) > 0
-        THEN jsonb_set(
-          jsonb_set(
-            CASE WHEN COALESCE(EXCLUDED.state->>'currencyRevision','0') <> nexoss_workspace_state.state->>'currencyRevision'
-              THEN jsonb_set(EXCLUDED.state, '{accounts}', nexoss_workspace_state.state->'accounts', true)
-              ELSE EXCLUDED.state END,
-            '{currencyPurchases}', COALESCE(nexoss_workspace_state.state->'currencyPurchases','[]'::jsonb), true),
-          '{currencyRevision}', nexoss_workspace_state.state->'currencyRevision', true)
-        ELSE EXCLUDED.state END, updated_at = NOW()
-  `;
+  await writeCurrencyAwareWorkspace(sql, state, options);
 }
 
 export async function readTenantFiscalBoardState(): Promise<Record<string, unknown> | null> {

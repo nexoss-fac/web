@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { applyCurrencyConversion, activeCurrencyPurchases, reverseCurrencyConversion, mutateCurrencyConversion, type CurrencyConversionSnapshot } from './currencyConversions.ts';
+import { applyCurrencyConversion, activeCurrencyPurchases, reverseCurrencyConversion, mutateCurrencyConversion, reconcileWorkspaceAccounts, type CurrencyConversionSnapshot } from './currencyConversions.ts';
 
 const blank = (): CurrencyConversionSnapshot => ({
   accounts: [
@@ -88,4 +88,23 @@ test('write CAS: reintento por carrera, guarda una vez; aislamiento A/B',async()
   assert.deepEqual(A.other,{sales:[{id:'sale-A',total:52}],expenses:[{id:'expense-A',usd:5}],products:[{id:'shoe-A',stock:4}]});
   const retry=await mutateCurrencyConversion(A.sql,s=>applyCurrencyConversion(s,purchase,'ownerA'));
   assert.equal(retry.duplicate,true);assert.equal(A.state().currencyPurchases.length,1);
+});
+
+
+test('venta concurrente con divisas: conserva ambas operaciones y no acredita dos veces',()=>{
+ const original=blank().accounts;
+ const live=applyCurrencyConversion(blank(),external,'owner').snapshot.accounts;
+ const sale=original.map(a=>a.id==='cash-usd'?{...a,saldo:a.saldo+20}:a);
+ const result=reconcileWorkspaceAccounts(live,sale,original,1,0,false,{saleId:'test-sale'});
+ assert.equal(result.find(a=>a.id==='cash-usd')!.saldo,65);
+ assert.deepEqual(reconcileWorkspaceAccounts(result,sale,original,1,0,true,{saleId:'test-sale'}),result);
+ assert.deepEqual(reconcileWorkspaceAccounts(result,original,original,1,0,false,{}),result);
+ assert.throws(()=>reconcileWorkspaceAccounts(result,sale,original,1,0,false,{replaceAccounts:true}),/cuentas cambiaron/);
+});
+test('una venta ya incluida en la revisión de divisas no sobrescribe el saldo actualizado',()=>{
+ const original=blank().accounts;
+ const sale=original.map(a=>a.id==='cash-usd'?{...a,saldo:a.saldo+20}:a);
+ const live=applyCurrencyConversion({...blank(),accounts:sale},external,'owner').snapshot.accounts;
+ assert.equal(live.find(a=>a.id==='cash-usd')!.saldo,65);
+ assert.deepEqual(reconcileWorkspaceAccounts(live,sale,original,1,0,true,{saleId:'test-sale'}),live);
 });

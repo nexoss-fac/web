@@ -453,7 +453,7 @@ export const CurrencyPurchaseModal: React.FC<CurrencyPurchaseModalProps> = ({
                     required
                   />
                 </div>
-                <span className="text-[10px] text-slate-500">{operation === 'compra' ? 'Se descuenta de la cuenta en Bs' : 'Se acredita a la cuenta en Bs'}</span>
+                <span className="text-[10px] text-slate-500">{operation === 'compra' ? (bsAccount === '__external__' ? 'Salida externa pendiente de conciliar' : 'Se descuenta de la cuenta en Bs') : 'Se acredita a la cuenta en Bs'}</span>
               </div>
 
               <div>
@@ -478,7 +478,7 @@ export const CurrencyPurchaseModal: React.FC<CurrencyPurchaseModalProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Dólares Netos Recibidos ($ USD)
+                {operation === 'compra' ? 'Dólares recibidos ($ USD)' : 'Dólares entregados ($ USD)'}
               </label>
               <div className="relative">
                 <span className="absolute left-3 top-2 text-xs font-bold text-slate-400">$</span>
@@ -501,13 +501,13 @@ export const CurrencyPurchaseModal: React.FC<CurrencyPurchaseModalProps> = ({
             <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-1 text-xs">
               <span className="font-bold text-emerald-900 block flex items-center">
                 <CheckCircle2 className="w-3.5 h-3.5 mr-1 text-emerald-600" />
-                Impacto en el Arqueo de Fin de Mes:
+                Impacto en las cuentas:
               </span>
               <p className="text-slate-700">
-                • <strong className="text-rose-700">-{calculatedBs.toLocaleString('es-VE')} Bs</strong> se restan del total de ingresos en Bolívares.
+                • <strong className={operation === 'compra' ? 'text-rose-700' : 'text-emerald-700'}>{operation === 'compra' ? '−' : '+'}{calculatedBs.toLocaleString('es-VE')} Bs</strong> {operation === 'compra' ? (bsAccount === '__external__' ? 'de origen externo, pendientes de conciliar.' : 'de la cuenta de origen seleccionada.') : 'a la cuenta de destino seleccionada.'}
               </p>
               <p className="text-slate-700">
-                • <strong className="text-emerald-700">+${calculatedUsd.toFixed(2)} USD</strong> se suman a tu balance positivo en solo dólares ({metodo}).
+                • <strong className={operation === 'compra' ? 'text-emerald-700' : 'text-rose-700'}>{operation === 'compra' ? '+' : '−'}${calculatedUsd.toFixed(2)} USD</strong> {operation === 'compra' ? 'a la cuenta de destino.' : 'de la cuenta de origen.'} No es ingreso ni gasto operativo.
               </p>
             </div>
           )}

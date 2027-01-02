@@ -139,3 +139,81 @@ export async function mutateCurrencyConversion(sql: Sql, mutate: (snapshot: Curr
   }
   throw new CurrencyConversionError('Otro movimiento modificó los saldos. Actualiza la pantalla y vuelve a intentar.', 409);
 }
+
+// A workspace writer must not discard a sale's cash delta if an FX conversion
+// committed between reading and persisting its snapshot. Keep the original
+// account balances server-side; never trust a client-supplied baseline.
+export type WorkspaceAccountWrite = { originalAccounts?: AccountBalance[]; saleId?: string; replaceAccounts?: boolean };
+const sameAccountShape = (a:AccountBalance,b:AccountBalance) => a.id === b.id && a.moneda === b.moneda && a.nombre === b.nombre && (a.icono || '') === (b.icono || '');
+const accountConflict = () => new CurrencyConversionError('Las cuentas cambiaron mientras se guardaba. Actualiza la sesión antes de reintentar.', 409);
+const validAccountList = (a:unknown): a is AccountBalance[] => Array.isArray(a) && a.length > 0 &&
+  a.every(x => x && typeof x.id === 'string' && Number.isFinite(x.saldo)) && new Set(a.map(x=>x.id)).size===a.length;
+function sameAccounts(a:AccountBalance[],b:AccountBalance[]) {
+  return a.length===b.length && a.every(x=>b.some(y=>sameAccountShape(x,y) && cents(x.saldo)===cents(y.saldo)));
+}
+export function reconcileWorkspaceAccounts(latest:AccountBalance[], next:AccountBalance[], original:AccountBalance[]|undefined,
+  currentRevision:number, incomingRevision:number, saleAlreadyApplied:boolean, options:WorkspaceAccountWrite) {
+  if (!validAccountList(latest)) throw accountConflict();
+  if (!original) {
+    if(options.replaceAccounts || options.saleId)throw accountConflict();
+    return latest; // initialization cannot overwrite an existing FX account.
+  }
+  if (!validAccountList(original) || !validAccountList(next)) throw accountConflict();
+  if (options.replaceAccounts) {
+    if (currentRevision!==incomingRevision || !sameAccounts(latest,original)) throw accountConflict();
+    return next;
+  }
+  if (sameAccounts(original,next) || saleAlreadyApplied) return latest;
+  if (!options.saleId || next.length!==original.length ||
+    !next.every(x=>original.some(y=>sameAccountShape(x,y)))) throw accountConflict();
+  let result=latest;
+  for (const changed of next) {
+    const before=original.find(a=>a.id===changed.id)!;
+    const delta=cents(changed.saldo)-cents(before.saldo);
+    if (!delta) continue;
+    const live=result.find(a=>a.id===changed.id);
+    if (!live || !sameAccountShape(live,before) || !Number.isSafeInteger(delta)) throw accountConflict();
+    // Sales add funds, and never create a new bank/account or overwrite a live balance.
+    if(delta<0) throw accountConflict();
+    const amount=cents(live.saldo)+delta;
+    if(!Number.isSafeInteger(amount))throw accountConflict();
+    result=result.map(a=>a.id===live.id?{...a,saldo:amount/100}:a);
+  }
+  return result;
+}
+
+export async function writeCurrencyAwareWorkspace(sql:Sql, state:Record<string,unknown>, options:WorkspaceAccountWrite={}) {
+  for(let attempt=0;attempt<3;attempt++) {
+    const saleId=options.saleId || '';
+    const rows=await sql`SELECT updated_at::text AS version, state->'accounts' AS accounts,
+      COALESCE(state->'currencyPurchases','[]'::jsonb) AS purchases,
+      COALESCE(state->>'currencyRevision','0') AS revision,
+      COALESCE(state->'currencyAccountSales','[]'::jsonb) AS account_sales,
+      CASE WHEN ${saleId}='' THEN false ELSE COALESCE(state->'currencyAccountSales','[]'::jsonb) ? ${saleId} OR EXISTS (
+        SELECT 1 FROM jsonb_array_elements(COALESCE(state->'sales','[]'::jsonb)) s WHERE s->>'id'=${saleId}
+      ) END AS sale_already_applied
+      FROM nexoss_workspace_state WHERE id='current'`;
+    if(!rows.length) {
+      const inserted=await sql`INSERT INTO nexoss_workspace_state (id,state,updated_at)
+        VALUES ('current',${JSON.stringify(state)}::jsonb,clock_timestamp()) ON CONFLICT(id) DO NOTHING RETURNING id`;
+      if(inserted.length===1)return;
+      continue;
+    }
+    const current=rows[0], revision=Number(current.revision), incomingRevision=Number(state.currencyRevision||0);
+    if(!Number.isSafeInteger(revision)||revision<0||!Number.isSafeInteger(incomingRevision)||incomingRevision<0)throw accountConflict();
+    // Companies that have never used the new FX workflow retain their existing write semantics.
+    let next=state;
+    if(revision>0 || incomingRevision>0) {
+      if(incomingRevision>revision)throw accountConflict();
+      const accounts=reconcileWorkspaceAccounts(current.accounts,state.accounts as AccountBalance[],options.originalAccounts,
+        revision,incomingRevision,current.sale_already_applied===true,options);
+      const appliedSales = Array.isArray(current.account_sales) ? current.account_sales : [];
+      const accountSales = saleId && !appliedSales.includes(saleId) ? [...appliedSales,saleId] : appliedSales;
+      next={...state,accounts,currencyPurchases:current.purchases,currencyRevision:revision,currencyAccountSales:accountSales};
+    }
+    const updated=await sql`UPDATE nexoss_workspace_state SET state=${JSON.stringify(next)}::jsonb,updated_at=clock_timestamp()
+      WHERE id='current' AND updated_at=${current.version}::timestamptz RETURNING id`;
+    if(updated.length===1)return;
+  }
+  throw accountConflict();
+}
