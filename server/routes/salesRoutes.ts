@@ -19,7 +19,7 @@ import { buildSaleInvoicePdf, type InvoicePdfCompany } from '../sales/invoicePdf
 /** Lo que las rutas de ventas necesitan del servidor; se inyecta para poder probarlas sin disco ni Neon. */
 export interface SalesRouteDeps {
   readServerStore: () => ServerStoreState | Promise<ServerStoreState>;
-  writeServerStore: (state: ServerStoreState) => void | Promise<void>;
+  writeServerStore: (state: ServerStoreState, options?: { saleId?: string }) => void | Promise<void>;
   readLocalSales: () => any[] | Promise<any[]>;
   getNeonSql: () => any;
   normalizeSales: (rows: any[]) => any[];
@@ -230,7 +230,7 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
     let isNewSale = false;
     if (!managedCheckout) {
       isNewSale = applyToSnapshot().isNewSale;
-      await writeServerStore(store);
+      await writeServerStore(store, { saleId: isNewSale ? String(s.id) : undefined });
     }
 
     let neonInserted = false;
@@ -379,7 +379,7 @@ export function registerSalesRoutes(app: Express, deps: SalesRouteDeps): void {
     if (managedCheckout) {
       try {
         isNewSale = applyToSnapshot().isNewSale;
-        await writeServerStore(store);
+        await writeServerStore(store, { saleId: isNewSale ? String(s.id) : undefined });
       } catch (error) { logger.warn('Factura confirmada; no se actualizó la copia local:', error); }
     }
 

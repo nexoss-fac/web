@@ -126,8 +126,8 @@ interface StoreContextType {
   updateBankMovement: (id: string, updates: Partial<BankMovement>) => void;
   importBankMovements: (movements: Omit<BankMovement, 'id' | 'created_at'>[]) => number;
   applyCasheaExcelAbonos: (abonos: Array<{ saleId: string; fecha: string; referencia: string; factura: string; cuota: string; orden: string; montoUsd: number; montoVes: number; tasaCambio: number; metodoPago: string; cuenta: string; sucursal: string }>) => number;
-  addCurrencyPurchase: (purchase: Omit<CurrencyPurchase, 'id' | 'created_at'>) => void;
-  deleteCurrencyPurchase: (id: string) => void;
+  addCurrencyPurchase: (purchase: Omit<CurrencyPurchase, 'created_at'>) => Promise<void>;
+  deleteCurrencyPurchase: (id: string) => Promise<void>;
   markNotificationsAsRead: () => void;
   clearNotification: (id: string) => void;
   addNotification: (title: string, message: string, type?: 'warning' | 'success' | 'info' | 'critical') => void;
@@ -478,7 +478,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // fotos) y el catálogo de productos ni se toca.
   const lastKnownVersionRef = useRef<{
     products: string; sales: string; expenses: string;
-    bankReconciliations: string; closures: string; layaways: string;
+    bankReconciliations: string; closures: string; layaways: string; currencyConversions?: string;
   } | null>(null);
   const previousTenantIdRef = useRef('');
   const stockAdjustmentEpoch = useRef(0);
@@ -642,8 +642,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               const bankChanged = nv.bankReconciliations !== ov.bankReconciliations;
               const closuresChanged = nv.closures !== ov.closures;
               const layawaysChanged = nv.layaways !== ov.layaways;
+              const currencyChanged = nv.currencyConversions !== ov.currencyConversions;
 
-              if (!productsChanged && !salesChanged && !expensesChanged && !bankChanged && !closuresChanged && !layawaysChanged) {
+              if (!productsChanged && !salesChanged && !expensesChanged && !bankChanged && !closuresChanged && !layawaysChanged && !currencyChanged) {
                 return; // nada cambió, no hace falta descargar nada
               }
 
@@ -652,6 +653,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 // partes livianas que sí cambiaron, sin tocar /api/store/state
                 // (que es lo que trae las fotos de todos los productos).
                 const tasks: Promise<void>[] = [];
+                if (currencyChanged) {
+                  tasks.push(fetch('/api/expenses/currency-conversions').then(async r => {
+                    if (!r.ok) throw new Error('No se pudo actualizar divisas.');
+                    const data = await r.json();
+                    if (!data.success || !Array.isArray(data.accounts) || !Array.isArray(data.currencyPurchases)) throw new Error('Respuesta de divisas inválida.');
+                    if (isCurrentTenant() && readStockEpoch === stockAdjustmentEpoch.current) {
+                      setAccounts(data.accounts);
+                      setCurrencyPurchases(data.currencyPurchases);
+                    }
+                  }));
+                }
                 if (salesChanged) {
                   tasks.push(
                     fetch('/api/sales').then((r) => (r.ok ? r.json() : null)).then((j) => {
@@ -684,6 +696,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                   );
                 }
                 await Promise.all(tasks);
+                if (!isCurrentTenant() || readStockEpoch !== stockAdjustmentEpoch.current) return;
                 lastKnownVersionRef.current = nv;
                 setSyncStatus('synced');
                 setLastSyncedAt(new Date().toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
@@ -2401,37 +2414,37 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   // Currency Purchases (Conversión de Bs a Divisas / Binance / Zelle)
-  const addCurrencyPurchase = (purchaseData: Omit<CurrencyPurchase, 'id' | 'created_at'>) => {
-    const newPurchase: CurrencyPurchase = { ...purchaseData, tipo_operacion: purchaseData.tipo_operacion || 'compra', id: 'fx-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7), created_at: new Date().toISOString() };
-    setCurrencyPurchases((prev) => [newPurchase, ...prev]);
-    setAccounts((prevAccounts) => prevAccounts.map((acc) => {
-      if (newPurchase.tipo_operacion === 'venta') {
-        if (acc.nombre === newPurchase.cuenta_origen) return { ...acc, saldo: Math.max(0, acc.saldo - Number(newPurchase.monto_usd_entregado || newPurchase.monto_usd_recibido || 0)) };
-        if (acc.nombre === newPurchase.cuenta_destino) return { ...acc, saldo: acc.saldo + Number(newPurchase.monto_bs_resultante || newPurchase.monto_bs_gastado || 0) };
-        return acc;
-      }
-      const methodLower = String(newPurchase.metodo || '').toLowerCase();
-      if (acc.moneda === 'Bs' && (acc.nombre || '').toLowerCase().includes('pago móvil')) return { ...acc, saldo: Math.max(0, acc.saldo - newPurchase.monto_bs_gastado) };
-      if ((methodLower.includes('binance') && (acc.nombre || '').toLowerCase().includes('binance')) || (methodLower.includes('zelle') && (acc.nombre || '').toLowerCase().includes('zelle')) || (methodLower.includes('efectivo') && (acc.nombre || '').toLowerCase().includes('efectivo usd')) || (methodLower.includes('transferencia') && acc.moneda === 'USD')) return { ...acc, saldo: acc.saldo + newPurchase.monto_usd_recibido };
-      return acc;
-    }));
-    addNotification(newPurchase.tipo_operacion === 'venta' ? 'Venta de divisas registrada' : 'Compra de divisas registrada', newPurchase.tipo_operacion === 'venta' ? 'Conversión: -$' + Number(newPurchase.monto_usd_entregado || newPurchase.monto_usd_recibido).toFixed(2) + ' ➔ +' + Number(newPurchase.monto_bs_resultante || newPurchase.monto_bs_gastado).toLocaleString('es-VE') + ' Bs' : 'Conversión: -' + newPurchase.monto_bs_gastado.toLocaleString('es-VE') + ' Bs ➔ +$' + newPurchase.monto_usd_recibido.toFixed(2) + ' (' + newPurchase.metodo + ')', 'success');
+  const submitCurrencyConversion = async (path: string, body?: unknown) => {
+    const companyId = activeCompanyId, uid = currentUser?.uid;
+    if (!companyId || !uid) throw new Error('No hay empresa autorizada para registrar la conversión.');
+    const response = await fetch(path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Company-Id': companyId },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || !result?.success || !Array.isArray(result.accounts) ||
+        !Array.isArray(result.currencyPurchases) || !Number.isSafeInteger(result.currencyRevision))
+      throw new Error(result?.error || 'No se confirmó el registro de divisas. Conserva el comprobante e intenta con la misma referencia.');
+    if (previousTenantIdRef.current !== companyId || auth?.currentUser?.uid !== uid)
+      throw new Error('Cambió la empresa activa. Verifica el comprobante en la empresa original.');
+    stockAdjustmentEpoch.current += 1;
+    lastKnownVersionRef.current = null;
+    setCurrencyPurchases(result.currencyPurchases);
+    setAccounts(result.accounts);
   };
-  const deleteCurrencyPurchase = (id: string) => {
-    const target = currencyPurchases.find((c) => c.id === id); if (!target) return;
-    setCurrencyPurchases((prev) => prev.filter((c) => c.id !== id));
-    setAccounts((prevAccounts) => prevAccounts.map((acc) => {
-      if (target.tipo_operacion === 'venta') {
-        if (acc.nombre === target.cuenta_origen) return { ...acc, saldo: acc.saldo + Number(target.monto_usd_entregado || target.monto_usd_recibido || 0) };
-        if (acc.nombre === target.cuenta_destino) return { ...acc, saldo: Math.max(0, acc.saldo - Number(target.monto_bs_resultante || target.monto_bs_gastado || 0)) };
-        return acc;
-      }
-      if (acc.moneda === 'Bs' && (acc.nombre || '').toLowerCase().includes('pago móvil')) return { ...acc, saldo: acc.saldo + target.monto_bs_gastado };
-      const methodLower = String(target.metodo || '').toLowerCase();
-      if ((methodLower.includes('binance') && (acc.nombre || '').toLowerCase().includes('binance')) || (methodLower.includes('zelle') && (acc.nombre || '').toLowerCase().includes('zelle')) || (methodLower.includes('efectivo') && (acc.nombre || '').toLowerCase().includes('efectivo usd')) || (methodLower.includes('transferencia') && acc.moneda === 'USD')) return { ...acc, saldo: Math.max(0, acc.saldo - target.monto_usd_recibido) };
-      return acc;
-    }));
-    addNotification('Registro eliminado', target.tipo_operacion === 'venta' ? 'Se revirtió la venta de divisas.' : 'Se anuló la compra de divisas seleccionada.', 'info');
+  const addCurrencyPurchase = async (purchase: Omit<CurrencyPurchase, 'created_at'>) => {
+    await submitCurrencyConversion('/api/expenses/currency-conversions', purchase);
+    addNotification('Conversión guardada', purchase.origen_externo
+      ? 'Registro confirmado. El banco externo queda pendiente de conciliación; no se debitó otra cuenta.'
+      : 'Registro confirmado con la cuenta de origen y destino seleccionadas.', 'success');
+  };
+  const deleteCurrencyPurchase = async (id: string) => {
+    try {
+      await submitCurrencyConversion('/api/expenses/currency-conversions/' + encodeURIComponent(id) + '/reverse');
+      addNotification('Conversión anulada', 'Se revirtieron los saldos de las cuentas originalmente vinculadas.', 'info');
+    } catch (err) {
+      addNotification('No se confirmó la anulación', err instanceof Error ? err.message : 'Revisa la conexión y vuelve a intentar.', 'warning');
+    }
   };
   const markNotificationsAsRead = () => {
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));

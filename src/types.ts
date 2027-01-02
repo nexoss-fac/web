@@ -345,6 +345,13 @@ export interface CurrencyPurchase {
   tipo_operacion?: 'compra' | 'venta';
   cuenta_origen?: string;
   cuenta_destino?: string;
+  cuenta_origen_id?: string;
+  cuenta_destino_id?: string;
+  origen_externo?: string;
+  origen_pendiente_conciliacion?: boolean;
+  version_persistencia?: number;
+  anulada_at?: string;
+  anulada_por?: string;
   monto_bs_resultante?: number;
   monto_usd_entregado?: number;
   referencia?: string;      // N° de orden Binance, ID de Zelle, etc.

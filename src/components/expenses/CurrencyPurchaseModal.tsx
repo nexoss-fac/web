@@ -33,6 +33,10 @@ export const CurrencyPurchaseModal: React.FC<CurrencyPurchaseModalProps> = ({
   const bsAccounts = accounts.filter(a => a.moneda === 'Bs');
   const [usdAccount, setUsdAccount] = useState('');
   const [bsAccount, setBsAccount] = useState('');
+  const [externalOrigin, setExternalOrigin] = useState('');
+  const [saving, setSaving] = useState(false);
+  const operationId = useRef('');
+  const submitting = useRef(false);
 
   const todayIso = new Date().toISOString().split('T')[0];
   const [fecha, setFecha] = useState(todayIso);
@@ -241,8 +245,9 @@ export const CurrencyPurchaseModal: React.FC<CurrencyPurchaseModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting.current) return;
     setError('');
 
     const bsNum = parseFloat(montoBs);
@@ -264,32 +269,50 @@ export const CurrencyPurchaseModal: React.FC<CurrencyPurchaseModalProps> = ({
       return;
     }
 
-    if (operation === 'venta') {
-      const source = usdAccounts.find(a => a.nombre === usdAccount);
-      const target = bsAccounts.find(a => a.nombre === bsAccount);
-      if (!source || !target) { setError('Selecciona las cuentas de origen USD y destino Bs.'); return; }
-      if (source.saldo < usdNum) { setError('El saldo disponible en ' + source.nombre + ' es insuficiente.'); return; }
+    const usd = usdAccounts.find(a => a.id === usdAccount);
+    const bs = bsAccounts.find(a => a.id === bsAccount);
+    const external = operation === 'compra' && bsAccount === '__external__';
+    if (!usd || (!bs && !external) || (external && !externalOrigin.trim())) {
+      setError('Selecciona las cuentas reales de origen y destino; si el banco no está configurado, indica su nombre.');
+      return;
     }
-    addCurrencyPurchase({
-      fecha, metodo,
+    if (!referencia.trim()) { setError('Indica la referencia del comprobante.'); return; }
+    submitting.current = true;
+    setSaving(true);
+    try {
+      operationId.current ||= crypto.randomUUID();
+      await addCurrencyPurchase({
+      id: operationId.current, fecha, metodo,
       monto_bs_gastado: operation === 'compra' ? Number(bsNum.toFixed(2)) : 0,
       tasa_compra: Number(tasaNum.toFixed(4)),
       monto_usd_recibido: operation === 'compra' ? Number(usdNum.toFixed(2)) : 0,
       tipo_operacion: operation,
-      cuenta_origen: operation === 'venta' ? usdAccount : undefined,
-      cuenta_destino: operation === 'venta' ? bsAccount : undefined,
+      cuenta_origen_id: operation === 'venta' ? usd.id : bs?.id,
+      cuenta_destino_id: operation === 'venta' ? bs?.id : usd.id,
+      origen_externo: external ? externalOrigin.trim() : undefined,
       monto_bs_resultante: operation === 'venta' ? Number(bsNum.toFixed(2)) : undefined,
       monto_usd_entregado: operation === 'venta' ? Number(usdNum.toFixed(2)) : undefined,
-      referencia: referencia.trim() || undefined,
-      usuario: 'Administrador',
+      referencia: referencia.trim(),
+      usuario: '',
       notas: notas.trim() || undefined,
-    });
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo confirmar la operación.');
+      return;
+    } finally {
+      submitting.current = false;
+      setSaving(false);
+    }
 
-    // Reset
+    // Solo cerrar después de la confirmación del servidor.
+    operationId.current = '';
     setMontoBs('');
     setMontoUsd('');
     setReferencia('');
     setNotas('');
+    setBsAccount('');
+    setUsdAccount('');
+    setExternalOrigin('');
     onClose();
   };
 
@@ -298,7 +321,7 @@ export const CurrencyPurchaseModal: React.FC<CurrencyPurchaseModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in">
-      <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+      <div className="bg-white w-full max-w-lg max-h-[95dvh] flex flex-col rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
         {/* Header */}
         <div className="p-5 bg-gradient-to-r from-blue-700 via-indigo-700 to-slate-900 text-white flex items-center justify-between">
           <div className="flex items-center space-x-3">
@@ -307,10 +330,11 @@ export const CurrencyPurchaseModal: React.FC<CurrencyPurchaseModalProps> = ({
             </div>
             <div>
               <h2 className="text-lg font-bold tracking-tight">{operation === 'compra' ? 'Comprar divisas' : 'Vender divisas'}</h2>
-              <p className="text-xs text-blue-200">{operation === 'compra' ? 'Entrega bolívares y recibe dólares en tu cuenta.' : 'Entrega dólares y recibe bolívares en la cuenta seleccionada.'}</p>
+              <p className="text-xs text-blue-200">{operation === 'compra' ? 'Registra bolívares entregados y dólares recibidos en una compra ya realizada.' : 'Registra dólares entregados y bolívares recibidos en una venta ya realizada.'}</p>
             </div>
           </div>
           <button
+            disabled={saving}
             onClick={onClose}
             className="p-1.5 text-white/80 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
           >
@@ -319,7 +343,7 @@ export const CurrencyPurchaseModal: React.FC<CurrencyPurchaseModalProps> = ({
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto min-h-0">
           {error && (
             <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 flex items-center space-x-2">
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
@@ -406,10 +430,11 @@ export const CurrencyPurchaseModal: React.FC<CurrencyPurchaseModalProps> = ({
             </div>
           </div>
 
-          {operation === 'venta' && <div className="grid grid-cols-2 gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
-            <div><label className="mb-1 block text-xs font-semibold text-slate-700">Cuenta de origen (USD)</label><select required value={usdAccount} onChange={e => setUsdAccount(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"><option value="">Seleccionar cuenta USD</option>{usdAccounts.map(a => <option key={a.id} value={a.nombre}>{a.nombre} · ${a.saldo.toFixed(2)}</option>)}</select></div>
-            <div><label className="mb-1 block text-xs font-semibold text-slate-700">Cuenta destino (Bs)</label><select required value={bsAccount} onChange={e => setBsAccount(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"><option value="">Seleccionar cuenta Bs</option>{bsAccounts.map(a => <option key={a.id} value={a.nombre}>{a.nombre}</option>)}</select></div>
-          </div>}
+          <div className="grid grid-cols-2 gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
+            <div><label htmlFor="currency-usd-account" className="mb-1 block text-xs font-semibold text-slate-700">{operation === 'compra' ? 'Cuenta de destino (USD)' : 'Cuenta de origen (USD)'}</label><select id="currency-usd-account" required value={usdAccount} onChange={e => setUsdAccount(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"><option value="">Seleccionar cuenta USD</option>{usdAccounts.map(a => <option key={a.id} value={a.id}>{a.nombre} · ${a.saldo.toFixed(2)}</option>)}</select></div>
+            <div><label htmlFor="currency-bs-account" className="mb-1 block text-xs font-semibold text-slate-700">{operation === 'compra' ? 'Cuenta de origen (Bs)' : 'Cuenta destino (Bs)'}</label><select id="currency-bs-account" required value={bsAccount} onChange={e => setBsAccount(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"><option value="">Seleccionar cuenta Bs</option>{bsAccounts.map(a => <option key={a.id} value={a.id}>{a.nombre} · Bs {a.saldo.toFixed(2)}</option>)}{operation === 'compra' && <option value="__external__">Banco externo (pendiente de conciliar)</option>}</select></div>
+            {operation === 'compra' && bsAccount === '__external__' && <div className="col-span-2"><label htmlFor="currency-external-bank" className="block text-xs font-semibold">Banco real de origen</label><input id="currency-external-bank" required value={externalOrigin} onChange={e => setExternalOrigin(e.target.value)} placeholder="Ej. Banesco" className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/><p className="text-[10px] text-amber-800">Se acredita la cuenta USD elegida. No se debita otra cuenta en Bs; el comprobante queda pendiente de conciliar.</p></div>}
+          </div>
           <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -428,7 +453,7 @@ export const CurrencyPurchaseModal: React.FC<CurrencyPurchaseModalProps> = ({
                     required
                   />
                 </div>
-                <span className="text-[10px] text-slate-500">{operation === 'compra' ? 'Se descuenta de la cuenta en Bs' : 'Se acredita a la cuenta en Bs'}</span>
+                <span className="text-[10px] text-slate-500">{operation === 'compra' ? (bsAccount === '__external__' ? 'Salida externa pendiente de conciliar' : 'Se descuenta de la cuenta en Bs') : 'Se acredita a la cuenta en Bs'}</span>
               </div>
 
               <div>
@@ -453,7 +478,7 @@ export const CurrencyPurchaseModal: React.FC<CurrencyPurchaseModalProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Dólares Netos Recibidos ($ USD)
+                {operation === 'compra' ? 'Dólares recibidos ($ USD)' : 'Dólares entregados ($ USD)'}
               </label>
               <div className="relative">
                 <span className="absolute left-3 top-2 text-xs font-bold text-slate-400">$</span>
@@ -476,20 +501,20 @@ export const CurrencyPurchaseModal: React.FC<CurrencyPurchaseModalProps> = ({
             <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-1 text-xs">
               <span className="font-bold text-emerald-900 block flex items-center">
                 <CheckCircle2 className="w-3.5 h-3.5 mr-1 text-emerald-600" />
-                Impacto en el Arqueo de Fin de Mes:
+                Impacto en las cuentas:
               </span>
               <p className="text-slate-700">
-                • <strong className="text-rose-700">-{calculatedBs.toLocaleString('es-VE')} Bs</strong> se restan del total de ingresos en Bolívares.
+                • <strong className={operation === 'compra' ? 'text-rose-700' : 'text-emerald-700'}>{operation === 'compra' ? '−' : '+'}{calculatedBs.toLocaleString('es-VE')} Bs</strong> {operation === 'compra' ? (bsAccount === '__external__' ? 'de origen externo, pendientes de conciliar.' : 'de la cuenta de origen seleccionada.') : 'a la cuenta de destino seleccionada.'}
               </p>
               <p className="text-slate-700">
-                • <strong className="text-emerald-700">+${calculatedUsd.toFixed(2)} USD</strong> se suman a tu balance positivo en solo dólares ({metodo}).
+                • <strong className={operation === 'compra' ? 'text-emerald-700' : 'text-rose-700'}>{operation === 'compra' ? '+' : '−'}${calculatedUsd.toFixed(2)} USD</strong> {operation === 'compra' ? 'a la cuenta de destino.' : 'de la cuenta de origen.'} No es ingreso ni gasto operativo.
               </p>
             </div>
           )}
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Referencia / Orden P2P / N° Comprobante (Opcional)
+              Referencia / Orden P2P / N° Comprobante
             </label>
             <input
               type="text"
@@ -517,6 +542,7 @@ export const CurrencyPurchaseModal: React.FC<CurrencyPurchaseModalProps> = ({
           <div className="pt-2 flex items-center justify-end space-x-3">
             <button
               type="button"
+              disabled={saving}
               onClick={onClose}
               className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
             >
@@ -524,9 +550,10 @@ export const CurrencyPurchaseModal: React.FC<CurrencyPurchaseModalProps> = ({
             </button>
             <button
               type="submit"
+              disabled={saving}
               className="px-5 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-xs transition-all active:scale-95"
             >
-              {operation === 'compra' ? 'Registrar compra de USD' : 'Registrar venta de USD'}
+              {saving ? 'Confirmando en el servidor…' : operation === 'compra' ? 'Registrar compra de USD' : 'Registrar venta de USD'}
             </button>
           </div>
         </form>

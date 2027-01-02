@@ -1,3 +1,5 @@
+import { activeCurrencyPurchases, CurrencyConversionError } from './server/expenses/currencyConversions.ts';
+import { registerCurrencyConversionRoutes } from './server/routes/currencyConversionRoutes.ts';
 import { clinicalExtraDoctorSeats, hasInvitationSeat, validClinicalExtraDoctorSeats } from './server/multiempresa/platformStore.ts';
 import { registerCompanyNoticeSchedules } from './server/routes/companyNoticeSchedules.ts';
 import { EXPENSE_DUPLICATE_CONSTRAINTS, UPSERT_EXPENSE_WITH_CHECK } from './server/expenses/uniqueExpense.ts';
@@ -282,6 +284,7 @@ export interface ServerStoreState {
   expenses: any[];
   bankMovements: any[];
   currencyPurchases: any[];
+  currencyRevision?: number;
   accountingEntries?: any[];
   fiscalBoard?: FiscalBoardState;
   exchangeRate: number;
@@ -303,6 +306,7 @@ const DEFAULT_ACCOUNTS: AccountBalance[] = [
   { id: 'acc-6', nombre: 'Cashea', moneda: 'USD', saldo: 0.00, icono: 'CircleDollarSign' },
 ];
 
+const workspaceAccountBaselines = new WeakMap<ServerStoreState, AccountBalance[]>();
 async function readServerStore(options: { omitProducts?: boolean } = {}): Promise<ServerStoreState> {
   const files = process.env.NODE_ENV === 'production' ? null : getTenantFiles();
   // Si el archivo está dañado y tampoco hay respaldo, esto lanza: nunca se reinicializa
@@ -316,7 +320,7 @@ async function readServerStore(options: { omitProducts?: boolean } = {}): Promis
     throw new Error('La empresa no tiene una conexión Neon autorizada para guardar sus datos.');
   }
   if (data && typeof data === 'object') {
-      return {
+      const state: ServerStoreState = {
         products: Array.isArray(data.products) ? data.products : [],
         sales: Array.isArray(data.sales) ? data.sales : [],
         layaways: Array.isArray(data.layaways) ? data.layaways : [],
@@ -326,6 +330,7 @@ async function readServerStore(options: { omitProducts?: boolean } = {}): Promis
         expenses: Array.isArray(data.expenses) ? data.expenses : [],
         bankMovements: Array.isArray(data.bankMovements) ? data.bankMovements : [],
         currencyPurchases: Array.isArray(data.currencyPurchases) ? data.currencyPurchases : [],
+        currencyRevision: Number(data.currencyRevision || 0),
         accountingEntries: Array.isArray(data.accountingEntries) ? data.accountingEntries : [],
         ...(data.fiscalBoard && typeof data.fiscalBoard === 'object' ? { fiscalBoard: data.fiscalBoard as FiscalBoardState } : {}),
         exchangeRate: typeof data.exchangeRate === 'number' ? data.exchangeRate : 0,
@@ -336,6 +341,8 @@ async function readServerStore(options: { omitProducts?: boolean } = {}): Promis
         adminPin: data.adminPin || '1234',
         updatedAt: data.updatedAt || new Date().toISOString(),
       };
+      if (process.env.NODE_ENV === 'production') workspaceAccountBaselines.set(state, structuredClone(state.accounts));
+      return state;
   }
   if (data !== undefined && data !== null) throw new Error('El archivo de datos de la empresa tiene un formato inválido.');
   // Never initialize or write an incomplete projection. Missing state uses the existing full initialization path.
@@ -366,10 +373,10 @@ async function readServerStore(options: { omitProducts?: boolean } = {}): Promis
   return initial;
 }
 
-async function writeServerStore(state: ServerStoreState): Promise<void> {
+async function writeServerStore(state: ServerStoreState, options: {saleId?: string; replaceAccounts?: boolean} = {}): Promise<void> {
   state.updatedAt = new Date().toISOString();
   if (process.env.NODE_ENV === 'production') {
-    await writeTenantWorkspaceState(state as unknown as Record<string, unknown>);
+    await writeTenantWorkspaceState(state as unknown as Record<string, unknown>, { ...options, originalAccounts: workspaceAccountBaselines.get(state) });
     return;
   }
   const files = getTenantFiles();
@@ -1162,6 +1169,7 @@ async function startServer() {
 
   const adminOnly = requireTenantRole('owner', 'admin');
   registerCompanyNoticeSchedules(app, adminOnly, getNeonSql);
+  registerCurrencyConversionRoutes(app);
   const pushDeviceAccess = requireTenantRole('owner', 'admin', 'collector');
   registerSharedContactsRoutes(app);
   registerMultiPresentationRoutes(app);
@@ -2193,6 +2201,7 @@ async function startServer() {
         expenses: expHash,
         bankReconciliations: bankHash,
         closures: closuresHash,
+        currencyConversions: String(store.currencyRevision || 0),
         updatedAt: store.updatedAt,
       },
     });
@@ -2229,7 +2238,8 @@ async function startServer() {
               ? normalizeLayaways(layaways as any[])
               : (store.layaways || []),
             bankMovements: normalizeBankReconciliations(reconciliations as any[]),
-            currencyPurchases: store.currencyPurchases || [],
+            currencyPurchases: activeCurrencyPurchases(store.currencyPurchases || []),
+            currencyRevision: store.currencyRevision || 0,
             exchangeRate: store.exchangeRate || 807.39,
             historicalRates: store.historicalRates || {},
             productionRecipes: store.productionRecipes || [],
@@ -2253,6 +2263,7 @@ async function startServer() {
       source: 'server_store',
       data: {
         ...storeWithoutProducts,
+        currencyPurchases: activeCurrencyPurchases(storeWithoutProducts.currencyPurchases || []),
         ...(!omitCatalog ? { products: normalizeProducts(legacyProducts || []) } : {}),
         sales: normalizeSales(store.sales || []),
         expenses: normalizeExpenses(store.expenses || []),
@@ -2305,7 +2316,11 @@ async function startServer() {
     if (Array.isArray(updates.productionRecipes)) current.productionRecipes = updates.productionRecipes;
     if (Array.isArray(updates.productionOrders)) current.productionOrders = updates.productionOrders;
     if (Array.isArray(updates.productionLots)) current.productionLots = updates.productionLots;
-    if (Array.isArray(updates.accounts)) current.accounts = updates.accounts;
+    if (Array.isArray(updates.accounts)) {
+      if (Number(current.currencyRevision || 0) > 0 && updates.currencyRevision !== current.currencyRevision)
+        return res.status(409).json({ success: false, error: 'Los saldos de divisas cambiaron. Actualiza la sesión antes de modificar tus cuentas.' });
+      current.accounts = updates.accounts;
+    }
     if (Array.isArray(updates.cashClosures)) current.cashClosures = updates.cashClosures;
     if (Array.isArray(updates.expenses)) current.expenses = updates.expenses;
     if (typeof updates.exchangeRate === 'number') current.exchangeRate = updates.exchangeRate;
@@ -2314,7 +2329,7 @@ async function startServer() {
     }
     if (typeof updates.adminPin === 'string') current.adminPin = updates.adminPin;
 
-    await writeServerStore(current);
+    await writeServerStore(current, { replaceAccounts: Array.isArray(updates.accounts) });
     res.json({ success: true, data: current });
   });
 
@@ -2947,8 +2962,10 @@ async function startServer() {
     const { accounts } = req.body;
     if (Array.isArray(accounts)) {
       const store = await readServerStore();
+      if (Number(store.currencyRevision || 0) > 0 && req.body.currencyRevision !== store.currencyRevision)
+        return res.status(409).json({ success: false, error: 'Los saldos de divisas cambiaron. Actualiza la sesión.' });
       store.accounts = accounts;
-      await writeServerStore(store);
+      await writeServerStore(store, { replaceAccounts: true });
     }
     res.json({ success: true });
   });
@@ -3525,6 +3542,7 @@ async function startServer() {
   app.use('/api', (err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
     logger.error('Error no controlado en la API:', err);
     if (res.headersSent) return next(err);
+    if (err instanceof CurrencyConversionError) return res.status(err.status).json({ success: false, error: err.message });
     // Mensaje genérico: el detalle interno queda solo en el log.
     return res.status(500).json({ error: 'No se pudo completar la operación. Revisa el registro del servidor.' });
   });
