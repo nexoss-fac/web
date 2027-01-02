@@ -197,7 +197,16 @@ export async function writeTenantWorkspaceState(state: Record<string, unknown>):
   await sql`
     INSERT INTO nexoss_workspace_state (id, state, updated_at)
     VALUES ('current', ${JSON.stringify(state)}::jsonb, NOW())
-    ON CONFLICT (id) DO UPDATE SET state = EXCLUDED.state, updated_at = NOW()
+    ON CONFLICT (id) DO UPDATE SET state =
+      CASE WHEN COALESCE((nexoss_workspace_state.state->>'currencyRevision')::integer, 0) > 0
+        THEN jsonb_set(
+          jsonb_set(
+            CASE WHEN COALESCE(EXCLUDED.state->>'currencyRevision','0') <> nexoss_workspace_state.state->>'currencyRevision'
+              THEN jsonb_set(EXCLUDED.state, '{accounts}', nexoss_workspace_state.state->'accounts', true)
+              ELSE EXCLUDED.state END,
+            '{currencyPurchases}', COALESCE(nexoss_workspace_state.state->'currencyPurchases','[]'::jsonb), true),
+          '{currencyRevision}', nexoss_workspace_state.state->'currencyRevision', true)
+        ELSE EXCLUDED.state END, updated_at = NOW()
   `;
 }
 

@@ -1,3 +1,5 @@
+import { activeCurrencyPurchases } from './server/expenses/currencyConversions.ts';
+import { registerCurrencyConversionRoutes } from './server/routes/currencyConversionRoutes.ts';
 import { clinicalExtraDoctorSeats, hasInvitationSeat, validClinicalExtraDoctorSeats } from './server/multiempresa/platformStore.ts';
 import { registerCompanyNoticeSchedules } from './server/routes/companyNoticeSchedules.ts';
 import { EXPENSE_DUPLICATE_CONSTRAINTS, UPSERT_EXPENSE_WITH_CHECK } from './server/expenses/uniqueExpense.ts';
@@ -282,6 +284,7 @@ export interface ServerStoreState {
   expenses: any[];
   bankMovements: any[];
   currencyPurchases: any[];
+  currencyRevision?: number;
   accountingEntries?: any[];
   fiscalBoard?: FiscalBoardState;
   exchangeRate: number;
@@ -326,6 +329,7 @@ async function readServerStore(options: { omitProducts?: boolean } = {}): Promis
         expenses: Array.isArray(data.expenses) ? data.expenses : [],
         bankMovements: Array.isArray(data.bankMovements) ? data.bankMovements : [],
         currencyPurchases: Array.isArray(data.currencyPurchases) ? data.currencyPurchases : [],
+        currencyRevision: Number(data.currencyRevision || 0),
         accountingEntries: Array.isArray(data.accountingEntries) ? data.accountingEntries : [],
         ...(data.fiscalBoard && typeof data.fiscalBoard === 'object' ? { fiscalBoard: data.fiscalBoard as FiscalBoardState } : {}),
         exchangeRate: typeof data.exchangeRate === 'number' ? data.exchangeRate : 0,
@@ -1162,6 +1166,7 @@ async function startServer() {
 
   const adminOnly = requireTenantRole('owner', 'admin');
   registerCompanyNoticeSchedules(app, adminOnly, getNeonSql);
+  registerCurrencyConversionRoutes(app);
   const pushDeviceAccess = requireTenantRole('owner', 'admin', 'collector');
   registerSharedContactsRoutes(app);
   registerMultiPresentationRoutes(app);
@@ -2193,6 +2198,7 @@ async function startServer() {
         expenses: expHash,
         bankReconciliations: bankHash,
         closures: closuresHash,
+        currencyConversions: String(store.currencyRevision || 0),
         updatedAt: store.updatedAt,
       },
     });
@@ -2229,7 +2235,8 @@ async function startServer() {
               ? normalizeLayaways(layaways as any[])
               : (store.layaways || []),
             bankMovements: normalizeBankReconciliations(reconciliations as any[]),
-            currencyPurchases: store.currencyPurchases || [],
+            currencyPurchases: activeCurrencyPurchases(store.currencyPurchases || []),
+            currencyRevision: store.currencyRevision || 0,
             exchangeRate: store.exchangeRate || 807.39,
             historicalRates: store.historicalRates || {},
             productionRecipes: store.productionRecipes || [],
@@ -2253,6 +2260,7 @@ async function startServer() {
       source: 'server_store',
       data: {
         ...storeWithoutProducts,
+        currencyPurchases: activeCurrencyPurchases(storeWithoutProducts.currencyPurchases || []),
         ...(!omitCatalog ? { products: normalizeProducts(legacyProducts || []) } : {}),
         sales: normalizeSales(store.sales || []),
         expenses: normalizeExpenses(store.expenses || []),
@@ -2305,7 +2313,11 @@ async function startServer() {
     if (Array.isArray(updates.productionRecipes)) current.productionRecipes = updates.productionRecipes;
     if (Array.isArray(updates.productionOrders)) current.productionOrders = updates.productionOrders;
     if (Array.isArray(updates.productionLots)) current.productionLots = updates.productionLots;
-    if (Array.isArray(updates.accounts)) current.accounts = updates.accounts;
+    if (Array.isArray(updates.accounts)) {
+      if (Number(current.currencyRevision || 0) > 0 && updates.currencyRevision !== current.currencyRevision)
+        return res.status(409).json({ success: false, error: 'Los saldos de divisas cambiaron. Actualiza la sesión antes de modificar tus cuentas.' });
+      current.accounts = updates.accounts;
+    }
     if (Array.isArray(updates.cashClosures)) current.cashClosures = updates.cashClosures;
     if (Array.isArray(updates.expenses)) current.expenses = updates.expenses;
     if (typeof updates.exchangeRate === 'number') current.exchangeRate = updates.exchangeRate;
@@ -2947,6 +2959,8 @@ async function startServer() {
     const { accounts } = req.body;
     if (Array.isArray(accounts)) {
       const store = await readServerStore();
+      if (Number(store.currencyRevision || 0) > 0 && req.body.currencyRevision !== store.currencyRevision)
+        return res.status(409).json({ success: false, error: 'Los saldos de divisas cambiaron. Actualiza la sesión.' });
       store.accounts = accounts;
       await writeServerStore(store);
     }

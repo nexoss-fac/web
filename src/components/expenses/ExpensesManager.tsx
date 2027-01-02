@@ -201,8 +201,7 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
   // Saldo restante en Bolívares descontando los Bs usados para comprar divisas y gastos en Bs
   const saldoRestanteBs = Math.max(0, totalIngresosBs - totalGastosBs - totalBsGastadosDivisas);
 
-  // Positivo en solo dólares: utilidad en USD más los dólares adquiridos con los Bs positivos
-  const positivoEnSoloDolaresUsd = utilidadNetaUsd + totalUsdRecibidosDivisas;
+  // La conversión cambia la denominación de la caja; no aumenta la utilidad.
 
   const margenNeto = totalIngresosUsd > 0 ? (utilidadNetaUsd / totalIngresosUsd) * 100 : 0;
 
@@ -598,14 +597,14 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
             <div>
               <div className="flex items-center space-x-2">
                 <h2 className="text-lg font-bold tracking-tight text-white">
-                  Reporte de Fin de Mes: Conversión de Bs Positivos y Saldo en Solo Dólares
+                  Reporte de Fin de Mes: Conversión de Divisas
                 </h2>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-500/20 text-blue-300 border border-blue-400/30">
                   {periodLabel}
                 </span>
               </div>
               <p className="text-xs text-slate-300 mt-0.5">
-                Descuenta automáticamente los Bolívares invertidos en Binance, Zelle o Efectivo para consolidar un balance positivo neto en solo dólares.
+                Muestra las conversiones realizadas, separadas de ingresos y gastos operativos.
               </p>
             </div>
           </div>
@@ -616,7 +615,7 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
               className="px-3.5 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl shadow-xs transition-colors flex items-center space-x-1.5"
             >
               <ArrowRightLeft className="w-3.5 h-3.5" />
-              <span>+ Registrar Compra P2P</span>
+              <span>+ Registrar Conversión</span>
             </button>
             <button
               onClick={() => setIsSheetsModalOpen(true)}
@@ -665,7 +664,7 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
               {saldoRestanteBs.toLocaleString('es-VE', { minimumFractionDigits: 2 })} Bs
             </div>
             <p className="text-[11px] text-slate-400">
-              Disponible en cuentas después de compras y gastos
+              Estimación del periodo; consulta las cuentas para el saldo real
             </p>
           </div>
 
@@ -673,17 +672,17 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
           <div className="bg-gradient-to-br from-blue-600/30 to-emerald-600/30 border-2 border-emerald-400/60 rounded-xl p-4 space-y-1.5 shadow-lg">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-black text-emerald-300 uppercase tracking-wider block">
-                4. Positivo en Solo Dólares
+                4. USD adquiridos
               </span>
               <span className="px-1.5 py-0.5 rounded bg-emerald-500/30 text-emerald-200 text-[10px] font-bold">
-                Neto USD
+                Conversión USD
               </span>
             </div>
             <div className="text-2xl font-black text-white">
-              ${positivoEnSoloDolaresUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              ${totalUsdRecibidosDivisas.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </div>
             <p className="text-[11px] text-emerald-200">
-              Incluye +${totalUsdRecibidosDivisas.toFixed(2)} USD comprados con los Bs positivos
+              La compra de divisas no aumenta la utilidad
             </p>
           </div>
         </div>
@@ -692,7 +691,7 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
         <div className="bg-slate-900/90 rounded-xl border border-slate-800 p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-              Detalle de Divisas Compradas con Bolívares ({periodCurrencyPurchases.length})
+              Historial de conversiones de divisas ({periodCurrencyPurchases.length})
             </h3>
             <span className="text-[11px] text-slate-400">
               Total Divisas Acreditadas: <strong className="text-emerald-400">+${totalUsdRecibidosDivisas.toFixed(2)} USD</strong>
@@ -701,7 +700,7 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
 
           {periodCurrencyPurchases.length === 0 ? (
             <div className="py-6 text-center text-xs text-slate-400 border border-dashed border-slate-800 rounded-lg">
-              No hay compras de divisas registradas en este período. Haz clic en <strong>"+ Registrar Compra P2P"</strong> para convertir tus bolívares a Binance USDT, Zelle o Efectivo.
+              No hay compras de divisas registradas en este período. Haz clic en <strong>"+ Registrar Conversión"</strong> para convertir tus bolívares a Binance USDT, Zelle o Efectivo.
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -710,9 +709,9 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
                   <tr>
                     <th className="py-2 px-3">Fecha</th>
                     <th className="py-2 px-3">Destino</th>
-                    <th className="py-2 px-3 text-right">Bs. Gastados (Descontados)</th>
+                    <th className="py-2 px-3 text-right">Movimiento Bs</th>
                     <th className="py-2 px-3 text-center">Tasa Compra</th>
-                    <th className="py-2 px-3 text-right">Dólares Recibidos</th>
+                    <th className="py-2 px-3 text-right">Movimiento USD</th>
                     <th className="py-2 px-3">Referencia / Comprobante</th>
                     <th className="py-2 px-2 text-center">Acción</th>
                   </tr>
@@ -725,15 +724,17 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-500/20 text-blue-300 border border-blue-400/20">
                           {cp.metodo}
                         </span>
+                        {cp.cuenta_origen && <div className="mt-1 text-[10px] text-slate-400">{cp.cuenta_origen} → {cp.cuenta_destino}</div>}
+                        {cp.origen_pendiente_conciliacion && <div className="text-[10px] text-amber-400">Origen pendiente de conciliar</div>}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono font-bold text-amber-400">
-                        -{cp.monto_bs_gastado.toLocaleString('es-VE')} Bs
+                        {cp.tipo_operacion === 'venta' ? '+' : '−'}{(cp.tipo_operacion === 'venta' ? Number(cp.monto_bs_resultante || 0) : cp.monto_bs_gastado).toLocaleString('es-VE')} Bs
                       </td>
                       <td className="py-2.5 px-3 text-center font-mono text-[11px] text-slate-400">
                         {cp.tasa_compra.toFixed(2)} Bs/$
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono font-black text-emerald-400">
-                        +${cp.monto_usd_recibido.toFixed(2)} USD
+                        {cp.tipo_operacion === 'venta' ? '−' : '+'}${(cp.tipo_operacion === 'venta' ? Number(cp.monto_usd_entregado || 0) : cp.monto_usd_recibido).toFixed(2)} USD
                       </td>
                       <td className="py-2.5 px-3 font-mono text-[11px] text-slate-400 truncate max-w-[150px]">
                         {cp.referencia || '—'}
@@ -741,12 +742,12 @@ export const ExpensesManager: React.FC<{ isManufacturingIndustry?: boolean }> = 
                       <td className="py-2.5 px-2 text-center">
                         <button
                           onClick={() => {
-                            if (window.confirm(`¿Seguro que desea anular la compra de divisas de $${cp.monto_usd_recibido.toFixed(2)} (${cp.metodo})? Se restituirán los bolívares al saldo.`)) {
+                            if (window.confirm(`¿Seguro que desea anular esta conversión (${cp.metodo})? Se revertirán únicamente los movimientos en las cuentas vinculadas.`)) {
                               deleteCurrencyPurchase(cp.id);
                             }
                           }}
                           className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded transition-colors"
-                          title="Anular compra de divisas"
+                          title="Anular conversión de divisas"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
